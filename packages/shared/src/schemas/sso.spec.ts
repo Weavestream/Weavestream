@@ -1,12 +1,24 @@
 import { ssoSettingsSchema, testSsoSettingsSchema, updateSsoSettingsSchema } from './sso.js';
 
 describe('updateSsoSettingsSchema', () => {
-  it('requires at least one field', () => {
-    expect(updateSsoSettingsSchema.safeParse({}).success).toBe(false);
+  // Every save names the revision the form loaded.
+  const parse = (v: Record<string, unknown>) =>
+    updateSsoSettingsSchema.parse({ expectedUpdatedAt: null, ...v });
+  const ok = (v: Record<string, unknown>) =>
+    updateSsoSettingsSchema.safeParse({ expectedUpdatedAt: null, ...v }).success;
+
+  it('requires at least one field besides the revision', () => {
+    expect(ok({})).toBe(false);
+  });
+
+  it('requires the revision the form loaded, null or an ISO time', () => {
+    expect(updateSsoSettingsSchema.safeParse({ enabled: true }).success).toBe(false);
+    expect(ok({ enabled: true, expectedUpdatedAt: '2026-11-01T10:00:00.000Z' })).toBe(true);
+    expect(ok({ enabled: true, expectedUpdatedAt: 'yesterday' })).toBe(false);
   });
 
   it('trims text and turns empty optional text into null', () => {
-    const r = updateSsoSettingsSchema.parse({
+    const r = parse({
       issuer: '  https://idp.example.test/x  ',
       allowedTenantId: '   ',
       clientId: '',
@@ -17,20 +29,18 @@ describe('updateSsoSettingsSchema', () => {
   });
 
   it('keeps an omitted client secret omitted (keep) and rejects an empty one', () => {
-    expect('clientSecret' in updateSsoSettingsSchema.parse({ enabled: true })).toBe(false);
-    expect(updateSsoSettingsSchema.safeParse({ clientSecret: '' }).success).toBe(false);
+    expect('clientSecret' in parse({ enabled: true })).toBe(false);
+    expect(ok({ clientSecret: '' })).toBe(false);
   });
 
   it('refuses setting and clearing the secret together', () => {
-    expect(
-      updateSsoSettingsSchema.safeParse({ clientSecret: 'x', clearClientSecret: true }).success,
-    ).toBe(false);
-    expect(updateSsoSettingsSchema.safeParse({ clearClientSecret: true }).success).toBe(true);
+    expect(ok({ clientSecret: 'x', clearClientSecret: true })).toBe(false);
+    expect(ok({ clearClientSecret: true })).toBe(true);
   });
 
   it('requires a provider name when one is sent, and caps its length', () => {
-    expect(updateSsoSettingsSchema.safeParse({ providerName: '  ' }).success).toBe(false);
-    expect(updateSsoSettingsSchema.safeParse({ providerName: 'x'.repeat(61) }).success).toBe(false);
+    expect(ok({ providerName: '  ' })).toBe(false);
+    expect(ok({ providerName: 'x'.repeat(61) })).toBe(false);
   });
 });
 
