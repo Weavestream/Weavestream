@@ -84,8 +84,17 @@ export const updateSsoSettingsSchema = z
     autoProvision: z.boolean().optional(),
     trustIdpMfa: z.boolean().optional(),
     localLoginEnabled: z.boolean().optional(),
+    /**
+     * The `updatedAt` the form loaded (null before the first save). A save
+     * from an older form is refused (409) instead of silently undoing
+     * another administrator's sign-in policy change.
+     */
+    expectedUpdatedAt: z.string().datetime({ offset: true }).nullable(),
   })
-  .refine((v) => Object.keys(v).length > 0, 'At least one field must be provided')
+  .refine(
+    (v) => Object.keys(v).some((k) => k !== 'expectedUpdatedAt'),
+    'At least one field must be provided',
+  )
   .refine((v) => !(v.clientSecret && v.clearClientSecret), {
     message: 'Cannot set and clear the client secret in the same request',
     path: ['clientSecret'],

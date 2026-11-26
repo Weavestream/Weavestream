@@ -21,12 +21,16 @@ export function fetcherFor(source: SsoResolvedConfig['source']): SsoFetcher {
   if (source === 'env') {
     return (url, init) => fetch(url, { ...init, redirect: 'error' });
   }
+  // The caller's signal (jose's JWKS timeout, a request abort) is kept, and
+  // the deadline covers the body: the host is admin-typed, so a server that
+  // sends headers and then stalls must not hold the connection open.
   return (url, init) =>
     safeFetch(url, {
       ...init,
       redirect: 'manual',
       timeoutMs: HTTP_TIMEOUT_MS,
-      signal: null,
+      timeoutCoversBody: true,
+      signal: init.signal ?? null,
       maxResponseBytes: 1_048_576,
     });
 }

@@ -41,7 +41,7 @@ describe('SsoSettingsController metadata', () => {
       const user = { id: 'u-2', role } as never;
       const req = { ip: '203.0.113.7', headers: {} } as never;
       await expect(c.get(user)).rejects.toBeInstanceOf(ForbiddenException);
-      await expect(c.update(user, { enabled: false }, req)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(c.update(user, { enabled: false, expectedUpdatedAt: null }, req)).rejects.toBeInstanceOf(ForbiddenException);
       await expect(c.test(user, {} as never, req)).rejects.toBeInstanceOf(ForbiddenException);
       expect(settings.get).not.toHaveBeenCalled();
       expect(settings.update).not.toHaveBeenCalled();
@@ -53,7 +53,7 @@ describe('SsoSettingsController metadata', () => {
     const settings = { update: jest.fn(async () => ({ ok: 1 })), get: jest.fn(), test: jest.fn() };
     const c = new SsoSettingsController(settings as never);
     const user = { id: 'u-1', role: 'SUPER_ADMIN' };
-    await c.update(user as never, { enabled: false }, { ip: '203.0.113.7', headers: { 'user-agent': 'jest' } } as never);
-    expect(settings.update).toHaveBeenCalledWith(user, { enabled: false }, expect.objectContaining({ ip: expect.any(String) }));
+    await c.update(user as never, { enabled: false, expectedUpdatedAt: null }, { ip: '203.0.113.7', headers: { 'user-agent': 'jest' } } as never);
+    expect(settings.update).toHaveBeenCalledWith(user, { enabled: false, expectedUpdatedAt: null }, expect.objectContaining({ ip: expect.any(String) }));
   });
 });

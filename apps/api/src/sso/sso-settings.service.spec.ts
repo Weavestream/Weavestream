@@ -5,6 +5,7 @@ import {
   setDefaultFetchForTests,
   setDefaultResolveForTests,
 } from '../common/egress/safe-fetch.js';
+import type { UpdateSsoSettingsInput } from '@weavestream/shared';
 import { SsoSettingsService } from './sso-settings.service.js';
 
 const TENANT = '11111111-2222-3333-4444-555555555555';
@@ -16,6 +17,7 @@ const SECRET_A = 'placeholder-secret-A';
 const SECRET_B = 'placeholder-secret-B';
 
 type Row = Record<string, unknown>;
+type FormInput = Omit<UpdateSsoSettingsInput, 'expectedUpdatedAt'> & { expectedUpdatedAt?: string | null };
 
 const EMPTY: Row = {
   enabled: false,
@@ -43,6 +45,8 @@ const COMPLETE: Row = {
 
 function make(opts: { row?: Row | null; envManaged?: boolean; superAdmins?: number; envValues?: Row } = {}) {
   let state: Row | null = opts.row === undefined ? null : opts.row;
+  const log = jest.fn(async (_entry: unknown) => undefined);
+  const audit = { log, logWithClient: jest.fn(async (_tx: unknown, entry: unknown) => log(entry)) };
   const prisma = {
     ssoSetting: {
       findUnique: jest.fn(async () => state),
@@ -52,8 +56,20 @@ function make(opts: { row?: Row | null; envManaged?: boolean; superAdmins?: numb
       }),
     },
     userIdentity: { count: jest.fn(async () => opts.superAdmins ?? 0) },
+    $queryRaw: jest.fn(async () => []),
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>): Promise<unknown> => {
+      // Roll back on a throw: the row and the audit entries return to what they were.
+      const saved = state;
+      const audited = audit.log.mock.calls.length;
+      try {
+        return await fn(prisma);
+      } catch (err) {
+        state = saved;
+        audit.log.mock.calls.splice(audited);
+        throw err;
+      }
+    }),
   };
-  const audit = { log: jest.fn(async () => undefined) };
   const crypto = { encrypt: jest.fn((v: string) => `enc(${v})`) };
   const config = {
     envManaged: opts.envManaged ?? false,
@@ -77,7 +93,27 @@ function make(opts: { row?: Row | null; envManaged?: boolean; superAdmins?: numb
     })),
   };
   const svc = new SsoSettingsService(prisma as never, audit as never, crypto as never, config as never);
-  return { svc, prisma, audit, crypto, config, row: () => state };
+  // Saves come from a form that loaded the current revision, unless a test
+  // says otherwise.
+  const api = {
+    get: () => svc.get(),
+    test: (...args: Parameters<SsoSettingsService['test']>) => svc.test(...args),
+    update: (actor: AuthedUser, input: FormInput, meta: typeof META) =>
+      svc.update(
+        actor,
+        {
+          ...input,
+          expectedUpdatedAt:
+            input.expectedUpdatedAt !== undefined
+              ? input.expectedUpdatedAt
+              : state?.['updatedAt']
+                ? (state['updatedAt'] as Date).toISOString()
+                : null,
+        },
+        meta,
+      ),
+  };
+  return { svc: api, prisma, audit, crypto, config, row: () => state };
 }
 
 const auditAfter = (m: ReturnType<typeof make>) =>
@@ -194,6 +230,77 @@ describe('SsoSettingsService.update', () => {
     );
   });
 
+  describe('revision and atomicity', () => {
+    it('refuses a save from a form that loaded an older revision (409) and writes nothing', async () => {
+      const m = make({ row: COMPLETE });
+      const err = await m.svc
+        .update(ACTOR, { trustIdpMfa: true, expectedUpdatedAt: '2025-12-31T00:00:00.000Z' }, META)
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as Error).message).toMatch(/Another administrator changed/);
+      expect(m.prisma.ssoSetting.upsert).not.toHaveBeenCalled();
+      expect(m.audit.log).not.toHaveBeenCalled();
+      expect(m.config.invalidate).not.toHaveBeenCalled();
+    });
+
+    it('refuses a first save when another administrator saved first', async () => {
+      const m = make({ row: COMPLETE });
+      await expect(
+        m.svc.update(ACTOR, { providerName: 'Contoso', expectedUpdatedAt: null }, META),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('locks the row and writes the setting and its audit row in one transaction', async () => {
+      const m = make({ row: COMPLETE });
+      await m.svc.update(ACTOR, { providerName: 'Contoso' }, META);
+      expect(m.prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(m.prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(m.audit.logWithClient).toHaveBeenCalledWith(m.prisma, expect.objectContaining({ action: 'settings.sso.change' }));
+    });
+
+    it('maps a concurrent first insert (P2002) to 409 and does not invalidate the cache', async () => {
+      const m = make();
+      m.prisma.ssoSetting.upsert.mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }));
+      await expect(m.svc.update(ACTOR, { providerName: 'Contoso' }, META)).rejects.toBeInstanceOf(ConflictException);
+      expect(m.config.invalidate).not.toHaveBeenCalled();
+      expect(m.audit.log).not.toHaveBeenCalled();
+    });
+
+    it('rolls the setting back when the audit write fails', async () => {
+      const m = make({ row: COMPLETE });
+      m.audit.logWithClient.mockRejectedValueOnce(new Error('audit down'));
+      await expect(m.svc.update(ACTOR, { providerName: 'Contoso' }, META)).rejects.toThrow('audit down');
+      expect(m.row()?.['providerName']).toBe('Single sign-on');
+      expect(m.config.invalidate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('provider change', () => {
+    it.each([
+      ['issuer', { issuer: `https://login.example.test/${TENANT.replace('1111', '2222')}/v2.0`, enabled: false }],
+      ['client id', { clientId: 'other-client', enabled: false }],
+    ])('drops the stored secret when the %s changes without a new one', async (_n, input) => {
+      const m = make({ row: COMPLETE });
+      await m.svc.update(ACTOR, input as never, META);
+      expect(m.row()?.['clientSecretCiphertext']).toBeNull();
+      expect(auditAfter(m).after).toMatchObject({ clientSecret: 'cleared' });
+    });
+
+    it('refuses a provider change while enabled unless a new secret comes with it', async () => {
+      const m = make({ row: COMPLETE });
+      await expect(m.svc.update(ACTOR, { clientId: 'other-client' }, META)).rejects.toThrow(
+        /Client secret is required/,
+      );
+      expect(m.row()?.['clientSecretCiphertext']).toBe(`enc(${SECRET_A})`);
+    });
+
+    it('accepts a provider change that brings a new secret', async () => {
+      const m = make({ row: COMPLETE });
+      await m.svc.update(ACTOR, { clientId: 'other-client', clientSecret: SECRET_B }, META);
+      expect(m.row()?.['clientSecretCiphertext']).toBe(`enc(${SECRET_B})`);
+    });
+  });
+
   describe('lock-out guard', () => {
     it('refuses localLoginEnabled=false with no linked active SUPER_ADMIN at the issuer (409)', async () => {
       const m = make({ row: COMPLETE, superAdmins: 0 });
@@ -215,7 +322,11 @@ describe('SsoSettingsService.update', () => {
     it('also guards a change of issuer while local login is already off', async () => {
       const m = make({ row: { ...COMPLETE, localLoginEnabled: false }, superAdmins: 0 });
       await expect(
-        m.svc.update(ACTOR, { issuer: `https://login.example.test/${TENANT.replace('1111', '2222')}/v2.0` }, META),
+        m.svc.update(
+          ACTOR,
+          { issuer: `https://login.example.test/${TENANT.replace('1111', '2222')}/v2.0`, clientSecret: SECRET_B },
+          META,
+        ),
       ).rejects.toBeInstanceOf(ConflictException);
     });
 
@@ -270,6 +381,7 @@ describe('SsoSettingsService.test', () => {
     token_endpoint: 'https://login.example.test/token',
     jwks_uri: 'https://login.example.test/keys',
   };
+  const RSA_KEY = { kty: 'RSA', kid: 'k1', use: 'sig', n: 'AQAB-modulus', e: 'AQAB' };
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -290,7 +402,7 @@ describe('SsoSettingsService.test', () => {
   it('reports the endpoints found, issuer match, jwks reachable, and shows (not checks) the callback URL', async () => {
     scripted({
       '/.well-known/openid-configuration': () => json(DISCOVERY),
-      '/keys': () => json({ keys: [{ kid: 'k1' }] }),
+      '/keys': () => json({ keys: [RSA_KEY] }),
     });
     const m = make();
     const r = await m.svc.test(ACTOR, META, { issuer: ISSUER });
@@ -311,7 +423,7 @@ describe('SsoSettingsService.test', () => {
   it('tests the saved issuer when none is supplied', async () => {
     scripted({
       '/.well-known/openid-configuration': () => json(DISCOVERY),
-      '/keys': () => json({ keys: [{}] }),
+      '/keys': () => json({ keys: [RSA_KEY] }),
     });
     const r = await make({ row: COMPLETE }).svc.test(ACTOR, META, {});
     expect(r.ok).toBe(true);
@@ -331,6 +443,29 @@ describe('SsoSettingsService.test', () => {
     });
     const r = await make().svc.test(ACTOR, META, { issuer: ISSUER });
     expect(r).toMatchObject({ ok: false, issuerMatches: true, jwksReachable: false });
+  });
+
+  it.each([
+    ['an empty key', [{}]],
+    ['a symmetric key', [{ kty: 'oct', k: 'c2VjcmV0' }]],
+    ['an encryption key', [{ ...RSA_KEY, use: 'enc' }]],
+    ['a disallowed algorithm', [{ ...RSA_KEY, alg: 'RS384' }]],
+    ['an unsupported curve', [{ kty: 'EC', crv: 'P-521', x: 'x', y: 'y' }]],
+  ])('fails when the key set has only %s', async (_n, keys) => {
+    scripted({
+      '/.well-known/openid-configuration': () => json(DISCOVERY),
+      '/keys': () => json({ keys }),
+    });
+    const r = await make().svc.test(ACTOR, META, { issuer: ISSUER });
+    expect(r).toMatchObject({ ok: false, jwksReachable: false });
+  });
+
+  it('accepts a P-256 signing key', async () => {
+    scripted({
+      '/.well-known/openid-configuration': () => json(DISCOVERY),
+      '/keys': () => json({ keys: [{ kty: 'EC', crv: 'P-256', x: 'x', y: 'y', alg: 'ES256' }] }),
+    });
+    expect((await make().svc.test(ACTOR, META, { issuer: ISSUER })).ok).toBe(true);
   });
 
   it('fails clearly on a non-OIDC answer and on an HTTP error', async () => {
@@ -388,7 +523,7 @@ describe('SsoSettingsService.test', () => {
   it('audits the outcome flags and the issuer HOST only', async () => {
     scripted({
       '/.well-known/openid-configuration': () => json(DISCOVERY),
-      '/keys': () => json({ keys: [{}] }),
+      '/keys': () => json({ keys: [RSA_KEY] }),
     });
     const m = make();
     await m.svc.test(ACTOR, META, { issuer: ISSUER });

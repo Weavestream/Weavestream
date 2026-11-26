@@ -77,7 +77,12 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     secret.length > 0 ||
     clearing;
 
-  const secretPresent = clearing ? false : secret.length > 0 || secretSet;
+  // The saved secret belongs to the saved issuer and client id. The server
+  // drops it when either changes, so a new one must be entered with them.
+  const providerChanged = clean(issuer) !== b.issuer || clean(clientId) !== b.clientId;
+  const secretPresent = clearing
+    ? false
+    : secret.length > 0 || (secretSet && !providerChanged);
   const entraTenantValid = isEntraTenantId(entraTenant.trim());
 
   function useEntraTenant() {
@@ -119,6 +124,8 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
       autoProvision,
       trustIdpMfa,
       localLoginEnabled,
+      // The revision this form loaded: a save over another admin's change is refused.
+      expectedUpdatedAt: b.updatedAt,
     };
     if (secret) payload.clientSecret = secret;
     if (clearing) payload.clearClientSecret = true;

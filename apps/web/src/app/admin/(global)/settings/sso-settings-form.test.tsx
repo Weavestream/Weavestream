@@ -321,4 +321,19 @@ describe('Microsoft Entra helper and local-login warning', () => {
     await click('Save single sign-on settings');
     expect(lastBody()).toMatchObject({ linkByEmail: true, autoProvision: true, trustIdpMfa: true });
   });
+
+  it('sends the revision it loaded, so a save over another change is refused', async () => {
+    renderForm({ ...CONFIGURED, updatedAt: '2026-11-01T10:00:00.000Z' });
+    fireEvent.click(screen.getByLabelText(/Link accounts by email/));
+    await click('Save single sign-on settings');
+    expect(lastBody()).toMatchObject({ expectedUpdatedAt: '2026-11-01T10:00:00.000Z' });
+  });
+
+  it('asks for a new secret when the client id changes', async () => {
+    renderForm(CONFIGURED);
+    type(/Client ID/, 'other-client');
+    await click('Save single sign-on settings');
+    expect(screen.getByText(/Client secret is required/)).toBeInTheDocument();
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
 });

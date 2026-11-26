@@ -9,7 +9,7 @@ description: Set up sign-in with Microsoft Entra ID from scratch, step by step, 
 
 This guide gets people signing in to Weavestream with their Microsoft work accounts. You do everything in two places: the Microsoft Entra admin center and **Admin → Settings → Single sign-on** in Weavestream. No server access or environment variables are needed.
 
-You need to be a Weavestream super admin (or an operator with the settings capability) and an Entra administrator who can register applications.
+You need to be a Weavestream super admin (the Single sign-on settings are SUPER_ADMIN only) and an Entra administrator who can register applications.
 
 > If your deployment sets `SSO_OIDC_ISSUER` in its environment, the settings tab is read-only and says "Managed by environment variables". The environment wins. See [Environment variables](/configuration/environment/#single-sign-on-oidc).
 

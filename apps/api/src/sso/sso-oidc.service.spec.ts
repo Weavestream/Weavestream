@@ -253,6 +253,35 @@ describe('fetcherFor (SSRF posture by config source)', () => {
     expect(res.status).toBe(302);
     expect(impl).toHaveBeenCalledTimes(1);
   });
+
+  it('database source: honours the caller signal', async () => {
+    setDefaultResolveForTests(async () => ['93.184.216.34']);
+    const seen: AbortSignal[] = [];
+    setDefaultFetchForTests((async (_u: string, init: RequestInit) => {
+      seen.push(init.signal as AbortSignal);
+      return jsonResponse({});
+    }) as never);
+    const ctl = new AbortController();
+    ctl.abort();
+    await fetcherFor('database')('https://idp.example.test/x', { method: 'GET', signal: ctl.signal });
+    // The request carries an already-aborted signal: the real fetch refuses it.
+    expect(seen[0]?.aborted).toBe(true);
+  });
+
+  it('database source: the deadline also covers a body that stalls after the headers', async () => {
+    jest.useFakeTimers();
+    try {
+      setDefaultResolveForTests(async () => ['93.184.216.34']);
+      const stalled = new ReadableStream<Uint8Array>({ start() {} });
+      setDefaultFetchForTests((async () => new Response(stalled, { status: 200 })) as never);
+      const res = await fetcherFor('database')('https://idp.example.test/x', { method: 'GET' });
+      const body = res.text();
+      jest.advanceTimersByTime(10_001);
+      await expect(body).rejects.toThrow();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('SsoOidcService with a changing configuration', () => {

@@ -8,6 +8,7 @@ import {
   type UpdateSsoSettingsInput,
 } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
 import { AuditLogService } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import {
@@ -23,6 +24,7 @@ import {
   SsoConfigService,
   type SsoSettingRow,
 } from './sso-config.service.js';
+import { ALLOWED_ID_TOKEN_ALGS } from './id-token.js';
 import { fetcherFor, isAllowedEndpoint, metadataSchema, type SsoFetcher } from './sso-oidc.service.js';
 
 const TEST_TIMEOUT_MS = 10_000;
@@ -117,53 +119,79 @@ export class SsoSettingsService {
           'Remove them from the deployment to configure it here.',
       );
     }
-    const before = await this.loadRow();
-    const next: EditableRow = { ...pick(before) };
-    for (const f of TRACKED_FIELDS) {
-      const v = input[f];
-      if (v !== undefined) (next as Record<string, unknown>)[f] = v;
-    }
-    const secretAction: 'set' | 'cleared' | 'unchanged' = input.clearClientSecret
-      ? 'cleared'
-      : input.clientSecret !== undefined
-        ? 'set'
-        : 'unchanged';
-    if (secretAction === 'cleared') next.clientSecretCiphertext = null;
-    if (secretAction === 'set') {
-      next.clientSecretCiphertext = this.crypto.encrypt(
-        input.clientSecret as string,
-        SSO_SETTINGS_CLIENT_SECRET_AAD,
-      );
-    }
+    // One transaction: lock the singleton, re-read it, check the revision the
+    // form loaded, write, and audit. A stale form or an overlapping save is
+    // refused rather than reverting a policy change or a secret rotation, and
+    // the setting never changes without its audit row.
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM sso_settings WHERE id = ${SSO_SETTINGS_SINGLETON_ID} FOR UPDATE`;
+      const stored = await tx.ssoSetting.findUnique({ where: { id: SSO_SETTINGS_SINGLETON_ID } });
+      const before: EditableRow & { updatedAt: Date | null } = stored ?? { ...SSO_SETTING_DEFAULTS };
+      const current = before.updatedAt ? before.updatedAt.toISOString() : null;
+      if (current !== input.expectedUpdatedAt) {
+        throw new ConflictException(
+          'Another administrator changed the single sign-on settings. Reload the page and apply your change again.',
+        );
+      }
+      const next: EditableRow = { ...pick(before) };
+      for (const f of TRACKED_FIELDS) {
+        const v = input[f];
+        if (v !== undefined) (next as Record<string, unknown>)[f] = v;
+      }
+      let secretAction: 'set' | 'cleared' | 'unchanged' = input.clearClientSecret
+        ? 'cleared'
+        : input.clientSecret !== undefined
+          ? 'set'
+          : 'unchanged';
+      // A secret belongs to one provider and one application: never send the
+      // old one to a new issuer or client id. It must be entered again.
+      const providerChanged = next.issuer !== before.issuer || next.clientId !== before.clientId;
+      if (providerChanged && secretAction === 'unchanged' && before.clientSecretCiphertext) {
+        secretAction = 'cleared';
+      }
+      if (secretAction === 'cleared') next.clientSecretCiphertext = null;
+      if (secretAction === 'set') {
+        next.clientSecretCiphertext = this.crypto.encrypt(
+          input.clientSecret as string,
+          SSO_SETTINGS_CLIENT_SECRET_AAD,
+        );
+      }
 
-    this.assertValid(next);
-    if (next.enabled && next.localLoginEnabled === false) {
-      await this.assertSuperAdminCanStillSignIn(next.issuer as string);
-    }
+      this.assertValid(next);
+      if (next.enabled && next.localLoginEnabled === false) {
+        await this.assertSuperAdminCanStillSignIn(next.issuer as string);
+      }
 
-    const changedFields: string[] = TRACKED_FIELDS.filter((f) => next[f] !== before[f]);
-    if (secretAction !== 'unchanged') changedFields.push('clientSecret');
+      const changedFields: string[] = TRACKED_FIELDS.filter((f) => next[f] !== before[f]);
+      if (secretAction !== 'unchanged') changedFields.push('clientSecret');
 
-    await this.prisma.ssoSetting.upsert({
-      where: { id: SSO_SETTINGS_SINGLETON_ID },
-      create: { id: SSO_SETTINGS_SINGLETON_ID, ...next, updatedBy: actor.id },
-      update: { ...next, updatedBy: actor.id },
+      await tx.ssoSetting.upsert({
+        where: { id: SSO_SETTINGS_SINGLETON_ID },
+        create: { id: SSO_SETTINGS_SINGLETON_ID, ...next, updatedBy: actor.id },
+        update: { ...next, updatedBy: actor.id },
+      });
+      await this.audit.logWithClient(tx, {
+        actorId: actor.id,
+        action: AUDIT_ACTIONS.settings.ssoChange,
+        entityType: 'SsoSetting',
+        entityId: SSO_SETTINGS_SINGLETON_ID,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        // Field NAMES only. Never a value, and the secret only as an outcome word.
+        after: { changedFields, clientSecret: secretAction },
+      });
+    }).catch((err: unknown) => {
+      // Two first-ever saves at once: the loser's insert hits the primary key.
+      if (isUniqueConstraintError(err)) {
+        throw new ConflictException(
+          'Another administrator changed the single sign-on settings. Reload the page and apply your change again.',
+        );
+      }
+      throw err;
     });
-    // Before the audit write: even if it fails the new config is live, so the
-    // cache must not keep serving the old one.
+    // After the commit, so the cache never serves a config that rolled back.
     this.config.invalidate();
-
-    await this.audit.log({
-      actorId: actor.id,
-      action: AUDIT_ACTIONS.settings.ssoChange,
-      entityType: 'SsoSetting',
-      entityId: SSO_SETTINGS_SINGLETON_ID,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      // Field NAMES only. Never a value, and the secret only as an outcome word.
-      after: { changedFields, clientSecret: secretAction },
-    });
     return this.get();
   }
 
@@ -284,13 +312,13 @@ export class SsoSettingsService {
         signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
       });
       const body = res.ok ? ((await res.json()) as { keys?: unknown }) : null;
-      jwksReachable = !!body && Array.isArray(body.keys) && body.keys.length > 0;
+      jwksReachable = !!body && hasUsableSigningKey(body.keys);
     } catch {
       // Reported through `jwksReachable: false` and the message below.
       jwksReachable = false;
     }
     if (!jwksReachable) {
-      return { ...found, issuerMatches: true, jwksReachable: false, message: 'Discovery worked, but the provider signing keys could not be fetched.' };
+      return { ...found, issuerMatches: true, jwksReachable: false, message: 'Discovery worked, but the provider signing keys could not be fetched or none can verify sign-in tokens.' };
     }
     return {
       ...found,
@@ -349,6 +377,27 @@ function pick(row: EditableRow): EditableRow {
   const out: Record<string, unknown> = { clientSecretCiphertext: row.clientSecretCiphertext };
   for (const f of TRACKED_FIELDS) out[f] = row[f];
   return out as EditableRow;
+}
+
+/**
+ * At least one key the login path could verify an ID token with: an RSA or
+ * P-256 EC public key, for signing, with no algorithm or an allowed one.
+ * Mirrors `verifyIdToken`, so a "Connected" result means sign-in can work.
+ */
+export function hasUsableSigningKey(keys: unknown): boolean {
+  if (!Array.isArray(keys)) return false;
+  const allowed: readonly string[] = ALLOWED_ID_TOKEN_ALGS;
+  return keys.some((k: unknown) => {
+    if (!k || typeof k !== 'object') return false;
+    const j = k as Record<string, unknown>;
+    if (j.use !== undefined && j.use !== 'sig') return false;
+    if (j.alg !== undefined && (typeof j.alg !== 'string' || !allowed.includes(j.alg))) return false;
+    if (j.kty === 'RSA') return typeof j.n === 'string' && !!j.n && typeof j.e === 'string' && !!j.e;
+    if (j.kty === 'EC') {
+      return j.crv === 'P-256' && typeof j.x === 'string' && !!j.x && typeof j.y === 'string' && !!j.y;
+    }
+    return false;
+  });
 }
 
 function describeProblems(problems: SsoSettingsProblem[]): string {
