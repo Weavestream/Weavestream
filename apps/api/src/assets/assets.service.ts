@@ -521,6 +521,35 @@ function searchTerms(q: string | string[] | undefined): string[] {
   return terms;
 }
 
+/** Referenced ids in a restore, each with the name of its field. */
+interface RestoreReferences {
+  uploads: Map<string, string>;
+  tags: Map<string, string>;
+  assets: Map<string, string>;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Record the uploads, tags and assets a restored value points at. */
+function collectReferences(
+  refs: RestoreReferences,
+  field: { fieldType: string; name: string },
+  value: unknown,
+): void {
+  const list = Array.isArray(value) ? value : value != null ? [value] : [];
+  for (const v of list) {
+    if (field.fieldType === 'FILE') {
+      const uploadId = v && typeof v === 'object' ? (v as FileFieldEntry).uploadId : undefined;
+      if (typeof uploadId === 'string' && UUID_RE.test(uploadId)) refs.uploads.set(uploadId, field.name);
+    } else if (field.fieldType === 'TAGS') {
+      // Legacy non-UUID values are dropped on read anyway (`validTagIds`).
+      if (typeof v === 'string' && UUID_RE.test(v)) refs.tags.set(v, field.name);
+    } else if (field.fieldType === 'ASSET_REFERENCE') {
+      if (typeof v === 'string' && UUID_RE.test(v)) refs.assets.set(v, field.name);
+    }
+  }
+}
+
 interface UpdateOptions {
   changeReason?: string;
   /**
@@ -1562,7 +1591,7 @@ export class AssetsService {
       const currentById = new Map(existing.fieldValues.map((r) => [r.assetFieldId, r.value]));
       const fieldValues: Record<string, unknown> = {};
       const restoredNames: string[] = [];
-      const fileUploads = new Map<string, string>(); // uploadId -> field name
+      const refs: RestoreReferences = { uploads: new Map(), tags: new Map(), assets: new Map() };
       for (const fieldId of wantFieldIds) {
         const field = readableById.get(fieldId)!;
         const target = fieldId in stored ? stored[fieldId] : null;
@@ -1572,35 +1601,16 @@ export class AssetsService {
         if (sameAssetValue(currentById.get(fieldId), target)) continue;
         fieldValues[field.slug] = target;
         restoredNames.push(field.name);
-        if (field.fieldType === 'FILE' && Array.isArray(target)) {
-          for (const entry of target as FileFieldEntry[]) {
-            if (entry && typeof entry === 'object' && typeof entry.uploadId === 'string') {
-              fileUploads.set(entry.uploadId, field.name);
-            }
-          }
-        }
+        collectReferences(refs, field, target);
       }
-      // A file in a version is a reference, not a copy: once its upload is
-      // deleted, restoring it would swap a working attachment for a dead
-      // link. Every referenced upload must still be live and on this asset.
-      if (fileUploads.size > 0) {
-        const live = await tx.upload.findMany({
-          where: {
-            id: { in: [...fileUploads.keys()] },
-            companyId,
-            attachedToType: 'asset',
-            deletedAt: null,
-            OR: [{ attachedToId: id }, { attachedToId: null }],
-          },
-          select: { id: true },
-        });
-        const liveIds = new Set(live.map((u) => u.id));
-        const gone = [...fileUploads].find(([uploadId]) => !liveIds.has(uploadId));
-        if (gone) {
-          throw new BadRequestException(
-            `A file in "${gone[1]}" was deleted since this version, so it cannot be restored.`,
-          );
-        }
+      // Files, tags and linked assets are stored as references, not copies.
+      // Once the target is deleted, restoring the reference would swap a
+      // working value for a dead link or an empty field, so refuse.
+      const gone = await this.firstMissingReference(tx, companyId, id, refs);
+      if (gone) {
+        throw new BadRequestException(
+          `"${gone}" refers to something deleted since this version, so it cannot be restored.`,
+        );
       }
       const nameChanged = wantName && existing.name !== v.name;
       if (nameChanged) restoredNames.unshift('name');
@@ -1629,6 +1639,48 @@ export class AssetsService {
     });
     // Read after the commit (`update()` in a caller transaction cannot).
     return this.get(actor, companyId, id);
+  }
+
+  /** The name of the first field whose referenced upload, tag or asset is gone. */
+  private async firstMissingReference(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    assetId: string,
+    refs: RestoreReferences,
+  ): Promise<string | null> {
+    const missing = (wanted: Map<string, string>, found: Array<{ id: string }>): string | null => {
+      const ids = new Set(found.map((r) => r.id));
+      for (const [refId, fieldName] of wanted) if (!ids.has(refId)) return fieldName;
+      return null;
+    };
+    if (refs.uploads.size > 0) {
+      const live = await tx.upload.findMany({
+        where: {
+          id: { in: [...refs.uploads.keys()] },
+          companyId,
+          attachedToType: 'asset',
+          deletedAt: null,
+          OR: [{ attachedToId: assetId }, { attachedToId: null }],
+        },
+        select: { id: true },
+      });
+      const gone = missing(refs.uploads, live);
+      if (gone) return gone;
+    }
+    if (refs.tags.size > 0) {
+      const live = await tx.tag.findMany({ where: { id: { in: [...refs.tags.keys()] } }, select: { id: true } });
+      const gone = missing(refs.tags, live);
+      if (gone) return gone;
+    }
+    if (refs.assets.size > 0) {
+      const live = await tx.asset.findMany({
+        where: { companyId, id: { in: [...refs.assets.keys()] } },
+        select: { id: true },
+      });
+      const gone = missing(refs.assets, live);
+      if (gone) return gone;
+    }
+    return null;
   }
 
   /**
@@ -3303,7 +3355,9 @@ export class AssetsService {
   ): string {
     const v = primary ? values[primary.slug] : undefined;
     if (v === null || v === undefined) return `Untitled ${layout.name}`;
-    if (typeof v === 'string') return v.slice(0, 200);
+    // By code points, as Postgres `left(…, 200)` counts: redaction matches a
+    // derived name with exactly that, and a UTF-16 cut could split a pair.
+    if (typeof v === 'string') return Array.from(v).slice(0, 200).join('');
     if (typeof v === 'number' || typeof v === 'boolean') return String(v);
     return `Untitled ${layout.name}`;
   }

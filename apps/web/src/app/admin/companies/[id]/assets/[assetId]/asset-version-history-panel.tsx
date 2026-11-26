@@ -151,7 +151,8 @@ export function AssetVersionHistoryPanel({
   function toggleVersion(version: number) {
     const now = !shown[version];
     setShown((s) => ({ ...s, [version]: now }));
-    if (now && details[version] === undefined) void loadDetail(version);
+    // A failed load is retried on the next open, not cached.
+    if (now && (details[version] === undefined || details[version] === 'error')) void loadDetail(version);
   }
 
   async function restore(version: number, row?: Row) {

@@ -244,4 +244,35 @@ describe('LayoutBuilder field state wiring', () => {
     fireEvent.click(screen.getByText('Serial'));
     expect(screen.getByDisplayValue('Serial')).toBeInTheDocument();
   });
+
+  it('asks before a saved field is shown to clients, because its history is shown too', () => {
+    render(
+      <LayoutBuilder
+        layout={
+          { ...layout, fields: [nameField, { ...serialField, visibleToClients: false }] } as unknown as LayoutSummary
+        }
+        stats={null}
+        canEdit
+        allLayouts={[]}
+      />,
+    );
+    fireEvent.click(screen.getByText('Serial'));
+    const toggle = () =>
+      within(screen.getByText('Visible to clients').parentElement!).getByRole('button');
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false);
+    fireEvent.click(toggle());
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('every earlier value'));
+    expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+
+    confirm.mockReturnValueOnce(true);
+    fireEvent.click(toggle());
+    expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+
+    // Hiding again needs no confirmation.
+    confirm.mockClear();
+    fireEvent.click(toggle());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+    confirm.mockRestore();
+  });
 });
