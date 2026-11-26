@@ -187,6 +187,14 @@ describe('AssetVersionHistoryPanel loading', () => {
     expect(screen.getByText('Retry')).toBeInTheDocument();
   });
 
+  it('reports a network failure on the list instead of loading for ever', async () => {
+    apiFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+    renderPanel();
+    fireEvent.click(screen.getByText('Show version history'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load version history');
+    expect(screen.getByText('Retry')).toBeInTheDocument();
+  });
+
   it('explains an empty history', async () => {
     serve({ pages: [{ items: [], nextCursor: null }] });
     renderPanel();
@@ -339,6 +347,20 @@ describe('AssetVersionHistoryPanel restore', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Restore version 2' }));
     await waitFor(() => expect(toast.push).toHaveBeenCalledWith(expect.stringMatching(/archived/), 'danger'));
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('reports a network failure during a restore and re-enables its buttons', async () => {
+    serve();
+    await open();
+    apiFetch.mockImplementation(async (_p: string, init?: { method?: string }) => {
+      if (init?.method === 'POST') throw new TypeError('Failed to fetch');
+      return { ok: true, data: { fields, items: summaries, nextCursor: null } };
+    });
+    const button = screen.getByRole('button', { name: 'Restore version 2' });
+    fireEvent.click(button);
+    await waitFor(() => expect(toast.push).toHaveBeenCalledWith('Restore failed', 'danger'));
+    expect(button).not.toBeDisabled();
     expect(refresh).not.toHaveBeenCalled();
   });
 

@@ -287,7 +287,7 @@ function makeWorld() {
     $queryRaw: jest.fn(async (strings: readonly string[], ...values: unknown[]) => {
       const call = renderRaw(strings, values);
       rawCalls.push(call);
-      if (call.text.includes('SELECT DISTINCT left(field_values')) {
+      if (call.text.includes('SELECT DISTINCT field_values')) {
         // params: fieldId, assetId, companyId, fieldId[, version]
         const [fieldId, assetId, companyId] = call.params as [string, string, string];
         const only = call.params[4] as number | undefined;
@@ -296,7 +296,7 @@ function makeWorld() {
           if (v.assetId !== assetId || v.companyId !== companyId) continue;
           if (only !== undefined && v.version !== only) continue;
           const values = v['fieldValues'] as Record<string, unknown>;
-          if (fieldId in values) out.add(String(values[fieldId]).slice(0, 200));
+          if (fieldId in values) out.add(String(values[fieldId]));
         }
         return [...out].map((x) => ({ v: x }));
       }
@@ -528,13 +528,33 @@ describe('asset version history: listing and secrecy', () => {
     expect(list.items.every((i) => i.changedBy === null && i.changedByName === null && i.changeReason === null)).toBe(true);
   });
 
+  it('reads field visibility after the version values, so a field hidden meanwhile stays hidden', async () => {
+    const { service, tx, id } = await seeded();
+    tx.asset.findFirst.mockClear();
+    tx.assetVersion.findFirst.mockClear();
+    await service.getVersion(staff, CO, id, 1);
+    const lastValueRead = Math.max(...tx.assetVersion.findFirst.mock.invocationCallOrder);
+    expect(tx.asset.findFirst.mock.invocationCallOrder[0]!).toBeGreaterThan(lastValueRead);
+  });
+
   it('is tenant scoped: a foreign company gets a 404 on list and detail, and queries carry companyId', async () => {
     const { service, tx, id } = await seeded();
+    const versionQueries = () => [...tx.assetVersion.findMany.mock.calls, ...tx.assetVersion.findFirst.mock.calls];
+    const clear = () => {
+      tx.assetVersion.findMany.mockClear();
+      tx.assetVersion.findFirst.mockClear();
+    };
+    clear();
     await expect(service.listVersions(staff, OTHER_CO, id)).rejects.toBeInstanceOf(NotFoundException);
     await expect(service.getVersion(staff, OTHER_CO, id, 1)).rejects.toBeInstanceOf(NotFoundException);
+    // Any version query for the foreign request is scoped to that company, so it finds nothing.
+    for (const call of versionQueries()) {
+      expect((call[0] as { where: Where }).where['companyId']).toBe(OTHER_CO);
+    }
+    clear();
     await service.listVersions(staff, CO, id);
     await service.getVersion(staff, CO, id, 1);
-    for (const call of [...tx.assetVersion.findMany.mock.calls, ...tx.assetVersion.findFirst.mock.calls]) {
+    for (const call of versionQueries()) {
       expect((call[0] as { where: Where }).where['companyId']).toBe(CO);
     }
   });
@@ -893,6 +913,22 @@ describe('asset version history: redaction (erasure)', () => {
     await expect(w.service.restoreVersion(staff, CO, w.id, 1, meta, ['name'])).rejects.toThrow(/redacted/);
     await w.service.restoreVersion(staff, CO, w.id, 1, meta);
     expect(w.assets[0]!.name).toBe('edge-01');
+  });
+
+  it('scrubs a long name in both the current and the earlier truncation', async () => {
+    const w = await history();
+    // 199 letters, then an emoji across the 200-unit boundary.
+    const long = `${'a'.repeat(199)}\u{1F600}tail`;
+    const current = `${'a'.repeat(199)}\u{1F600}`;
+    // Earlier releases cut 200 UTF-16 units; the split pair was stored as U+FFFD.
+    const legacy = `${'a'.repeat(199)}\uFFFD`;
+    Object.assign(w.versions[0]!, { name: legacy });
+    (w.versions[0]!['fieldValues'] as Record<string, unknown>)[F_HOST] = long;
+    Object.assign(w.versions[1]!, { name: current });
+    (w.versions[1]!['fieldValues'] as Record<string, unknown>)[F_HOST] = long;
+    await w.service.redactVersions(staff, CO, w.id, { fieldId: F_HOST }, meta);
+    expect(w.versions[0]!['name']).toBe('');
+    expect(w.versions[1]!['name']).toBe('');
   });
 
   it('scrubs a name that outlived its field (primary field cleared, name kept)', async () => {

@@ -111,8 +111,9 @@ export function AssetVersionHistoryPanel({
   const loadDetail = useCallback(
     async (version: number) => {
       setDetails((d) => ({ ...d, [version]: 'loading' }));
-      const res = await apiFetch<AssetVersionDetail>(`${base}/${version}`);
-      setDetails((d) => ({ ...d, [version]: res.ok && res.data ? res.data : 'error' }));
+      // apiFetch re-throws network failures: shown as 'error', retried on reopen.
+      const res = await apiFetch<AssetVersionDetail>(`${base}/${version}`).catch(() => null);
+      setDetails((d) => ({ ...d, [version]: res?.ok && res.data ? res.data : 'error' }));
     },
     [base],
   );
@@ -122,10 +123,11 @@ export function AssetVersionHistoryPanel({
       setLoading(true);
       setError(null);
       const qs = `?limit=${PAGE_SIZE}${cursor !== null ? `&cursor=${cursor}` : ''}`;
-      const res = await apiFetch<AssetVersionList>(`${base}${qs}`);
+      // apiFetch re-throws network failures: shown as a load error.
+      const res = await apiFetch<AssetVersionList>(`${base}${qs}`).catch(() => null);
       setLoading(false);
-      if (!res.ok || !res.data) {
-        setError(problemMessage(res.problem) ?? 'Could not load version history');
+      if (!res?.ok || !res.data) {
+        setError((res && problemMessage(res.problem)) ?? 'Could not load version history');
         return;
       }
       const page = res.data;
@@ -162,13 +164,14 @@ export function AssetVersionHistoryPanel({
       : `Restore version #${version} as a new version on top of history?\n\nThis is forward-only — a new version will be appended and the current one is kept in history. The integration link (external ID and source) is never changed by a restore.`;
     if (!window.confirm(message)) return;
     setBusy(version);
+    // apiFetch re-throws network failures: reported as a failed restore.
     const res = await apiFetch(
       `${base}/${version}/restore`,
       row ? { method: 'POST', body: JSON.stringify({ fields: [row.key] }) } : { method: 'POST' },
-    );
+    ).catch(() => null);
     setBusy(null);
-    if (!res.ok) {
-      toast.push(problemMessage(res.problem) ?? 'Restore failed', 'danger');
+    if (!res?.ok) {
+      toast.push((res && problemMessage(res.problem)) ?? 'Restore failed', 'danger');
       return;
     }
     toast.push(`Restored ${what} from v${version}`, 'ok');

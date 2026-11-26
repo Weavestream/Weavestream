@@ -521,6 +521,21 @@ function searchTerms(q: string | string[] | undefined): string[] {
   return terms;
 }
 
+/**
+ * The names a value can have been derived as: the first 200 code points
+ * (current, and what Postgres `left()` counts), then the first 200 UTF-16
+ * units that earlier releases cut, where a split pair was stored as U+FFFD.
+ * Redaction matches both, so a live name from before this release that a
+ * version captured is erased with its value.
+ */
+function namePrefixes(v: string): string[] {
+  const current = Array.from(v).slice(0, 200).join('');
+  const legacy = v
+    .slice(0, 200)
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+  return legacy === current ? [current] : [current, legacy];
+}
+
 /** Referenced ids in a restore, each with the name of its field. */
 interface RestoreReferences {
   uploads: Map<string, string>;
@@ -1365,16 +1380,21 @@ export class AssetsService {
     if (!Number.isInteger(version) || version < 1 || version > 2_147_483_647) {
       throw new NotFoundException('version not found');
     }
-    const layoutFields = await this.loadVersionContext(companyId, id);
+    // The versions first, the field visibility after: a field hidden while
+    // this request runs is then hidden for every value it returns, including
+    // a value saved after the change. (Both reads are scoped to the company.)
     const row = await this.prisma.assetVersion.findFirst({
       where: { assetId: id, companyId, version },
     });
-    if (!row) throw new NotFoundException('version not found');
     // Only the version right before: after a prune the nearest retained one
     // is not what this edit changed from, so a gap shows no "was".
-    const previous = await this.prisma.assetVersion.findFirst({
-      where: { assetId: id, companyId, version: version - 1 },
-    });
+    const previous = row
+      ? await this.prisma.assetVersion.findFirst({
+          where: { assetId: id, companyId, version: version - 1 },
+        })
+      : null;
+    const layoutFields = await this.loadVersionContext(companyId, id);
+    if (!row) throw new NotFoundException('version not found');
     const nameById =
       actor.role === 'CLIENT_USER'
         ? new Map<string, string>()
@@ -1442,14 +1462,15 @@ export class AssetsService {
         // outlive the field (clearing the primary field keeps the name), so
         // it is scrubbed in every version of this asset, not only these.
         const erased = (
-          await tx.$queryRaw<Array<{ v: string | null }>>`SELECT DISTINCT left(field_values ->> ${fieldId}::text, 200) AS v
+          await tx.$queryRaw<Array<{ v: string | null }>>`SELECT DISTINCT field_values ->> ${fieldId}::text AS v
             FROM asset_versions
             WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
               AND jsonb_exists(field_values, ${fieldId}::text)
               ${versionFilter}`
         )
           .map((r) => r.v)
-          .filter((v): v is string => typeof v === 'string' && v !== '');
+          .filter((v): v is string => typeof v === 'string' && v !== '')
+          .flatMap(namePrefixes);
         affected = await tx.$executeRaw`UPDATE asset_versions
           SET field_values = field_values - ${fieldId}::text,
               redacted_at = now(),
@@ -3357,7 +3378,7 @@ export class AssetsService {
     if (v === null || v === undefined) return `Untitled ${layout.name}`;
     // By code points, as Postgres `left(…, 200)` counts: redaction matches a
     // derived name with exactly that, and a UTF-16 cut could split a pair.
-    if (typeof v === 'string') return Array.from(v).slice(0, 200).join('');
+    if (typeof v === 'string') return namePrefixes(v)[0]!;
     if (typeof v === 'number' || typeof v === 'boolean') return String(v);
     return `Untitled ${layout.name}`;
   }
