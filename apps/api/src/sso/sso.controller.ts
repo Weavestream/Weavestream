@@ -13,7 +13,7 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { nextQuery, type SsoConfig, type SsoErrorCode } from '@weavestream/shared';
-import { AuthThrottle, Public } from '../common/public.decorator.js';
+import { Public } from '../common/public.decorator.js';
 import { AuthedOnly } from '../rbac/require-permission.decorator.js';
 import { CurrentUser, type AuthedUser } from '../common/current-user.decorator.js';
 import { InteractiveOnly } from '../auth/interactive-only.decorator.js';
@@ -32,6 +32,16 @@ import {
 } from '../auth/cookies.js';
 import { requestMetaOf } from '../common/request-meta.js';
 import { SsoService, STEP_UP_RETURN_PATHS } from './sso.service.js';
+
+/**
+ * Per-IP limit for the public sign-in routes. Not the password-login
+ * limiter: these GETs carry no email, so that one collapses to a single
+ * 5-per-minute bucket per IP, which a whole office behind one egress
+ * address exhausts on a Monday morning. Nothing here is guessable (the
+ * callback needs a signed flow cookie and its state), so the cap only
+ * bounds load.
+ */
+export const SSO_PUBLIC_THROTTLE = { limit: 60, ttl: 60_000 };
 
 /**
  * Single sign-on (OIDC) endpoints. After the callback the browser is only
@@ -60,7 +70,7 @@ export class SsoController {
 
   /** Start sign-in: set the flow cookie and send the browser to the IdP. */
   @Public()
-  @AuthThrottle()
+  @Throttle({ global: SSO_PUBLIC_THROTTLE })
   @Get('login')
   @Header('Cache-Control', 'no-store')
   async login(@Query('next') next: unknown, @Res() res: Response): Promise<void> {
@@ -172,7 +182,7 @@ export class SsoController {
 
   /** The IdP returns here (login and step-up share one registered URI). */
   @Public()
-  @AuthThrottle()
+  @Throttle({ global: SSO_PUBLIC_THROTTLE })
   @Get('callback')
   @Header('Cache-Control', 'no-store')
   async callback(

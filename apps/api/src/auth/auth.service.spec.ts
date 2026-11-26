@@ -110,12 +110,13 @@ describe('AuthService.verifyMfa backup codes', () => {
 });
 
 describe('AuthService.enrollMfa', () => {
-  function make() {
+  function make(storedIdpMfa = false) {
     const prisma = {
       user: {
         findUnique: jest.fn().mockResolvedValue({ mfaSecretEncrypted: null }),
         update: jest.fn().mockResolvedValue({}),
       },
+      session: { findUnique: jest.fn().mockResolvedValue({ idpMfa: storedIdpMfa }) },
     };
     const stepUp = { assertVerified: jest.fn().mockRejectedValue(new Error('step-up required')) };
     const mfa = {
@@ -147,6 +148,22 @@ describe('AuthService.enrollMfa', () => {
     await expect(svc.enrollMfa(user, '203.0.113.7', 'jest')).rejects.toThrow('step-up required');
     expect(stepUp.assertVerified).toHaveBeenCalledWith(user);
     expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('sends a session whose provider-MFA trust was withdrawn to sign in again', async () => {
+    const { svc, prisma, stepUp } = make(true);
+    const user = { ...NOT_ENROLLED, authMethod: 'sso', idpMfa: false } as never;
+    await expect(svc.enrollMfa(user, '203.0.113.7', 'jest')).rejects.toThrow(/Sign in again/);
+    expect(stepUp.assertVerified).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('lets a fresh SSO session without provider MFA enrol (first enrolment after sign-in)', async () => {
+    const { svc, prisma } = make(false);
+    await svc
+      .enrollMfa({ ...NOT_ENROLLED, authMethod: 'sso', idpMfa: false } as never, '203.0.113.7', 'jest')
+      .catch(() => undefined);
+    expect(prisma.user.update).toHaveBeenCalled();
   });
 
   it('asks a session that did not skip TOTP for no step-up (first enrolment after sign-in)', async () => {
@@ -278,13 +295,17 @@ function makeRotateService(
 }
 
 describe('AuthService.sessionIdForRefreshToken', () => {
-  it('resolves a live session by its current or previous token hash', async () => {
+  it('resolves a live session by its current token, or the previous one within the grace window', async () => {
     const { svc, prisma } = makeRotateService();
     (prisma.session as Record<string, unknown>)['findFirst'] = jest.fn().mockResolvedValue({ id: 's-1' });
     expect(await svc.sessionIdForRefreshToken('rt')).toBe('s-1');
     expect((prisma.session as unknown as { findFirst: jest.Mock }).findFirst).toHaveBeenCalledWith({
       where: {
-        OR: [{ refreshTokenHash: PRESENTED_HASH }, { previousRefreshTokenHash: PRESENTED_HASH }],
+        OR: [
+          { refreshTokenHash: PRESENTED_HASH },
+          // A retired token counts only inside the refresh path's grace window.
+          { previousRefreshTokenHash: PRESENTED_HASH, rotatedAt: { gte: expect.any(Date) } },
+        ],
         revokedAt: null,
         expiresAt: { gt: expect.any(Date) },
       },

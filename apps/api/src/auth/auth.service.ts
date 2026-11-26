@@ -152,15 +152,22 @@ export class AuthService {
    */
   /**
    * The session a browser's refresh cookie belongs to: its current token, or
-   * the one it replaced (a concurrent refresh may not have reached this
-   * request's cookie yet). Null for an unknown, revoked or expired token.
+   * the one it replaced within the same grace the refresh path allows (a
+   * concurrent refresh may not have reached this request's cookie yet). Null
+   * for an unknown, retired, revoked or expired token.
    */
   async sessionIdForRefreshToken(refreshToken: string): Promise<string | null> {
     if (refreshToken.length === 0 || refreshToken.length > 512) return null;
     const hash = this.tokens.hashRefreshToken(refreshToken);
     const row = await this.prisma.session.findFirst({
       where: {
-        OR: [{ refreshTokenHash: hash }, { previousRefreshTokenHash: hash }],
+        OR: [
+          { refreshTokenHash: hash },
+          {
+            previousRefreshTokenHash: hash,
+            rotatedAt: { gte: new Date(Date.now() - REFRESH_REUSE_LEEWAY_SEC * 1000) },
+          },
+        ],
         revokedAt: null,
         expiresAt: { gt: new Date() },
       },
@@ -270,6 +277,21 @@ export class AuthService {
     // the session could enrol their own authenticator, and every later
     // step-up would ask for that authenticator instead of the provider.
     if (user.idpMfa) await this.stepUp.assertVerified(user);
+    // The same session after trust in the provider's MFA was withdrawn: it
+    // can no longer confirm at the provider (it owes MFA it cannot give), so
+    // it signs in again and enrols from that fresh session, like any first
+    // enrolment after sign-in.
+    if (!user.idpMfa && user.authMethod === 'sso') {
+      const session = await this.prisma.session.findUnique({
+        where: { id: user.sessionId },
+        select: { idpMfa: true },
+      });
+      if (session?.idpMfa) {
+        throw new ForbiddenException(
+          'Sign in again to set up two-factor authentication: this session relied on your identity provider\'s MFA, which is no longer accepted.',
+        );
+      }
+    }
 
     // Re-use an in-progress secret instead of regenerating. React
     // Strict Mode (dev) double-fires the setup page's mount effect,

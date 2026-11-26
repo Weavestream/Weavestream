@@ -81,7 +81,7 @@ Optional. Sign-in with an OpenID Connect identity provider (Microsoft Entra ID f
 
 | Variable | Default | Notes |
 |---|---|---|
-| `SSO_OIDC_ISSUER` | _(unset: SSO off)_ | Issuer URL of the identity provider. For Entra: `https://login.microsoftonline.com/<tenant-id>/v2.0`. The API refuses to start if it contains `/common`, `/organizations` or `/consumers` (multi-tenant endpoints), or if it is not `https` (plain `http` is accepted only for `localhost`). |
+| `SSO_OIDC_ISSUER` | _(unset: SSO off)_ | Issuer URL of the identity provider. For Entra: `https://login.microsoftonline.com/<tenant-id>/v2.0`. The API refuses to start if it contains `/common`, `/organizations` or `/consumers` (multi-tenant endpoints), or if it is not `https` (plain `http` is accepted only for `localhost`). SSO also needs `API_URL` on the same origin as `APP_URL` (the default `APP_URL` + `/api`): the sign-in callback must receive a cookie set on the web origin. With different origins SSO stays off and the API logs a warning. |
 | `SSO_OIDC_CLIENT_ID` | | Application (client) ID. **Required** when `SSO_OIDC_ISSUER` is set. |
 | `SSO_OIDC_CLIENT_SECRET` | | Client secret value. **Required** when `SSO_OIDC_ISSUER` is set. Keep it in your secret store, never in version control. |
 | `SSO_OIDC_SCOPES` | `openid profile email` | Space-separated scopes requested at sign-in. |

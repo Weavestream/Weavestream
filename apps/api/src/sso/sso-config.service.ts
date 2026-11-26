@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { EnvService } from '../config/env.service.js';
 
 /** Where the identity provider returns the browser, under `API_URL`. */
@@ -33,6 +33,9 @@ export interface SsoResolvedConfig {
  */
 @Injectable()
 export class SsoConfigService {
+  private readonly logger = new Logger(SsoConfigService.name);
+  private warnedSplitHost = false;
+
   constructor(private readonly env: EnvService) {}
 
   /** The redirect URI to register at the identity provider. */
@@ -42,7 +45,19 @@ export class SsoConfigService {
 
   async get(): Promise<SsoResolvedConfig> {
     const v = this.env.values;
-    const enabled = !!(v.SSO_OIDC_ISSUER && v.SSO_OIDC_CLIENT_ID && v.SSO_OIDC_CLIENT_SECRET);
+    const configured = !!(v.SSO_OIDC_ISSUER && v.SSO_OIDC_CLIENT_ID && v.SSO_OIDC_CLIENT_SECRET);
+    // The browser starts sign-in on the web origin, where the host-only flow
+    // cookie is set, and the provider returns it to `API_URL`. On another
+    // origin that cookie never arrives and every sign-in fails, so SSO is not
+    // usable there (and SSO_LOCAL_LOGIN=false cannot lock everyone out).
+    const sameOrigin = originOf(v.API_URL) === originOf(v.APP_URL);
+    if (configured && !sameOrigin && !this.warnedSplitHost) {
+      this.warnedSplitHost = true;
+      this.logger.warn(
+        'Single sign-on is configured but turned off: API_URL and APP_URL have different origins, and the sign-in callback must be served on the web origin (API_URL = APP_URL + /api).',
+      );
+    }
+    const enabled = configured && sameOrigin;
     return {
       source: 'env',
       enabled,
@@ -62,5 +77,13 @@ export class SsoConfigService {
       // every non-super-admin out.
       localLoginEnabled: enabled ? v.SSO_LOCAL_LOGIN : true,
     };
+  }
+}
+
+function originOf(raw: string): string | null {
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return null;
   }
 }

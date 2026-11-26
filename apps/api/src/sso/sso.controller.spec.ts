@@ -10,7 +10,7 @@ import { StepUpGuard } from '../auth/step-up/step-up.guard.js';
 import { StepUpRequiredException } from '../auth/step-up/step-up-required.exception.js';
 import { INTERACTIVE_ONLY_KEY } from '../auth/interactive-only.decorator.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
-import { SsoController } from './sso.controller.js';
+import { SSO_PUBLIC_THROTTLE, SsoController } from './sso.controller.js';
 import type { SsoCallbackOutcome } from './sso.service.js';
 
 const APP_URL = 'https://wiki.example.test';
@@ -107,9 +107,18 @@ describe('SsoController', () => {
       expect(meta(IS_PUBLIC_KEY, h)).toBe(true);
     });
 
-    it.each(['login', 'callback'] as const)('%s is auth-throttled like password login', (h) => {
-      expect(meta(AUTH_THROTTLE_KEY, h)).toBe(true);
-    });
+    it.each(['login', 'callback'] as const)(
+      '%s has its own per-IP limit, not the 5-per-minute password-login bucket',
+      (h) => {
+        expect(meta(AUTH_THROTTLE_KEY, h)).toBeUndefined();
+        const proto = SsoController.prototype as unknown as Record<string, object>;
+        const keys = Reflect.getMetadataKeys(proto[h]!).filter((k: string) =>
+          String(k).startsWith('THROTTLER:LIMIT'),
+        );
+        expect(keys.length).toBeGreaterThan(0);
+        expect(SSO_PUBLIC_THROTTLE.limit).toBeGreaterThanOrEqual(30);
+      },
+    );
 
     it('step-up is authenticated, interactive-only and not public', () => {
       expect(meta(IS_PUBLIC_KEY, 'stepUp')).toBeUndefined();

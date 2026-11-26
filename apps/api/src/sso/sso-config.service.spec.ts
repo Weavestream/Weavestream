@@ -6,6 +6,7 @@ const ISSUER = 'https://login.example.test/tenant-1/v2.0';
 function make(env: Record<string, unknown> = {}) {
   return new SsoConfigService({
     values: {
+      APP_URL: 'https://wiki.example.test',
       API_URL: 'https://wiki.example.test/api/',
       SSO_PROVIDER_NAME: 'Example IdP',
       SSO_OIDC_SCOPES: 'openid',
@@ -69,6 +70,15 @@ describe('SsoConfigService', () => {
     expect((await make({ SSO_LOCAL_LOGIN: false }).get()).localLoginEnabled).toBe(true);
     const half = await make({ SSO_LOCAL_LOGIN: false, SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c' }).get();
     expect(half.localLoginEnabled).toBe(true);
+  });
+
+  it('is not usable when the API is on another origin (the flow cookie never reaches the callback)', async () => {
+    const full = { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's' };
+    const split = await make({ ...full, API_URL: 'https://api.example.test', SSO_LOCAL_LOGIN: false }).get();
+    expect(split.enabled).toBe(false);
+    // ...so SSO-only mode cannot lock every non-super-admin out.
+    expect(split.localLoginEnabled).toBe(true);
+    expect((await make(full).get()).enabled).toBe(true);
   });
 
   it('withdraws trust in provider MFA while SSO is not usable', async () => {
