@@ -333,6 +333,20 @@ describe('SsoController', () => {
       );
     });
 
+    it('a failure for another flow leaves the flow cookie; any other failure clears it', async () => {
+      const { controller, sso } = makeController();
+      sso.complete.mockResolvedValue({ ok: false, code: 'failed', keepFlow: true });
+      const stale = fakeRes();
+      await controller.callback('c', 's', undefined, req({ '__Host-ws_sso_flow': 'flow' }), stale.res);
+      expect(stale.cleared).toEqual([]);
+      expect(stale.raw.redirect).toHaveBeenCalled();
+
+      sso.complete.mockResolvedValue({ ok: false, code: 'failed' });
+      const spent = fakeRes();
+      await controller.callback('c', 's', undefined, req({ '__Host-ws_sso_flow': 'flow' }), spent.res);
+      expect(spent.cleared).toEqual(['__Host-ws_sso_flow']);
+    });
+
     it('on a mobile step-up: redirects to /m', async () => {
       const { controller, sso } = makeController();
       sso.complete.mockResolvedValue({ ok: true, kind: 'stepup', returnTo: '/m' });

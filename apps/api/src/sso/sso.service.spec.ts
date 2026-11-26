@@ -47,6 +47,8 @@ const CLAIMS: VerifiedIdToken = {
 };
 
 interface Opts {
+  /** The link's session was revoked (sso-unlink) while the provider round trip ran. */
+  revokedUnderLock?: boolean;
   env?: Record<string, unknown>;
   issuer?: string;
   failSuccessAudit?: boolean;
@@ -91,6 +93,10 @@ function make(opts: Opts = {}) {
       })),
     },
     userIdentity: { create: jest.fn(async () => ({ id: 'i-new' })) } as Record<string, unknown>,
+    $queryRaw: jest.fn(async () => []),
+    session: {
+      findFirst: jest.fn(async () => (opts.revokedUnderLock ? null : { id: 's-1' })),
+    },
   };
   const prisma = {
     userIdentity: {
@@ -660,7 +666,8 @@ describe('SsoService', () => {
       ['an array state', { state: ['a', 'b'] }],
     ])('%s gives failed before any token exchange', async (_name, over) => {
       const m = make({ linked: { id: 'i-1', user: USER } });
-      expect(await callback(m, over)).toEqual({ ok: false, code: 'failed' });
+      // The cookie belongs to another flow, so it is kept for that flow.
+      expect(await callback(m, over)).toEqual({ ok: false, code: 'failed', keepFlow: true });
       expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
       expect(failureAudit(m)).toMatchObject({ after: { reason: 'state_mismatch' } });
     });
@@ -674,6 +681,15 @@ describe('SsoService', () => {
       const m = make();
       expect(await callback(m, { code })).toEqual({ ok: false, code: 'failed' });
       expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
+    });
+
+    it('a provider error for another flow keeps the cookie', async () => {
+      const m = make();
+      expect(await callback(m, { idpError: 'access_denied', state: 'other-tab' })).toEqual({
+        ok: false,
+        code: 'not_allowed',
+        keepFlow: true,
+      });
     });
 
     it('an error from the provider gives failed, and access_denied gives not_allowed', async () => {
@@ -717,7 +733,7 @@ describe('SsoService', () => {
     it('still returns the code if the failure audit itself fails', async () => {
       const m = make();
       m.audit.log.mockRejectedValue(new Error('audit down'));
-      expect(await callback(m, { state: 'wrong' })).toEqual({ ok: false, code: 'failed' });
+      expect(await callback(m, { state: 'wrong' })).toEqual({ ok: false, code: 'failed', keepFlow: true });
     });
 
     it('never writes the code, the ID token or the client secret to the audit trail', async () => {
@@ -1182,6 +1198,19 @@ describe('SsoService', () => {
       },
     );
 
+    it('re-checks the session under the user-row lock and refuses one revoked during the round trip', async () => {
+      const m = make({ revokedUnderLock: true });
+      expect(await linkCb(m)).toEqual({ ok: false, code: 'failed', purpose: 'link' });
+      expect(m.tx.$queryRaw).toHaveBeenCalled();
+      expect(m.tx.session.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: 's-1', userId: 'u-1', revokedAt: null }),
+        }),
+      );
+      expect(m.prisma.userIdentity.create).not.toHaveBeenCalled();
+      expect(failureAudit(m)).toMatchObject({ after: { reason: 'link_session_invalid' } });
+    });
+
     it('creates no session, issues no tokens and does not touch the current session', async () => {
       const m = make();
       await linkCb(m);
@@ -1259,11 +1288,12 @@ describe('SsoService', () => {
 
     it('a failed link carries purpose link; login and step-up failures do not', async () => {
       const m = make();
-      expect(await callback(m, { state: 'wrong' })).toEqual({ ok: false, code: 'failed' });
+      expect(await callback(m, { state: 'wrong' })).toEqual({ ok: false, code: 'failed', keepFlow: true });
       expect(await linkCb(m, { state: 'wrong' })).toEqual({
         ok: false,
         code: 'failed',
         purpose: 'link',
+        keepFlow: true,
       });
     });
 

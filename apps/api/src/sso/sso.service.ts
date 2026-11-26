@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import type { User } from '@prisma/client';
+import type { Prisma, User } from '@prisma/client';
 import { z } from 'zod';
 import { safeNextPath, type SsoConfig, type SsoErrorCode } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -16,6 +16,7 @@ import { SsoOidcService, SsoProviderError } from './sso-oidc.service.js';
 import { SsoConfigService } from './sso-config.service.js';
 import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
 import { effectiveSession } from '../auth/session-policy.js';
+import { lockUserForDelegatedMint } from '../auth/revoke-api-keys.js';
 import { constantTimeEqual, newAuthRequestSecrets } from './sso-pkce.js';
 
 /** A step-up re-authentication must have happened this recently. */
@@ -109,6 +110,11 @@ export type SsoCallbackOutcome =
       ok: false;
       code: SsoErrorCode;
       purpose?: 'link';
+      /**
+       * The returned `state` is not this cookie's flow (an older tab came
+       * back). Leave the cookie, which belongs to a newer flow.
+       */
+      keepFlow?: true;
       /** Login only: the validated `next`, so a retry can still continue there. */
       returnTo?: string;
     };
@@ -282,19 +288,23 @@ export class SsoService {
     let purpose: Flow['p'] = 'login';
     let returnTo: string | undefined;
     let claims: VerifiedIdToken | undefined;
+    let keepFlow = false;
     try {
       const flow = this.readFlow(input.flowCookie);
       purpose = flow.p;
       returnTo = returnToOf(flow.p, flow.r);
+      // Only the flow this callback answers is spent. A late callback from
+      // an older tab must not cancel the newer flow that owns the cookie.
+      const stateMatches =
+        typeof input.state === 'string' && constantTimeEqual(input.state, flow.s);
+      keepFlow = !stateMatches;
 
       if (typeof input.idpError === 'string' && input.idpError.length > 0) {
         // Entra answers `access_denied` for a user who is not assigned to the
         // application or who declined consent; surface that as "not allowed".
         throw new SsoRefusal(input.idpError === 'access_denied' ? 'idp_denied' : 'idp_error');
       }
-      if (typeof input.state !== 'string' || !constantTimeEqual(input.state, flow.s)) {
-        throw new SsoRefusal('state_mismatch');
-      }
+      if (!stateMatches) throw new SsoRefusal('state_mismatch');
       if (typeof input.code !== 'string' || input.code.length === 0 || input.code.length > 4096) {
         throw new SsoRefusal('missing_code');
       }
@@ -322,7 +332,8 @@ export class SsoService {
       const out = await this.completeLogin(claims, input.meta);
       return returnTo ? { ...out, returnTo } : out;
     } catch (err) {
-      const out = await this.fail(err, purpose, input, claims);
+      const failed = await this.fail(err, purpose, input, claims);
+      const out = keepFlow ? { ...failed, keepFlow: true as const } : failed;
       return purpose === 'login' && returnTo ? { ...out, returnTo } : out;
     }
   }
@@ -595,6 +606,18 @@ export class SsoService {
           ...hashes,
         },
       }),
+      // Serialize with `sso-unlink` (and any other break-glass revocation
+      // that locks the user row), then re-check the session under that
+      // lock: a revocation that committed during the round trip must not
+      // be followed by a fresh link.
+      async (tx) => {
+        await lockUserForDelegatedMint(tx, userId);
+        const live = await tx.session.findFirst({
+          where: { id: session.id, userId, revokedAt: null, expiresAt: { gt: new Date() } },
+          select: { id: true },
+        });
+        if (!live) throw new SsoRefusal('link_session_invalid', userId);
+      },
     );
     return { ok: true, kind: 'link' };
   }
@@ -756,9 +779,11 @@ export class SsoService {
     data: { userId: string; issuer: string; subject: string; email: string | null },
     onConflict: SsoRefusal,
     audit: (identityId: string) => AuditEntry,
+    guard?: (tx: Prisma.TransactionClient) => Promise<void>,
   ): Promise<{ id: string }> {
     try {
       return await this.prisma.$transaction(async (tx) => {
+        if (guard) await guard(tx);
         const identity = await tx.userIdentity.create({ data, select: { id: true } });
         await this.audit.logWithClient(tx, audit(identity.id));
         return identity;

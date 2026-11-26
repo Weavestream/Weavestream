@@ -128,14 +128,22 @@ export class SecurityService {
     const since = new Date(Date.now() - safeWindow * 60 * 60 * 1000);
     const rows = await this.prisma.auditLog.findMany({
       where: {
-        action: {
-          in: [
-            'auth.login.success',
-            'auth.login.failure',
-            'auth.mfa.verify.failure',
-            'auth.mfa.verify.success',
-          ],
-        },
+        OR: [
+          {
+            action: {
+              in: [
+                'auth.login.success',
+                'auth.login.failure',
+                'auth.mfa.verify.failure',
+                'auth.mfa.verify.success',
+                'auth.sso.login.success',
+              ],
+            },
+          },
+          // SSO failures share one action for sign-in, link and step-up.
+          // Only sign-in attempts belong in login activity.
+          { action: 'auth.sso.login.failure', after: { path: ['purpose'], equals: 'login' } },
+        ],
         createdAt: { gte: since },
       },
       orderBy: { createdAt: 'desc' },
@@ -159,10 +167,9 @@ export class SecurityService {
     const byEmail = new Map<string, MutableBucket>();
 
     for (const r of rows) {
-      const isSuccess =
-        r.action === 'auth.login.success' || r.action === 'auth.mfa.verify.success';
-      if (r.action === 'auth.login.success') success += 1;
-      else if (r.action === 'auth.login.failure') failure += 1;
+      const isSuccess = SUCCESS_ACTIONS.has(r.action);
+      if (r.action === 'auth.login.success' || r.action === 'auth.sso.login.success') success += 1;
+      else if (r.action === 'auth.login.failure' || r.action === 'auth.sso.login.failure') failure += 1;
       else if (r.action === 'auth.mfa.verify.failure') mfaFailure += 1;
 
       const ipKey = (r.ip ?? 'unknown').trim() || 'unknown';
@@ -784,6 +791,12 @@ function bucketsToArray(map: Map<string, MutableBucket>): LoginActivityBucket[] 
  * rows store the User as the entity, so we fall back to the actor's
  * email for those.
  */
+const SUCCESS_ACTIONS = new Set([
+  'auth.login.success',
+  'auth.mfa.verify.success',
+  'auth.sso.login.success',
+]);
+
 function extractAttemptedEmail(row: {
   action: string;
   after: unknown;
@@ -793,7 +806,7 @@ function extractAttemptedEmail(row: {
     const v = (row.after as Record<string, unknown>).attemptedEmail;
     if (typeof v === 'string' && v.length > 0) return v.toLowerCase();
   }
-  if (row.action === 'auth.login.success' && row.actor?.email) {
+  if ((row.action === 'auth.login.success' || row.action === 'auth.sso.login.success') && row.actor?.email) {
     return row.actor.email.toLowerCase();
   }
   return null;

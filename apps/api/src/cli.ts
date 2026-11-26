@@ -14,7 +14,7 @@ import {
   SecretEncryptionService,
   passwordVaultAad,
 } from './crypto/secret-encryption.service.js';
-import { revokeDelegatedAccessForUser } from './auth/revoke-api-keys.js';
+import { lockUserForAuthorityChange, revokeDelegatedAccessForUser } from './auth/revoke-api-keys.js';
 
 async function bootstrap() {
   const app = await NestFactory.createApplicationContext(AppModule, { bufferLogs: true });
@@ -313,6 +313,9 @@ async function ssoUnlink(
   }
   const { identitiesRemoved, sessionsRevoked, apiKeysRevoked, mcpConnectionsRevoked } =
     await prisma.$transaction(async (tx) => {
+      // Holds off an in-flight self-service link (and key or connection
+      // mint) until this commits; they re-check under the same row lock.
+      await lockUserForAuthorityChange(tx, user.id);
       const identities = await tx.userIdentity.deleteMany({ where: { userId: user.id } });
       const sessions = await tx.session.updateMany({
         where: { userId: user.id, revokedAt: null },

@@ -192,9 +192,10 @@ export class SsoController {
     @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
-    // Single use: the flow cookie is cleared whatever happens next.
-    clearSsoFlowCookie(res, this.env);
-    if (!(await this.sso.isEnabled())) return this.redirectError(res, 'failed');
+    if (!(await this.sso.isEnabled())) {
+      clearSsoFlowCookie(res, this.env);
+      return this.redirectError(res, 'failed');
+    }
 
     const outcome = await this.sso.complete({
       // Only the signed read is trusted; `req.cookies` would accept a forged
@@ -209,6 +210,10 @@ export class SsoController {
       meta: requestMetaOf(req),
       requestId: typeof req.id === 'string' ? req.id : undefined,
     });
+    // Single use: the flow this callback answers is spent whatever the
+    // outcome. A callback for another flow (an older tab) leaves the cookie
+    // to the newer flow that owns it.
+    if (outcome.ok || !outcome.keepFlow) clearSsoFlowCookie(res, this.env);
 
     if (!outcome.ok) {
       return outcome.purpose === 'link'

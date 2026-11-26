@@ -24,8 +24,8 @@ The **Login activity** tab shows authentication events across the platform:
 
 | Metric | Description |
 |---|---|
-| **Successes** | Successful login and MFA verification events |
-| **Failures** | Failed password attempts |
+| **Successes** | Successful password and single sign-on logins, and MFA verification events |
+| **Failures** | Failed password attempts and failed single sign-on logins (link and step-up failures are not counted) |
 | **MFA Failures** | Failed MFA code attempts |
 
 **Time windows:** Choose from Last 1h, 6h, 24h, 72h, or 7d. Data is capped at 7 days and limited to the most recent 200 events per view.
