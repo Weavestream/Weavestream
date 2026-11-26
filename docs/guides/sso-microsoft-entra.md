@@ -155,4 +155,4 @@ Sign-in problems send the browser back to the login page with a short message. W
 | Save refused: "Local login cannot be turned off yet" | No active super admin is linked at this provider. | Complete step 8 first. |
 | A step-up asks you to sign in at Microsoft again | You use SSO without Weavestream two-factor, so sensitive actions re-confirm with Microsoft. | Expected. The `auth_time` claim (step 4) must be added for this to work. |
 
-The sign-in button is missing from the login page when SSO is off, incomplete, or when the saved client secret cannot be read (for example after a key change). Open the tab and save the secret again.
+The sign-in button is missing from the login page when SSO is off, incomplete, or when the saved client secret cannot be read (for example after a key change). Open the tab and save the secret again. While the secret cannot be read, a password sign-in restriction you saved stays in force, so only super admins can sign in until the secret is replaced.

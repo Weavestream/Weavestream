@@ -185,6 +185,13 @@ export class SsoConfigService {
     const r = row ?? { ...SSO_SETTING_DEFAULTS };
     const clientSecret = this.decryptSecret(r.clientSecretCiphertext);
     const enabled = this.usable(!!(r.enabled && r.issuer && r.clientId && clientSecret));
+    // A saved secret that no key can read (a key rotated without re-saving)
+    // is a broken setup, like an expired secret: the saved password
+    // restriction stays in force. Super admins keep password sign-in and
+    // re-enter the secret. Only a setup that was never complete is ignored.
+    const secretUnreadable = !!r.clientSecretCiphertext && clientSecret === null;
+    const restrictionApplies =
+      enabled || (r.enabled && !!r.issuer && !!r.clientId && secretUnreadable && this.sameOrigin());
     return {
       source: 'database',
       enabled,
@@ -196,9 +203,10 @@ export class SsoConfigService {
       allowedTenantId: r.allowedTenantId ?? undefined,
       linkByEmail: r.linkByEmail,
       autoProvision: r.autoProvision,
-      // Same rules as the environment source (see `fromEnv`).
+      // Same rules as the environment source (see `fromEnv`), except that an
+      // unreadable secret keeps the restriction (above).
       trustIdpMfa: enabled ? r.trustIdpMfa : false,
-      localLoginEnabled: enabled ? r.localLoginEnabled : true,
+      localLoginEnabled: restrictionApplies ? r.localLoginEnabled : true,
     };
   }
 

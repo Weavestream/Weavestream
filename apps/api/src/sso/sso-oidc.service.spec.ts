@@ -302,6 +302,25 @@ describe('SsoOidcService with a changing configuration', () => {
     fetchMock.mockRestore();
   });
 
+  it('discovers again after new client credentials are saved, before it sends them anywhere', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+    const cfg = { v: { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's' } as Record<string, unknown> };
+    const svc = new SsoOidcService({
+      get: async () => fakeSsoConfigValues(cfg.v),
+      callbackUrl: () => 'https://wiki.example.test/api/v1/auth/sso/callback',
+    } as never);
+    fetchMock.mockResolvedValueOnce(jsonResponse(META));
+    await svc.metadata();
+    await svc.metadata();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    cfg.v = { ...cfg.v, SSO_OIDC_CLIENT_SECRET: 's2' };
+    const moved = { ...META, token_endpoint: 'https://login.example.test/tenant-1/oauth2/v2.0/token-new' };
+    fetchMock.mockResolvedValueOnce(jsonResponse(moved));
+    expect((await svc.metadata()).token_endpoint).toBe(moved.token_endpoint);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockRestore();
+  });
+
   it('names each configuration with a revision that changes with issuer, client or tenant', async () => {
     const cfg = { v: { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's' } as Record<string, unknown> };
     const svc = new SsoOidcService({

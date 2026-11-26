@@ -124,9 +124,11 @@ export class SsoOidcService {
 
   async metadata(snap?: ConfiguredOidc): Promise<OidcMetadata> {
     const cfg = snap ?? (await this.requireConfigured());
-    // Keyed on source + issuer so a changed setting never serves the old
-    // provider's endpoints or keys.
-    const key = `${cfg.source}|${cfg.issuer}`;
+    // Keyed on the provider and the credentials, so a changed setting never
+    // serves the old provider's endpoints, and new credentials are sent only
+    // to a token endpoint discovered after they were saved (on every
+    // instance, since each derives the key from the configuration it reads).
+    const key = `${cfg.source}|${cfg.issuer}|${credentialDigest(cfg)}`;
     const now = Date.now();
     if (this.metadataCache && this.metadataCache.key === key && this.metadataCache.expiresAt > now) {
       return this.metadataCache.value;
@@ -304,6 +306,11 @@ export interface SsoFlowPolicy {
   trustIdpMfa: boolean;
   linkByEmail: boolean;
   autoProvision: boolean;
+}
+
+/** Names the client credentials in a cache key. A digest, never the secret. */
+function credentialDigest(cfg: ConfiguredOidc): string {
+  return createHash('sha256').update(JSON.stringify([cfg.clientId, cfg.clientSecret])).digest('base64url').slice(0, 22);
 }
 
 /** A configuration snapshot plus the revision that names it (see `snapshot`). */

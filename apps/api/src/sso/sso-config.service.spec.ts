@@ -168,13 +168,28 @@ describe('SsoConfigService: environment precedence', () => {
     warn.mockRestore();
   });
 
-  it('treats an undecryptable secret as not configured, without throwing', async () => {
+  it('turns SSO off for an undecryptable secret, without throwing, and keeps the saved password restriction', async () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const { svc } = make({ decryptFails: true });
     const c = await svc.get();
     expect(c.enabled).toBe(false);
     expect(c.clientSecret).toBeNull();
-    expect(c.localLoginEnabled).toBe(true);
+    expect(c.trustIdpMfa).toBe(false);
+    // A broken setup, like an expired secret: password sign-in stays refused.
+    expect(c.localLoginEnabled).toBe(false);
+    warn.mockRestore();
+  });
+
+  it('ignores the password restriction of a setup that was never complete', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    for (const row of [
+      { ...ROW, clientId: null },
+      { ...ROW, clientSecretCiphertext: null },
+      { ...ROW, enabled: false },
+    ]) {
+      const { svc } = make({ row, decryptFails: true });
+      expect((await svc.get()).localLoginEnabled).toBe(true);
+    }
     warn.mockRestore();
   });
 });

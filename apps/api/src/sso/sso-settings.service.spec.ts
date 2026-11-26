@@ -522,6 +522,8 @@ describe('SsoSettingsService.test', () => {
   it.each([
     ['an empty key', () => [{}]],
     ['a symmetric key', () => [{ kty: 'oct', k: 'c2VjcmV0' }]],
+    ['a symmetric key that names an RSA algorithm', () => [{ kty: 'oct', k: 'c2VjcmV0', alg: 'RS256' }]],
+    ['an RSA key that names an EC algorithm', () => [{ ...RSA_KEY, alg: 'ES256' }]],
     ['an encryption key', () => [{ ...RSA_KEY, use: 'enc' }]],
     ['a key not for verifying', () => [{ ...RSA_KEY, key_ops: ['encrypt'] }]],
     ['a disallowed algorithm', () => [{ ...RSA_KEY, alg: 'RS384' }]],

@@ -449,6 +449,10 @@ export async function hasUsableSigningKey(keys: unknown): Promise<boolean> {
     if (j.alg !== undefined && (typeof j.alg !== 'string' || !allowed.includes(j.alg))) continue;
     const alg = j.alg ?? (j.kty === 'RSA' ? 'RS256' : j.kty === 'EC' && j.crv === 'P-256' ? 'ES256' : undefined);
     if (!alg || j.d !== undefined) continue; // public keys only
+    // The key type must fit the algorithm, as token verification requires:
+    // `importJWK` accepts a symmetric key under any algorithm name.
+    const fits = alg === 'ES256' ? j.kty === 'EC' && j.crv === 'P-256' : j.kty === 'RSA';
+    if (!fits) continue;
     try {
       // The same import jose does when it verifies a token with this key.
       await importJWK(j, alg);
