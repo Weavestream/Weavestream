@@ -9,7 +9,7 @@ import {
   copyBackupCodesToClipboard,
 } from '../../../components/auth/backup-code-list';
 import { Btn, Field, Input, useToast } from '../../../components/ui';
-import { safeNextPath } from '../../../lib/safe-next-path';
+import { safeNextPath } from '@weavestream/shared';
 
 /**
  * `qr` is an SVG path in module units, not a `data:` PNG.

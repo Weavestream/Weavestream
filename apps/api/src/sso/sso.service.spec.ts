@@ -55,6 +55,10 @@ interface Opts {
   otherIdentity?: Row | null;
   session?: Row | null;
   stepUpIdentity?: { userId: string } | null;
+  /** The step-up factor the account owes (default `sso`: no TOTP). */
+  requiredFactor?: 'sso' | 'mfa' | 'password';
+  /** Make `userIdentity.create` fail as a lost unique-index race would. */
+  identityCreateConflict?: boolean;
 }
 
 function make(opts: Opts = {}) {
@@ -82,7 +86,10 @@ function make(opts: Opts = {}) {
       }),
       findFirst: jest.fn(async () => opts.otherIdentity ?? opts.mine ?? null),
       delete: jest.fn(async () => ({})),
-      create: jest.fn(async () => ({ id: 'i-linked' })),
+      create: jest.fn(async () => {
+        if (opts.identityCreateConflict) throw Object.assign(new Error('unique'), { code: 'P2002' });
+        return { id: 'i-linked' };
+      }),
       update: jest.fn(async () => ({})),
     },
     user: {
@@ -133,6 +140,7 @@ function make(opts: Opts = {}) {
   const stepUp = {
     markVerified: jest.fn(async () => undefined),
     isVerified: jest.fn(async () => opts.stepUpVerified ?? true),
+    requiredFactor: jest.fn(async () => opts.requiredFactor ?? 'sso'),
   };
   const audit = {
     log: jest.fn(async (entry: Row) => {
@@ -157,8 +165,12 @@ function make(opts: Opts = {}) {
 type Made = ReturnType<typeof make>;
 
 /** Start a flow and return the cookie plus the state it carries. */
-async function start(m: Made, stepUp?: { userId: string; sessionId: string }) {
-  const { flowCookie } = await m.svc.begin(stepUp);
+async function start(
+  m: Made,
+  stepUp?: { userId: string; sessionId: string },
+  returnTo?: unknown,
+) {
+  const { flowCookie } = await m.svc.begin(stepUp, returnTo);
   return { flowCookie, flow: JSON.parse(flowCookie) as { s: string; n: string; v: string; t: number } };
 }
 
@@ -166,8 +178,9 @@ async function callback(
   m: Made,
   over: Partial<Parameters<SsoService['complete']>[0]> = {},
   stepUp?: { userId: string; sessionId: string },
+  returnTo?: unknown,
 ): Promise<SsoCallbackOutcome> {
-  const { flowCookie, flow } = await start(m, stepUp);
+  const { flowCookie, flow } = await start(m, stepUp, returnTo);
   return m.svc.complete({
     flowCookie,
     code: CODE,
@@ -217,6 +230,25 @@ describe('SsoService', () => {
       expect(JSON.parse(flowCookie)).toMatchObject({ p: 'stepup', u: 'u-1', sid: 's-1' });
       expect(m.oidc.authorizationUrl.mock.calls[0]![0]).toMatchObject({ reauthenticate: true });
     });
+  });
+
+  describe('return path', () => {
+    const NEXT = '/oauth/consent/dxD8Ueeeemh4NVcpbl6FiTFOv5P09h5lCSWwz3p2l1M';
+
+    it('carries a safeNextPath-approved next through the flow to the outcome', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      expect((await start(m, undefined, NEXT)).flow).toMatchObject({ r: NEXT });
+      expect(await callback(m, {}, undefined, NEXT)).toMatchObject({ ok: true, kind: 'login', returnTo: NEXT });
+    });
+
+    it.each(['/', '/admin', '//evil.example', 'https://evil.example', `${NEXT}?x=1`, 42])(
+      'drops an unsafe next (%s)',
+      async (next) => {
+        const m = make({ linked: { id: 'i-1', user: USER } });
+        expect((await start(m, undefined, next)).flow).not.toHaveProperty('r');
+        expect(await callback(m, {}, undefined, next)).not.toHaveProperty('returnTo');
+      },
+    );
   });
 
   describe('login: existing link', () => {
@@ -294,6 +326,7 @@ describe('SsoService', () => {
       });
       expect(m.prisma.userIdentity.create).toHaveBeenCalledWith({
         data: { userId: 'u-1', issuer: ISSUER, subject: 'oid-1', email: 'alice@example.test' },
+        select: { id: true },
       });
       expect(m.audit.log).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -671,6 +704,26 @@ describe('SsoService', () => {
       expect(m.auth.issueSession).not.toHaveBeenCalled();
     });
 
+    it('refuses when the account owes a TOTP code instead (the provider never stands in for it)', async () => {
+      const m = make({
+        claims: { authTime: nowSec() - 5 },
+        stepUpIdentity: { userId: 'u-1' },
+        requiredFactor: 'mfa',
+      });
+      expect(await callback(m, {}, who)).toEqual({ ok: false, code: 'not_allowed' });
+      expect(m.stepUp.markVerified).not.toHaveBeenCalled();
+      expect(failureAudit(m)).toMatchObject({
+        after: { reason: 'stepup_factor_mismatch', purpose: 'stepup' },
+      });
+    });
+
+    it('returns only to a fixed step-up target', async () => {
+      const ok = make({ claims: { authTime: nowSec() - 5 }, stepUpIdentity: { userId: 'u-1' } });
+      expect(await callback(ok, {}, who, '/m')).toEqual({ ok: true, kind: 'stepup', returnTo: '/m' });
+      const other = make({ claims: { authTime: nowSec() - 5 }, stepUpIdentity: { userId: 'u-1' } });
+      expect(await callback(other, {}, who, '/admin')).toEqual({ ok: true, kind: 'stepup' });
+    });
+
     it('accepts auth_time right at the limit and refuses just past it', async () => {
       const edge = make({
         claims: { authTime: nowSec() - STEP_UP_MAX_AUTH_AGE_SEC + 2 },
@@ -853,6 +906,19 @@ describe('SsoService', () => {
     });
   });
 
+  describe('link races', () => {
+    it('maps a lost unique-index race on an email link to already_linked', async () => {
+      const m = make({
+        byEmail: { ...USER, id: 'u-1', isActive: true, passwordHash: 'h' },
+        claims: { emailVerified: true },
+        identityCreateConflict: true,
+      });
+      expect(await callback(m)).toEqual({ ok: false, code: 'not_allowed' });
+      expect(failureAudit(m)).toMatchObject({ after: { reason: 'already_linked' } });
+      expect(m.auth.issueSession).not.toHaveBeenCalled();
+    });
+  });
+
   describe('self-service link', () => {
     const who = { userId: 'u-1', sessionId: 's-1' };
     const SUPER = { ...USER, role: 'SUPER_ADMIN' };
@@ -899,6 +965,7 @@ describe('SsoService', () => {
       expect(out).toEqual({ ok: true, kind: 'link' });
       expect(m.prisma.userIdentity.create).toHaveBeenCalledWith({
         data: { userId: 'u-1', issuer: ISSUER, subject: 'oid-1', email: 'alice@example.test' },
+        select: { id: true },
       });
       const row = m.audit.log.mock.calls.map((c) => c[0] as Row).find((r) => r['action'] === 'auth.sso.link')!;
       expect(row).toMatchObject({

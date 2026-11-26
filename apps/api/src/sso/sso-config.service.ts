@@ -42,9 +42,10 @@ export class SsoConfigService {
 
   async get(): Promise<SsoResolvedConfig> {
     const v = this.env.values;
+    const enabled = !!(v.SSO_OIDC_ISSUER && v.SSO_OIDC_CLIENT_ID && v.SSO_OIDC_CLIENT_SECRET);
     return {
       source: 'env',
-      enabled: !!(v.SSO_OIDC_ISSUER && v.SSO_OIDC_CLIENT_ID && v.SSO_OIDC_CLIENT_SECRET),
+      enabled,
       providerName: v.SSO_PROVIDER_NAME,
       issuer: v.SSO_OIDC_ISSUER ?? null,
       clientId: v.SSO_OIDC_CLIENT_ID ?? null,
@@ -54,7 +55,10 @@ export class SsoConfigService {
       linkByEmail: v.SSO_LINK_BY_EMAIL,
       autoProvision: v.SSO_AUTO_PROVISION,
       trustIdpMfa: v.SSO_TRUST_IDP_MFA,
-      localLoginEnabled: v.SSO_LOCAL_LOGIN,
+      // Password sign-in can only be refused when SSO can replace it: an
+      // SSO_LOCAL_LOGIN=false without a working SSO setup must not lock
+      // every non-super-admin out.
+      localLoginEnabled: enabled ? v.SSO_LOCAL_LOGIN : true,
     };
   }
 }

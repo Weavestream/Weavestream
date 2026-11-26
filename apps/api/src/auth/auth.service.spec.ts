@@ -72,7 +72,7 @@ describe('AuthService.verifyMfa backup codes', () => {
     expect(backupCodes.consume).toHaveBeenCalledWith(USER.id, 'ABCDE-FGHJ2');
     expect(prisma.session.updateMany).toHaveBeenCalledWith({
       where: { id: USER.sessionId, revokedAt: null },
-      data: { mfaPending: false },
+      data: { mfaPending: false, idpMfa: false },
     });
     expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({

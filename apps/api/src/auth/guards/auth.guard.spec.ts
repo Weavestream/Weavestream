@@ -578,6 +578,17 @@ describe('AuthGuard single sign-on sessions', () => {
     expect(user.mfaEnforcementCompletedAt).toBeNull();
   });
 
+  it('withdrawn trust: an enrolled user whose session skipped the challenge owes it now', async () => {
+    const user = await authenticate({
+      // Issued under trust: the challenge was skipped, so mfaPending is false.
+      sessionRow: { authMethod: 'sso', idpMfa: true, mfaPending: false, createdAt: new Date() },
+      userRow: { mfaEnabled: true, mfaEnforcementCompletedAt: new Date('2026-01-01') },
+      envValues: { SSO_TRUST_IDP_MFA: false },
+    });
+    expect(user.idpMfa).toBe(false);
+    expect(user.mfaPending).toBe(true);
+  });
+
   it('does not trust idpMfa when the setting is absent altogether', async () => {
     const { guard } = makeGuard(ROTATED, {
       sessionRow: { authMethod: 'sso', idpMfa: true, mfaPending: true },

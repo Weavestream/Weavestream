@@ -102,10 +102,15 @@ describe('verifyIdToken', () => {
     expect(await failureOf(verify(await sign({}, { aud: 'someone-else' })))).toBe('invalid_token');
   });
 
-  it('accepts a multi-audience token only when azp names this client', async () => {
+  it('refuses a token that also names an audience this client does not trust, even with azp', async () => {
     const aud = [CLIENT_ID, 'other'];
-    expect(await verify(await sign({ azp: CLIENT_ID }, { aud }))).toMatchObject({ sub: 'sub-1' });
-    expect(await failureOf(verify(await sign({ azp: 'other' }, { aud })))).toBe('invalid_token');
+    expect(await failureOf(verify(await sign({ azp: CLIENT_ID }, { aud })))).toBe('invalid_token');
+    expect(await failureOf(verify(await sign({}, { aud })))).toBe('invalid_token');
+  });
+
+  it('accepts a single-element audience array, and refuses an azp naming another client', async () => {
+    expect(await verify(await sign({}, { aud: [CLIENT_ID] }))).toMatchObject({ sub: 'sub-1' });
+    expect(await failureOf(verify(await sign({ azp: 'other' })))).toBe('invalid_token');
   });
 
   it('rejects the wrong nonce', async () => {

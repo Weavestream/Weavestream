@@ -360,7 +360,9 @@ export class AuthService {
 
     await this.prisma.session.updateMany({
       where: { id: user.sessionId, revokedAt: null },
-      data: { mfaPending: false },
+      // `idpMfa: false`: this session has now passed Weavestream's own MFA,
+      // so it no longer depends on trusting the provider's.
+      data: { mfaPending: false, idpMfa: false },
     });
 
     await this.audit.log({

@@ -65,6 +65,12 @@ describe('SsoConfigService', () => {
     expect((await make(env).get()).enabled).toBe(false);
   });
 
+  it('ignores SSO_LOCAL_LOGIN=false while SSO is not usable, so it cannot lock everyone out', async () => {
+    expect((await make({ SSO_LOCAL_LOGIN: false }).get()).localLoginEnabled).toBe(true);
+    const half = await make({ SSO_LOCAL_LOGIN: false, SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c' }).get();
+    expect(half.localLoginEnabled).toBe(true);
+  });
+
   it('builds the callback URL from API_URL without doubling the slash', () => {
     expect(make().callbackUrl()).toBe('https://wiki.example.test/api/v1/auth/sso/callback');
   });

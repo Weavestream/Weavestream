@@ -1,7 +1,7 @@
 import { notFound, redirect } from 'next/navigation';
 import { AuthShell } from '../../../../components/shell/auth-shell';
 import { getMe } from '../../../../lib/server-api/auth';
-import { CONSENT_UID } from '../../../../lib/safe-next-path';
+import { CONSENT_UID } from '@weavestream/shared';
 import { ConsentClient } from './consent-client';
 
 /**

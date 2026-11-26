@@ -94,7 +94,12 @@ export async function verifyIdToken(
     throw new IdTokenError(codeStr === 'ERR_JWT_EXPIRED' ? 'expired' : 'invalid_token', codeStr);
   }
 
-  // OIDC Core 3.1.3.7: with several audiences, `azp` must name this client.
+  // OIDC Core 3.1.3.7: refuse a token that also names audiences this client
+  // does not trust. Weavestream trusts no other audience, so `aud` must be
+  // exactly this client (Entra always issues a single audience).
+  const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  if (aud.length !== 1 || aud[0] !== opts.clientId) throw new IdTokenError('invalid_token');
+  // When present, `azp` must name this client too.
   const azp = asString(payload['azp']);
   if (azp !== undefined && azp !== opts.clientId) throw new IdTokenError('invalid_token');
 

@@ -109,7 +109,12 @@ export class AuthGuard implements CanActivate {
     // password login for the same user still goes through the normal TOTP
     // rules. Gated on the LIVE setting as well as the stored flag, so turning
     // SSO_TRUST_IDP_MFA off takes effect for sessions that already exist.
-    const idpMfa = session.idpMfa === true && (await this.ssoConfig.get()).trustIdpMfa === true;
+    const trustIdpMfa = (await this.ssoConfig.get()).trustIdpMfa === true;
+    const idpMfa = session.idpMfa === true && trustIdpMfa;
+    // Trust withdrawn: a session that skipped the TOTP challenge on the
+    // provider's word owes it now (its stored `mfaPending` is false). A
+    // successful challenge clears `idpMfa` on the session row.
+    const idpMfaWithdrawn = session.idpMfa === true && !trustIdpMfa;
 
     req.user = {
       id: user.id,
@@ -122,7 +127,7 @@ export class AuthGuard implements CanActivate {
         ? (user.mfaEnforcementCompletedAt ?? session.createdAt ?? new Date())
         : user.mfaEnforcementCompletedAt,
       passwordAccess: await this.passwordAccessFor(user, { fresh: false }),
-      mfaPending: idpMfa ? false : session.mfaPending,
+      mfaPending: idpMfa ? false : idpMfaWithdrawn || session.mfaPending,
       authMethod,
       idpMfa,
     };
