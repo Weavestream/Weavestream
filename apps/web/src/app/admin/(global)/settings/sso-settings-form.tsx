@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   entraIssuerForTenant,
   isEntraTenantId,
@@ -205,8 +205,21 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     );
   }
 
+  // The tab can mount from the page's earlier snapshot while navigation
+  // loads a fresh one. Take a newer saved revision while nothing is edited,
+  // so the first save does not run against an old one and get a conflict.
+  useEffect(() => {
+    if (dirty || pending || !isNewer(initial.updatedAt, baseline.updatedAt)) return;
+    setBaseline(initial);
+    fill(initial);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `fill` only calls state setters
+  }, [initial, baseline.updatedAt, dirty, pending]);
+
   function reset() {
-    const r = baseline;
+    fill(baseline);
+  }
+
+  function fill(r: SsoSettings) {
     setEnabled(r.enabled);
     setProviderName(r.providerName);
     setIssuer(r.issuer ?? '');
@@ -558,4 +571,11 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
 function clean(value: string): string | null {
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Whether saved revision `a` is later than `b` (null: never saved). */
+function isNewer(a: string | null, b: string | null): boolean {
+  if (!a) return false;
+  if (!b) return true;
+  return Date.parse(a) > Date.parse(b);
 }

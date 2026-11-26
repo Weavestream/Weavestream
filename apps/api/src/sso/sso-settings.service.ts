@@ -165,10 +165,15 @@ export class SsoSettingsService {
       // asks for a new one.
       if (secretAction === 'unchanged' && next.clientSecretCiphertext) {
         try {
-          next.clientSecretCiphertext = this.crypto.reencryptIfStale(
+          const { blob } = this.crypto.reencryptIfStale(
             next.clientSecretCiphertext,
             SSO_SETTINGS_CLIENT_SECRET_AAD,
-          ).blob;
+          );
+          // A blob already on the active key is returned without being
+          // opened, so open it here: a damaged or foreign blob must not
+          // pass as a kept secret.
+          this.crypto.decrypt(blob, SSO_SETTINGS_CLIENT_SECRET_AAD);
+          next.clientSecretCiphertext = blob;
         } catch {
           secretAction = 'cleared';
         }
@@ -356,6 +361,27 @@ export class SsoSettingsService {
     }
     if (![meta.authorization_endpoint, meta.token_endpoint, meta.jwks_uri].every((u) => isAllowedEndpoint(u, issuer))) {
       return { ...found, issuerMatches: true, message: 'The provider advertises an endpoint that is not https.' };
+    }
+    // The code exchange posts to the token endpoint through the same egress
+    // policy. Reach it once, with no credentials, so a token host that the
+    // policy refuses (or that does not answer) fails here, not at sign-in.
+    // Any HTTP answer counts: a token endpoint refuses a bare GET.
+    try {
+      const res = await fetcher(meta.token_endpoint, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
+      });
+      await discardBody(res);
+    } catch (err) {
+      return {
+        ...found,
+        issuerMatches: true,
+        message:
+          err instanceof EgressBlockedError
+            ? 'The provider token address is not allowed: private, loopback and link-local network addresses are refused.'
+            : 'Discovery worked, but the provider token address could not be reached.',
+      };
     }
     let jwksReachable = false;
     try {

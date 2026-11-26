@@ -395,4 +395,37 @@ describe('Microsoft Entra helper and local-login warning', () => {
     expect(screen.getByText(/Client secret is required/)).toBeInTheDocument();
     expect(apiFetch).not.toHaveBeenCalled();
   });
+
+  describe('a newer saved revision arriving after mount', () => {
+    const OLD = { ...CONFIGURED, updatedAt: '2026-11-01T10:00:00.000Z' };
+    const NEWER = { ...CONFIGURED, providerName: 'Northwind', updatedAt: '2026-11-01T10:05:00.000Z' };
+    const view = (initial: SsoSettings) => (
+      <ToastProvider>
+        <SsoSettingsForm initial={initial} />
+      </ToastProvider>
+    );
+
+    it('is taken while nothing is edited, so the first save carries the fresh revision', async () => {
+      const { rerender } = render(view(OLD));
+      rerender(view(NEWER));
+      expect(screen.getByLabelText('Provider name')).toHaveValue('Northwind');
+      apiFetch.mockResolvedValue({ ok: true, data: NEWER });
+      type('Provider name', 'Fabrikam');
+      await click('Save single sign-on settings');
+      expect(lastBody()).toMatchObject({ expectedUpdatedAt: NEWER.updatedAt });
+    });
+
+    it('does not overwrite edits in progress', () => {
+      const { rerender } = render(view(OLD));
+      type('Provider name', 'Fabrikam');
+      rerender(view(NEWER));
+      expect(screen.getByLabelText('Provider name')).toHaveValue('Fabrikam');
+    });
+
+    it('ignores an older snapshot', () => {
+      const { rerender } = render(view(NEWER));
+      rerender(view(OLD));
+      expect(screen.getByLabelText('Provider name')).toHaveValue('Northwind');
+    });
+  });
 });

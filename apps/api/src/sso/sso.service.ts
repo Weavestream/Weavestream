@@ -399,7 +399,7 @@ export class SsoService {
         userAgent: meta.userAgent,
         before: null,
         after: {
-          issuerHost: (await this.oidc.issuerHost()),
+          issuerHost: hostOf(claims.issuer),
           idpMfa,
           amrPresent,
           idpMfaAsserted: idpMfa,
@@ -481,7 +481,7 @@ export class SsoService {
       });
       if (other) throw new SsoRefusal('already_linked', existing.id);
 
-      const issuerHost = await this.oidc.issuerHost();
+      const issuerHost = hostOf(claims.issuer);
       const identity = await this.createIdentity(
         { userId: existing.id, issuer, subject, email },
         new SsoRefusal('already_linked', existing.id),
@@ -510,7 +510,7 @@ export class SsoService {
     // New OPERATOR with no access and no memberships: they land on the
     // "Access pending" screen until an administrator grants some. The audit
     // row commits with the account it describes.
-    const issuerHost = await this.oidc.issuerHost();
+    const issuerHost = hostOf(claims.issuer);
     return this.prisma.$transaction(async (tx) => {
       const u = await tx.user.create({
         data: {
@@ -611,7 +611,7 @@ export class SsoService {
     });
     if (mine) throw new SsoRefusal('already_linked_user', userId);
 
-    const issuerHost = await this.oidc.issuerHost();
+    const issuerHost = hostOf(claims.issuer);
     const hashes = await this.identityHashes(claims);
     await this.createIdentity(
       { userId, issuer, subject, email: this.emailOf(claims) ?? null },
@@ -776,7 +776,7 @@ export class SsoService {
       ip: meta.ip,
       userAgent: meta.userAgent,
       before: null,
-      after: { factor: 'sso', sessionId: session.id, issuerHost: (await this.oidc.issuerHost()) },
+      after: { factor: 'sso', sessionId: session.id, issuerHost: hostOf(claims.issuer) },
     });
     return { ok: true, kind: 'stepup' };
   }
@@ -903,7 +903,7 @@ export class SsoService {
         after: {
           reason,
           purpose,
-          issuerHost: (await this.oidc.issuerHost()),
+          issuerHost: (claims ? hostOf(claims.issuer) : await this.oidc.issuerHost()),
           ...(await this.identityHashes(claims)),
         },
       });
@@ -944,4 +944,17 @@ function returnToOf(purpose: Flow['p'], raw: unknown): string | undefined {
   if (purpose === 'login') return safeNextPath(raw) ?? undefined;
   if (purpose === 'stepup' && typeof raw === 'string' && STEP_UP_RETURN_SET.has(raw)) return raw;
   return undefined;
+}
+
+/**
+ * The provider host for an audit row about a verified token: the issuer the
+ * token was verified against, not the current settings, which an
+ * administrator may have switched while the callback ran.
+ */
+function hostOf(issuer: string): string {
+  try {
+    return new URL(issuer).host;
+  } catch {
+    return 'invalid';
+  }
 }

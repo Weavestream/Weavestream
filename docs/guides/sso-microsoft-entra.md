@@ -79,7 +79,7 @@ In **Admin → Settings → Single sign-on**:
 4. Set **Provider name** to what people should see, for example `Microsoft`. The button will read "Sign in with Microsoft".
 5. Leave **Scopes** as it is.
 6. Choose the account rules (you can change them later):
-   - **Link accounts by email**: turn on if your people already have Weavestream accounts and you added the `email` and `xms_edov` claims. Super admins are never linked this way (step 8).
+   - **Link accounts by email**: turn on if your people already have Weavestream accounts and you added the `email` and `xms_edov` claims. Super admins and accounts with platform capabilities are never linked this way (step 8).
    - **Create accounts automatically**: turn on only if anyone assigned in Entra should get an account. New accounts have no access until you grant it.
    - **Trust the provider's multi-factor sign-in**: turn on if Entra enforces MFA for these people (for example Conditional Access). Weavestream then skips its own two-factor code for those sessions. If Entra does not report MFA, Weavestream still asks for its own code.
 7. Leave **Allow password sign-in** on for now.
@@ -105,7 +105,7 @@ It does not sign anyone in, and it **cannot** check that the callback URL is reg
 
 ## 8. Link your own admin account
 
-Super admins are never linked by email, so link yours yourself. This is also what makes it safe to turn off password sign-in later.
+Super admins and accounts with platform capabilities are never linked by email, so link yours yourself. This is also what makes it safe to turn off password sign-in later.
 
 1. Sign out, then on the login page choose **Sign in with Microsoft** to confirm the button appears and Microsoft's page loads. (If you are not yet linked you will see "no account". That is expected.)
 2. Sign in the usual way (password and two-factor code), then open **My account → Security → Single sign-on**.
@@ -113,7 +113,7 @@ Super admins are never linked by email, so link yours yourself. This is also wha
 4. You return to **My account** with a message that the account is linked.
 5. Sign out and use **Sign in with Microsoft** again. You should land in Weavestream.
 
-Everyone else is linked automatically on first sign-in (if you enabled **Link accounts by email**), or can link themselves from the same place.
+Other accounts with platform capabilities must link themselves the same way, while they can still sign in with a password. Everyone else is linked automatically on first sign-in (if you enabled **Link accounts by email**), or can link themselves from the same place.
 
 If you are asked to set up or enter a two-factor code right after a Microsoft sign-in, Entra did not tell Weavestream that MFA happened. That is normal when **Trust the provider's multi-factor sign-in** is off, or when Entra does not send the `amr` claim. Complete the Weavestream two-factor step as usual.
 
@@ -121,12 +121,12 @@ If you are asked to set up or enter a two-factor code right after a Microsoft si
 
 ## 9. Optionally turn off password sign-in
 
-Once at least one super admin has signed in and linked through SSO:
+Once at least one super admin has signed in and linked through SSO, and every account with platform capabilities has linked itself (step 8):
 
 1. Return to **Admin → Settings → Single sign-on**.
 2. Untick **Allow password sign-in** and save.
 
-Everyone except super admins must now use Microsoft. Passwords of non-super-admins stop working immediately, including sessions already open.
+Everyone except super admins must now use Microsoft. Passwords of non-super-admins stop working immediately, including sessions already open. An account with platform capabilities that is not linked then has no way in until an administrator turns password sign-in on again.
 
 Weavestream refuses to save this (a "conflict" message) until an active super admin is linked at this provider, so you cannot lock everyone out by accident.
 

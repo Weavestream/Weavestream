@@ -174,7 +174,12 @@ describe('single sign-on env', () => {
 
   it('refuses a non-https or malformed issuer, but allows loopback http for dev', () => {
     const problems = (issuer: string) =>
-      ssoEnvProblems({ SSO_OIDC_ISSUER: issuer, ...COMPLETE, SSO_ALLOWED_TENANT_ID: undefined });
+      ssoEnvProblems({
+        SSO_OIDC_ISSUER: issuer,
+        ...COMPLETE,
+        SSO_ALLOWED_TENANT_ID: undefined,
+        SSO_OIDC_SCOPES: 'openid',
+      });
     expect(problems('http://idp.example.com')).toEqual([expect.stringContaining('must use https')]);
     expect(problems('not a url')).toEqual([expect.stringContaining('absolute URL')]);
     expect(problems('http://localhost:8080/realms/x')).toEqual([]);

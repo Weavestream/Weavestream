@@ -91,6 +91,11 @@ function make(
       if (blob.startsWith('dead(')) throw new Error('no key');
       return { blob: blob.replace(/^old\(/, 'enc('), rotated: blob.startsWith('old(') };
     }),
+    // `bad(...)` carries the active key id, so re-wrap leaves it alone, but it does not open.
+    decrypt: jest.fn((blob: string) => {
+      if (blob.startsWith('dead(') || blob.startsWith('bad(')) throw new Error('no key');
+      return 'plain';
+    }),
   };
   const config = {
     envManaged: opts.envManaged ?? false,
@@ -355,6 +360,12 @@ describe('SsoSettingsService.update', () => {
       expect(auditAfter(m).after).toMatchObject({ clientSecret: 'cleared' });
     });
 
+    it('refuses to keep SSO enabled on a secret under the active key that does not open', async () => {
+      const m = make({ row: { ...COMPLETE, clientSecretCiphertext: `bad(${SECRET_A})` } });
+      await expect(m.svc.update(ACTOR, { providerName: 'Contoso' }, META)).rejects.toThrow(/Client secret is required/);
+      expect(m.crypto.decrypt).toHaveBeenCalledWith(`bad(${SECRET_A})`, expect.any(String));
+    });
+
     it('refuses to keep SSO enabled on an unreadable secret', async () => {
       const m = make({ row: { ...COMPLETE, clientSecretCiphertext: `dead(${SECRET_A})` } });
       await expect(m.svc.update(ACTOR, { providerName: 'Contoso' }, META)).rejects.toThrow(/Client secret is required/);
@@ -492,7 +503,9 @@ describe('SsoSettingsService.test', () => {
     setDefaultFetchForTests((async (input: string | URL) => {
       const url = String(input);
       calls.push(url);
-      const hit = Object.entries(routes).find(([suffix]) => url.endsWith(suffix));
+      // A token endpoint refuses the probe's bare GET; any answer counts as reachable.
+      const all = { '/token': () => new Response(null, { status: 405 }), ...routes };
+      const hit = Object.entries(all).find(([suffix]) => url.endsWith(suffix));
       if (!hit) throw new Error(`unexpected fetch ${url}`);
       return hit[1]();
     }) as typeof fetch);
@@ -588,6 +601,40 @@ describe('SsoSettingsService.test', () => {
     const r = await make({ sameOrigin: false }).svc.test(ACTOR, META, { issuer: ISSUER });
     expect(r).toMatchObject({ ok: false, discoveryReachable: true, jwksReachable: true });
     expect(r.message).toMatch(/different origins/);
+  });
+
+  it('fails when the token address is refused by the egress policy, and sends it no credentials', async () => {
+    scripted({
+      '/.well-known/openid-configuration': () =>
+        json({ ...DISCOVERY, token_endpoint: 'https://token.example.test/token' }),
+      '/keys': () => json({ keys: [RSA_KEY] }),
+    });
+    setDefaultResolveForTests(async (host: string) =>
+      host === 'token.example.test' ? ['10.0.0.5'] : ['93.184.216.34'],
+    );
+    const r = await make().svc.test(ACTOR, META, { issuer: ISSUER });
+    expect(r).toMatchObject({ ok: false, issuerMatches: true });
+    expect(r.message).toMatch(/token address is not allowed/);
+    expect(calls.some((u) => u.includes('token.example.test'))).toBe(false);
+  });
+
+  it('reaches the token address with a bare GET and no credentials', async () => {
+    const seen: Array<{ url: string; init?: RequestInit }> = [];
+    scripted({
+      '/.well-known/openid-configuration': () => json(DISCOVERY),
+      '/keys': () => json({ keys: [RSA_KEY] }),
+    });
+    setDefaultFetchForTests((async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      seen.push({ url, init });
+      if (url.endsWith('/token')) return new Response(null, { status: 405 });
+      if (url.endsWith('/keys')) return json({ keys: [RSA_KEY] });
+      return json(DISCOVERY);
+    }) as typeof fetch);
+    expect((await make().svc.test(ACTOR, META, { issuer: ISSUER })).ok).toBe(true);
+    const token = seen.find((c) => c.url.endsWith('/token'));
+    expect(token?.init?.method).toBe('GET');
+    expect(token?.init?.body).toBeUndefined();
   });
 
   it('accepts a P-256 signing key', async () => {

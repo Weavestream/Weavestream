@@ -596,6 +596,16 @@ describe('SsoService', () => {
       },
     );
 
+    it('audits the host of the issuer the token was verified against, not the current settings', async () => {
+      // The settings were switched to another provider while the callback ran.
+      const m = make({ linked, issuer: 'https://switched.example.test/v2.0', claims: { issuer: ISSUER } });
+      await callback(m);
+      const row = m.audit.log.mock.calls
+        .map((c: unknown[]) => c[0] as { action: string; after: Record<string, unknown> })
+        .find((r) => r.action === 'auth.sso.login.success')!;
+      expect(row.after['issuerHost']).toBe(new URL(ISSUER).host);
+    });
+
     it('with SSO_TRUST_IDP_MFA off, an mfa amr is ignored', async () => {
       const m = make({ env: { SSO_TRUST_IDP_MFA: false }, claims: { amr: ['mfa'] }, linked });
       await callback(m);
