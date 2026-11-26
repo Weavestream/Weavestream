@@ -48,9 +48,21 @@ export class StepUpService {
 
   // ── Redis-backed step-up window (keyed by session id) ───────────────
 
-  async isVerified(sessionId: string): Promise<boolean> {
-    const v = await this.redis.client.get(this.key(sessionId));
-    return v !== null;
+  /**
+   * Whether this session has an open step-up window that still counts. The
+   * window stores the factor that opened it, and it counts only while that
+   * is still the factor this account owes: enrolling TOTP after an `sso` or
+   * `password` confirmation (or the reverse) makes the person confirm again
+   * with the factor that now applies. `required` lets a caller that already
+   * resolved the factor skip the second lookup.
+   */
+  async isVerified(
+    user: { id: string; sessionId: string; authMethod?: AuthedUser['authMethod'] },
+    required?: StepUpFactor,
+  ): Promise<boolean> {
+    const stored = await this.redis.client.get(this.key(user.sessionId));
+    if (stored === null) return false;
+    return stored === (required ?? (await this.requiredFactor(user.id, user.authMethod)));
   }
 
   /**
@@ -64,8 +76,9 @@ export class StepUpService {
   async assertVerified(
     user: Pick<AuthedUser, 'id' | 'sessionId' | 'mfaPending' | 'authMethod'>,
   ): Promise<void> {
-    if (user.mfaPending || !(await this.isVerified(user.sessionId))) {
-      throw new StepUpRequiredException(await this.requiredFactor(user.id, user.authMethod));
+    const factor = await this.requiredFactor(user.id, user.authMethod);
+    if (user.mfaPending || !(await this.isVerified(user, factor))) {
+      throw new StepUpRequiredException(factor);
     }
   }
 
@@ -84,11 +97,11 @@ export class StepUpService {
   }
 
   async status(user: AuthedUser): Promise<StepUpStatus> {
-    const [verified, factor, ttl] = await Promise.all([
-      this.isVerified(user.sessionId),
+    const [factor, ttl] = await Promise.all([
       this.requiredFactor(user.id, user.authMethod),
       this.redis.client.ttl(this.key(user.sessionId)),
     ]);
+    const verified = await this.isVerified(user, factor);
     return { verified, factor, expiresInSec: ttl > 0 ? ttl : 0 };
   }
 

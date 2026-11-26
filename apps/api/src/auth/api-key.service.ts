@@ -13,6 +13,7 @@ import type { CreateApiKeyInput } from '@weavestream/shared';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import type { RequestMeta } from '../common/request-meta.js';
 import {
+  assertDelegationAllowed,
   lockUserForDelegatedMint,
   revokeDelegatedAccessForUser,
   type RevokedDelegatedAccess,
@@ -246,6 +247,7 @@ export class ApiKeyService {
     if (!(await this.settings.apiKeysEnabled())) {
       throw new ForbiddenException('API keys are turned off for this workspace.');
     }
+    assertDelegationAllowed(actor);
 
     // Key row and audit row commit together. If the audit write fails the key
     // never exists: no unaudited credential (CLAUDE.md §2) and no live key the

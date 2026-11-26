@@ -23,6 +23,7 @@ import { connectionAllowed } from '../../mcp-oauth/mcp-oauth.constants.js';
 import { resolvePasswordAccessScope } from '../../passwords/password-access-policy.js';
 import { PermissionService } from '../../rbac/permission.service.js';
 import { SsoConfigService } from '../../sso/sso-config.service.js';
+import { effectiveSession } from '../session-policy.js';
 
 @Injectable()
 export class AuthGuard implements CanActivate {
@@ -91,30 +92,11 @@ export class AuthGuard implements CanActivate {
     }
     if (!user || !user.isActive) throw new UnauthorizedException();
 
-    const authMethod = session.authMethod === 'sso' ? 'sso' : 'password';
-
-    // SSO_LOCAL_LOGIN=false: password sessions stop working for everyone but
-    // SUPER_ADMIN (break-glass), including ones issued before the flag was
-    // turned off. Same bare 401 as any dead session.
-    if (
-      authMethod === 'password' &&
-      user.role !== 'SUPER_ADMIN' &&
-      (await this.ssoConfig.get()).localLoginEnabled === false
-    ) {
-      throw new UnauthorizedException();
-    }
-
-    // A session whose single sign-on provider vouched for MFA is MFA-complete
-    // for this session only: nothing is written to the user row, so a
-    // password login for the same user still goes through the normal TOTP
-    // rules. Gated on the LIVE setting as well as the stored flag, so turning
-    // SSO_TRUST_IDP_MFA off takes effect for sessions that already exist.
-    const trustIdpMfa = (await this.ssoConfig.get()).trustIdpMfa === true;
-    const idpMfa = session.idpMfa === true && trustIdpMfa;
-    // Trust withdrawn: a session that skipped the TOTP challenge on the
-    // provider's word owes it now (its stored `mfaPending` is false). A
-    // successful challenge clears `idpMfa` on the session row.
-    const idpMfaWithdrawn = session.idpMfa === true && !trustIdpMfa;
+    // SSO policy (local login off, trust in the provider's MFA), applied
+    // live so a settings change reaches sessions that already exist.
+    const state = effectiveSession(session, user, await this.ssoConfig.get());
+    // Same bare 401 as any dead session.
+    if (!state.allowed) throw new UnauthorizedException();
 
     req.user = {
       id: user.id,
@@ -123,13 +105,14 @@ export class AuthGuard implements CanActivate {
       globalAccess: user.globalAccess ?? null,
       platformCapabilities: user.platformCapabilities ?? [],
       sessionId: session.id,
-      mfaEnforcementCompletedAt: idpMfa
-        ? (user.mfaEnforcementCompletedAt ?? session.createdAt ?? new Date())
-        : user.mfaEnforcementCompletedAt,
+      // The real enrolment date, never a stand-in: `idpMfa` alone tells
+      // MfaEnrollmentGuard the session needs no TOTP, and the true value
+      // keeps TOTP enrolment and the delegated-credential rule working.
+      mfaEnforcementCompletedAt: user.mfaEnforcementCompletedAt,
       passwordAccess: await this.passwordAccessFor(user, { fresh: false }),
-      mfaPending: idpMfa ? false : idpMfaWithdrawn || session.mfaPending,
-      authMethod,
-      idpMfa,
+      mfaPending: state.mfaPending,
+      authMethod: state.authMethod,
+      idpMfa: state.idpMfa,
     };
     return true;
   }

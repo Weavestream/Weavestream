@@ -307,11 +307,26 @@ describe('StepUpService.verify', () => {
 });
 
 describe('StepUpService window helpers', () => {
+  const who = { id: 'u-1', sessionId: 's-1' };
+  const totp = { passwordHash: 'h', mfaEnabled: true, mfaSecretEncrypted: 'enc' };
+
   it('isVerified reflects key presence', async () => {
-    const present = makeService({ verifiedValue: 'mfa' });
-    await expect(present.svc.isVerified('s-1')).resolves.toBe(true);
-    const absent = makeService({ verifiedValue: null });
-    await expect(absent.svc.isVerified('s-1')).resolves.toBe(false);
+    const present = makeService({ userRow: totp, verifiedValue: 'mfa' });
+    await expect(present.svc.isVerified(who)).resolves.toBe(true);
+    const absent = makeService({ userRow: totp, verifiedValue: null });
+    await expect(absent.svc.isVerified(who)).resolves.toBe(false);
+  });
+
+  it('a window counts only while its factor is still the one owed (TOTP enrolled since an sso or password step-up)', async () => {
+    const sso = makeService({ userRow: totp, verifiedValue: 'sso' });
+    await expect(sso.svc.isVerified({ ...who, authMethod: 'sso' })).resolves.toBe(false);
+    const password = makeService({ userRow: totp, verifiedValue: 'password' });
+    await expect(password.svc.isVerified(who)).resolves.toBe(false);
+    const noTotp = makeService({
+      userRow: { passwordHash: 'h', mfaEnabled: false, mfaSecretEncrypted: null },
+      verifiedValue: 'sso',
+    });
+    await expect(noTotp.svc.isVerified({ ...who, authMethod: 'sso' })).resolves.toBe(true);
   });
 
   it('status reports verified, factor, and a non-negative expiry', async () => {

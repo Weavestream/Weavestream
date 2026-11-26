@@ -504,14 +504,16 @@ describe('AuthGuard single sign-on sessions', () => {
       .user;
   }
 
-  it('treats an idpMfa session as MFA-complete: enforcement stamped, challenge cleared', async () => {
+  it('treats an idpMfa session as MFA-complete: challenge cleared, real enrolment date kept', async () => {
     const created = new Date('2026-11-01T10:00:00Z');
     const user = await authenticate({
       sessionRow: { authMethod: 'sso', idpMfa: true, mfaPending: true, createdAt: created },
       userRow: { mfaEnforcementCompletedAt: null },
     });
     expect(user.mfaPending).toBe(false);
-    expect(user.mfaEnforcementCompletedAt).toEqual(created);
+    // Never a stand-in date: TOTP enrolment and the delegated-credential
+    // rule read the real one.
+    expect(user.mfaEnforcementCompletedAt).toBeNull();
     expect(user.authMethod).toBe('sso');
     expect(user.idpMfa).toBe(true);
   });

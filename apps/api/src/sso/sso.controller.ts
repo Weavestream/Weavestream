@@ -199,7 +199,7 @@ export class SsoController {
     if (!outcome.ok) {
       return outcome.purpose === 'link'
         ? res.redirect(302, this.landing(`/me?sso=${outcome.code}`))
-        : this.redirectError(res, outcome.code);
+        : this.redirectError(res, outcome.code, outcome.returnTo);
     }
     if (outcome.kind === 'link') {
       // A link creates no session and changes none: back to My account.
@@ -230,8 +230,10 @@ export class SsoController {
     res.redirect(302, this.landing(`/me?sso=${code}`));
   }
 
-  private redirectError(res: Response, code: SsoErrorCode): void {
-    res.redirect(302, this.landing(`/login?sso_error=${code}`));
+  /** `next` is an already-validated path (safeNextPath), or nothing. */
+  private redirectError(res: Response, code: SsoErrorCode, next?: string): void {
+    const keep = nextQuery(next).replace(/^\?/, '&');
+    res.redirect(302, this.landing(`/login?sso_error=${code}${keep}`));
   }
 
   /** `APP_URL` + a fixed path. Never derived from the request. */
