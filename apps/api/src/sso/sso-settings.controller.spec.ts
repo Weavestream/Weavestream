@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { ForbiddenException } from '@nestjs/common';
 import { REQUIRE_PERMISSION_KEY } from '../rbac/require-permission.decorator.js';
 import { REQUIRE_STEP_UP_KEY } from '../auth/step-up/require-step-up.decorator.js';
 import { INTERACTIVE_ONLY_KEY } from '../auth/interactive-only.decorator.js';
@@ -32,10 +33,26 @@ describe('SsoSettingsController metadata', () => {
     expect(keys.length).toBeGreaterThan(0);
   });
 
+  it.each(['OPERATOR', 'CONTRACTOR'])(
+    'refuses a %s even with settings.manage (sign-in policy is SUPER_ADMIN-only)',
+    async (role) => {
+      const settings = { update: jest.fn(), get: jest.fn(), test: jest.fn() };
+      const c = new SsoSettingsController(settings as never);
+      const user = { id: 'u-2', role } as never;
+      const req = { ip: '203.0.113.7', headers: {} } as never;
+      await expect(c.get(user)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(c.update(user, { enabled: false }, req)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(c.test(user, {} as never, req)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(settings.get).not.toHaveBeenCalled();
+      expect(settings.update).not.toHaveBeenCalled();
+      expect(settings.test).not.toHaveBeenCalled();
+    },
+  );
+
   it('delegates update with the actor and request meta', async () => {
     const settings = { update: jest.fn(async () => ({ ok: 1 })), get: jest.fn(), test: jest.fn() };
     const c = new SsoSettingsController(settings as never);
-    const user = { id: 'u-1' };
+    const user = { id: 'u-1', role: 'SUPER_ADMIN' };
     await c.update(user as never, { enabled: false }, { ip: '203.0.113.7', headers: { 'user-agent': 'jest' } } as never);
     expect(settings.update).toHaveBeenCalledWith(user, { enabled: false }, expect.objectContaining({ ip: expect.any(String) }));
   });

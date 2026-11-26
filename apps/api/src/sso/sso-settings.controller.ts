@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Patch, Post, Req } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Patch, Post, Req } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import {
@@ -20,6 +20,11 @@ import { requestMetaOf } from '../common/request-meta.js';
  * it holds the identity-provider client secret and the test route makes the
  * server fetch an admin-chosen URL, and no API key or AI connection needs
  * either. The secret is write-only: no response ever carries it.
+ *
+ * SUPER_ADMIN only, on top of `settings.manage`: this decides who can sign
+ * in, whether password sign-in still works and whether the provider's MFA
+ * replaces Weavestream's. `SETTINGS_MANAGE` can be granted to an operator
+ * for branding and email; it must not hand over the instance's sign-in.
  */
 @Controller({ path: 'settings/sso', version: '1' })
 @InteractiveOnly()
@@ -28,7 +33,8 @@ export class SsoSettingsController {
 
   @Get()
   @RequirePermission('settings.manage')
-  async get() {
+  async get(@CurrentUser() user: AuthedUser) {
+    assertSuperAdmin(user);
     return this.settings.get();
   }
 
@@ -40,6 +46,7 @@ export class SsoSettingsController {
     @Body(new ZodBody(updateSsoSettingsSchema)) dto: UpdateSsoSettingsInput,
     @Req() req: Request,
   ) {
+    assertSuperAdmin(user);
     return this.settings.update(user, dto, requestMetaOf(req));
   }
 
@@ -51,6 +58,13 @@ export class SsoSettingsController {
     @Body(new ZodBody(testSsoSettingsSchema)) dto: TestSsoSettingsInput,
     @Req() req: Request,
   ) {
+    assertSuperAdmin(user);
     return this.settings.test(user, requestMetaOf(req), dto);
+  }
+}
+
+function assertSuperAdmin(user: AuthedUser): void {
+  if (user.role !== 'SUPER_ADMIN') {
+    throw new ForbiddenException('Single sign-on settings are SUPER_ADMIN-only.');
   }
 }
