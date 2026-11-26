@@ -156,7 +156,7 @@ export class IntegrationDifferencesService {
       if (slug !== null) {
         // The operator write path: validated, audited and indexed like any
         // edit; a failure rolls the record change back with it.
-        await this.assets.update(actor, companyId, assetId, { fieldValues: { [slug]: diff.sourceValue } }, meta, tx);
+        await this.assets.updateWithin(tx, actor, companyId, assetId, { fieldValues: { [slug]: diff.sourceValue } }, meta);
       }
       const keptBy = await this.keepChosenValue(tx, companyId, otherBindings.map((b) => b.id), input.assetFieldId, diff.sourceFingerprint);
       // Same transaction: a failed audit write rolls the resolution back,

@@ -255,7 +255,21 @@ function makeWorld() {
     upload: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     user: { findMany: jest.fn().mockResolvedValue([{ id: USER, name: 'Op Erator' }]) },
     $queryRaw: jest.fn(async (strings: readonly string[], ...values: unknown[]) => {
-      rawCalls.push(renderRaw(strings, values));
+      const call = renderRaw(strings, values);
+      rawCalls.push(call);
+      if (call.text.includes('SELECT DISTINCT left(field_values')) {
+        // params: fieldId, assetId, companyId, fieldId[, version]
+        const [fieldId, assetId, companyId] = call.params as [string, string, string];
+        const only = call.params[4] as number | undefined;
+        const out = new Set<string>();
+        for (const v of versions) {
+          if (v.assetId !== assetId || v.companyId !== companyId) continue;
+          if (only !== undefined && v.version !== only) continue;
+          const values = v['fieldValues'] as Record<string, unknown>;
+          if (fieldId in values) out.add(String(values[fieldId]).slice(0, 200));
+        }
+        return [...out].map((x) => ({ v: x }));
+      }
       return [];
     }),
     // Emulates the redaction UPDATEs by their SQL shape (the SQL itself is asserted separately).
@@ -263,27 +277,48 @@ function makeWorld() {
       const call = renderRaw(strings, values);
       rawCalls.push(call);
       if (call.text.includes('field_values - ')) {
-        // params: fieldId x4, assetId, companyId, fieldId[, version]
+        // params: fieldId, fieldId, assetId, companyId, fieldId[, version]
         const fieldId = call.params[0] as string;
-        const assetId = call.params[4] as string;
-        const companyId = call.params[5] as string;
-        const only = call.params[7] as number | undefined;
+        const assetId = call.params[2] as string;
+        const companyId = call.params[3] as string;
+        const only = call.params[5] as number | undefined;
         let n = 0;
         for (const v of versions) {
           if (v.assetId !== assetId || v.companyId !== companyId) continue;
           if (only !== undefined && v.version !== only) continue;
           const values = v['fieldValues'] as Record<string, unknown>;
           if (!(fieldId in values)) continue;
-          const nameIsCopy = v['name'] === String(values[fieldId]).slice(0, 200);
           delete values[fieldId];
-          if (nameIsCopy) v['name'] = '';
           v['redactedAt'] = new Date();
-          v['redactedFields'] = Array.from(
-            new Set([...(v['redactedFields'] as string[]), fieldId, ...(nameIsCopy ? ['name'] : [])]),
-          );
+          v['redactedFields'] = Array.from(new Set([...(v['redactedFields'] as string[]), fieldId]));
           n += 1;
         }
         return n;
+      }
+      if (call.text.includes('name = ANY')) {
+        // params: assetId, companyId, erased values
+        const [assetId, companyId, erased] = call.params as [string, string, string[]];
+        let n = 0;
+        for (const v of versions) {
+          if (v.assetId !== assetId || v.companyId !== companyId) continue;
+          if (v['name'] === '' || !erased.includes(v['name'] as string)) continue;
+          v['name'] = '';
+          v['redactedAt'] = new Date();
+          v['redactedFields'] = Array.from(new Set([...(v['redactedFields'] as string[]), 'name']));
+          n += 1;
+        }
+        return n;
+      }
+      if (call.text.includes('row_number()')) {
+        // params: assetId, companyId, assetId, companyId, cap
+        const [assetId, companyId, , , cap] = call.params as [string, string, string, string, number];
+        const mine = versions
+          .filter((v) => v.assetId === assetId && v.companyId === companyId)
+          .sort((a, b) => (b.version as number) - (a.version as number));
+        const first = mine.at(-1)?.version;
+        const doomed = mine.filter((v, i) => i + 1 >= cap && v.version !== first);
+        for (const d of doomed) versions.splice(versions.indexOf(d), 1);
+        return doomed.length;
       }
       // whole-version: params = assetId, companyId, version
       const [assetId, companyId, version] = call.params as [string, string, number];
@@ -600,15 +635,15 @@ describe('asset version history: restore', () => {
   });
 
   it('emits no asset.version.restored row when update() records no version (nothing changed)', async () => {
-    const { service, versions, audit, id } = await edited();
+    const { service, versions, audit, id, tx } = await edited();
     audit.logWithClient.mockClear();
-    await service.update(
+    await service.updateWithin(
+      tx as never,
       staff,
       CO,
       id,
       { fieldValues: { notes: 'rack 5' } }, // already the current value
       meta,
-      undefined,
       { restore: { fromVersion: 1 } },
     );
     expect(versions).toHaveLength(2);
@@ -782,8 +817,9 @@ describe('asset version history: redaction (erasure)', () => {
     w.rawCalls.length = 0;
     await w.service.redactVersions(staff, CO, w.id, { fieldId: F_INTERNAL }, meta);
     await w.service.redactVersions(staff, CO, w.id, { version: 1 }, meta);
-    const updates = w.rawCalls.filter((c) => /UPDATE asset_versions/.test(c.text));
-    expect(updates).toHaveLength(2);
+    const updates = w.rawCalls.filter((c) => /UPDATE asset_versions|SELECT DISTINCT/.test(c.text));
+    // The value lookup, the field scrub, the name scrub, and the whole-version scrub.
+    expect(updates).toHaveLength(4);
     for (const u of updates) {
       expect(u.text).toMatch(/asset_id = \$\d+::uuid AND company_id = \$\d+::uuid/);
       expect(u.params).toContain(CO);
@@ -825,6 +861,27 @@ describe('asset version history: redaction (erasure)', () => {
     await expect(w.service.restoreVersion(staff, CO, w.id, 1, meta, ['name'])).rejects.toThrow(/redacted/);
     await w.service.restoreVersion(staff, CO, w.id, 1, meta);
     expect(w.assets[0]!.name).toBe('edge-01');
+  });
+
+  it('scrubs a name that outlived its field (primary field cleared, name kept)', async () => {
+    const w = await history();
+    await w.service.update(staff, CO, w.id, { fieldValues: { hostname: null } }, meta);
+    const last = w.versions.at(-1)!;
+    expect(last['name']).toBe('edge-01');
+    expect(last['fieldValues']).not.toHaveProperty(F_HOST);
+    await w.service.redactVersions(staff, CO, w.id, { fieldId: F_HOST }, meta);
+    expect(w.versions.some((v) => v['name'] === 'edge-01')).toBe(false);
+    expect(last['redactedFields']).toContain('name');
+    const row = w.audit.logWithClient.mock.calls.find((c) => c[1].action === 'asset.version.redacted')!;
+    expect(row[1].after).toMatchObject({ fieldId: F_HOST, namesRedacted: w.versions.length });
+    expect(JSON.stringify(row[1])).not.toContain('edge-01');
+  });
+
+  it('a per-field restore keeps the stored name exactly, untrimmed', async () => {
+    const w = await history();
+    w.assets[0]!.name = '  edge-01 (rack)  ';
+    await w.service.restoreVersion(staff, CO, w.id, 1, meta, [F_NOTES]);
+    expect(w.assets[0]!.name).toBe('  edge-01 (rack)  ');
   });
 
   it('redaction and restore take the same asset row lock before reading', async () => {

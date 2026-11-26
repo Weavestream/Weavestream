@@ -1,5 +1,8 @@
 import { PrismaService } from '../prisma/prisma.service.js';
 import { pruneAssetVersions } from './asset-versions-retention.js';
+import { enforceVersionCap } from './asset-versions.js';
+import { AssetsService } from './assets.service.js';
+import { FieldTypesRegistry } from '../field-types/field-types.registry.js';
 
 /**
  * DB-backed proof of the SQL that mocks cannot check: FK cascade on purge,
@@ -73,6 +76,73 @@ describeIfDb('asset_versions (DB integration)', () => {
       });
     expect(left).toEqual([1, 4]);
     expect(await prisma.assetVersion.count({ where: { assetId: ASSET, companyId: COMPANY } })).toBe(4);
+  });
+
+  it('the per-asset cap keeps the first version and the newest cap - 1, in one statement', async () => {
+    const ROLLBACK = new Error('rollback');
+    let deleted = -1;
+    let none = -1;
+    let left: number[] = [];
+    await prisma
+      .$transaction(async (tx) => {
+        none = await enforceVersionCap(tx, COMPANY, ASSET, 4);
+        deleted = await enforceVersionCap(tx, COMPANY, ASSET, 2);
+        const rows = await tx.assetVersion.findMany({
+          where: { assetId: ASSET, companyId: COMPANY },
+          orderBy: { version: 'asc' },
+          select: { version: true },
+        });
+        left = rows.map((v) => v.version);
+        throw ROLLBACK;
+      })
+      .catch((err: unknown) => {
+        if (err !== ROLLBACK) throw err;
+      });
+    expect(none).toBe(0);
+    expect(deleted).toBe(2);
+    expect(left).toEqual([1, 4]);
+  });
+
+  it('field redaction through the service also scrubs a name copy that outlived the field', async () => {
+    const asset2 = 'cb200000-0000-4000-8000-00000000b002';
+    await prisma.assetField.create({
+      data: { id: FIELD, assetLayoutId: LAYOUT, name: 'Secret', slug: 'secret', fieldType: 'TEXT', position: 0 },
+    });
+    await prisma.asset.create({
+      data: { id: asset2, companyId: COMPANY, assetLayoutId: LAYOUT, name: 'value-1' },
+    });
+    const rows = [
+      { version: 1, name: 'value-1', fieldValues: { [FIELD]: 'value-1' } },
+      // The field was cleared, the derived name kept: a copy with no key.
+      { version: 2, name: 'value-1', fieldValues: {} },
+      { version: 3, name: 'Renamed', fieldValues: { other: 'keep' } },
+    ];
+    for (const r of rows) {
+      await prisma.assetVersion.create({ data: { assetId: asset2, companyId: COMPANY, ...r } });
+    }
+    const audit = { log: jest.fn(), logWithClient: jest.fn() };
+    const service = new AssetsService(
+      prisma, audit as never, new FieldTypesRegistry() as never,
+      {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
+    );
+    const out = await service.redactVersions(
+      { id: 'cb200000-0000-4000-8000-0000000000a1', role: 'SUPER_ADMIN' } as never,
+      COMPANY,
+      asset2,
+      { fieldId: FIELD },
+      { ip: null, userAgent: null } as never,
+    );
+    expect(out).toEqual({ versionsRedacted: 1 });
+    const after = await prisma.assetVersion.findMany({
+      where: { assetId: asset2, companyId: COMPANY },
+      orderBy: { version: 'asc' },
+    });
+    expect(after.map((v) => v.name)).toEqual(['', '', 'Renamed']);
+    expect(after[0]!.redactedFields.sort()).toEqual([FIELD, 'name'].sort());
+    expect(after[1]!.redactedFields).toEqual(['name']);
+    expect(after[2]!.redactedAt).toBeNull();
+    expect(JSON.stringify(after)).not.toContain('value-1');
+    expect(audit.logWithClient.mock.calls[0]![1].after).toMatchObject({ versionsRedacted: 1, namesRedacted: 2 });
   });
 
   it('removes a JSON key from every version of the asset only', async () => {

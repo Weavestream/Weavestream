@@ -521,6 +521,17 @@ function searchTerms(q: string | string[] | undefined): string[] {
   return terms;
 }
 
+interface UpdateOptions {
+  changeReason?: string;
+  /**
+   * Store exactly this name: not trimmed, not derived from the primary
+   * field. A restore uses it to keep (or bring back) a stored name as it is.
+   */
+  exactName?: string;
+  /** Set by `restoreVersion`: audit `asset.version.restored` in the same transaction. */
+  restore?: { fromVersion: number; fields?: string[] };
+}
+
 @Injectable()
 export class AssetsService {
   private readonly logger = new Logger(AssetsService.name);
@@ -1046,15 +1057,40 @@ export class AssetsService {
     id: string,
     input: UpdateAssetInput,
     meta: AuditMeta,
-    /** Run the write in the caller's transaction (it holds a lock the write must not outlive). */
-    client?: Prisma.TransactionClient,
-    options?: {
-      changeReason?: string;
-      /** Set by `restoreVersion`: audit `asset.version.restored` in the same transaction. */
-      restore?: { fromVersion: number; fields?: string[] };
-    },
   ): Promise<SerializedAsset> {
-    const existing = await this.prisma.asset.findFirst({
+    await this.applyUpdate(actor, companyId, id, input, meta);
+    return this.get(actor, companyId, id);
+  }
+
+  /**
+   * The same write inside the caller's transaction (it holds a lock the write
+   * must not outlive). Every read goes through `tx`, so the write needs no
+   * second pool connection while the lock is held; the caller reads the
+   * result after its commit.
+   */
+  async updateWithin(
+    tx: Prisma.TransactionClient,
+    actor: AuthedUser,
+    companyId: string,
+    id: string,
+    input: UpdateAssetInput,
+    meta: AuditMeta,
+    options?: UpdateOptions,
+  ): Promise<void> {
+    await this.applyUpdate(actor, companyId, id, input, meta, tx, options);
+  }
+
+  private async applyUpdate(
+    actor: AuthedUser,
+    companyId: string,
+    id: string,
+    input: UpdateAssetInput,
+    meta: AuditMeta,
+    client?: Prisma.TransactionClient,
+    options?: UpdateOptions,
+  ): Promise<void> {
+    const db = client ?? this.prisma;
+    const existing = await db.asset.findFirst({
       where: { id, companyId },
       include: {
         assetLayout: { include: { fields: { orderBy: { position: 'asc' } } } },
@@ -1069,7 +1105,7 @@ export class AssetsService {
     const incoming = input.fieldValues ?? {};
     const validated = this.validateValues(layout, incoming, actor.role, 'update');
 
-    await this.assertUniqueValues(layout, companyId, validated, id);
+    await this.assertUniqueValues(layout, companyId, validated, id, db);
 
     // The identity pair this update would leave on the row. A
     // source-only change (external_source moves while external_id is
@@ -1085,7 +1121,7 @@ export class AssetsService {
       nextExternalId !== null &&
       (input.externalId !== undefined || input.externalSource !== undefined)
     ) {
-      await this.assertExternalIdFree(companyId, nextExternalId, nextExternalSource, id);
+      await this.assertExternalIdFree(companyId, nextExternalId, nextExternalSource, id, db);
     }
 
     const primaryField = layout.fields.find((f) => f.isPrimary && f.archivedAt === null);
@@ -1094,10 +1130,11 @@ export class AssetsService {
       ...validated,
     };
     const nextName =
-      input.name?.trim() ||
+      options?.exactName ??
+      (input.name?.trim() ||
       (primaryField && mergedForName[primaryField.slug] != null
         ? this.derivePrimaryName(layout, primaryField, mergedForName)
-        : existing.name);
+        : existing.name));
 
     const before = {
       name: existing.name,
@@ -1200,8 +1237,6 @@ export class AssetsService {
     // A caller transaction owns the commit: the row goes in with it, so a
     // rollback leaves no audit of a write that never happened.
     await (client ? this.audit.logWithClient(client, entry) : this.audit.log(entry));
-
-    return this.get(actor, companyId, id);
   }
 
   // --------------------------------------------------------------------
@@ -1366,30 +1401,47 @@ export class AssetsService {
       // already read a version cannot write a value this scrubs back.
       if (!(await lockAndSnapshotAsset(tx, companyId, id))) throw new NotFoundException();
       let affected: number;
+      let namesRedacted = 0;
       if (input.fieldId !== undefined) {
         const fieldId = input.fieldId;
         const versionFilter =
           input.version !== undefined
             ? Prisma.sql`AND version = ${input.version}`
             : Prisma.empty;
-        // A name derived from this field (the primary field) is a second
-        // copy of the value: scrub it too, and mark `name` redacted. SET
-        // expressions read the row as it was, so `->>` still sees the value.
+        // Every value this field held in the versions being redacted. A name
+        // derived from the field is a second copy of it, and that copy can
+        // outlive the field (clearing the primary field keeps the name), so
+        // it is scrubbed in every version of this asset, not only these.
+        const erased = (
+          await tx.$queryRaw<Array<{ v: string | null }>>`SELECT DISTINCT left(field_values ->> ${fieldId}::text, 200) AS v
+            FROM asset_versions
+            WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
+              AND jsonb_exists(field_values, ${fieldId}::text)
+              ${versionFilter}`
+        )
+          .map((r) => r.v)
+          .filter((v): v is string => typeof v === 'string' && v !== '');
         affected = await tx.$executeRaw`UPDATE asset_versions
           SET field_values = field_values - ${fieldId}::text,
-              name = CASE WHEN name = left(field_values ->> ${fieldId}::text, 200) THEN '' ELSE name END,
               redacted_at = now(),
               redacted_fields = (
                 SELECT COALESCE(array_agg(DISTINCT f), ARRAY[]::text[])
-                FROM unnest(
-                  redacted_fields || ARRAY[${fieldId}::text]
-                  || CASE WHEN name = left(field_values ->> ${fieldId}::text, 200)
-                       THEN ARRAY['name']::text[] ELSE ARRAY[]::text[] END
-                ) AS f
+                FROM unnest(redacted_fields || ARRAY[${fieldId}::text]) AS f
               )
           WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
             AND jsonb_exists(field_values, ${fieldId}::text)
             ${versionFilter}`;
+        if (erased.length > 0) {
+          namesRedacted = await tx.$executeRaw`UPDATE asset_versions
+            SET name = '',
+                redacted_at = now(),
+                redacted_fields = (
+                  SELECT COALESCE(array_agg(DISTINCT f), ARRAY[]::text[])
+                  FROM unnest(redacted_fields || ARRAY['name']::text[]) AS f
+                )
+            WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
+              AND name <> '' AND name = ANY(${erased}::text[])`;
+        }
       } else {
         // Every captured value: the name and the integration identity too.
         affected = await tx.$executeRaw`UPDATE asset_versions
@@ -1412,6 +1464,7 @@ export class AssetsService {
           ...(input.fieldId !== undefined ? { fieldId: input.fieldId } : {}),
           ...(input.version !== undefined ? { version: input.version } : {}),
           versionsRedacted: affected,
+          ...(input.fieldId !== undefined ? { namesRedacted } : {}),
         },
       });
       return affected;
@@ -1524,21 +1577,19 @@ export class AssetsService {
       // Already identical to that version: nothing to write or audit.
       if (restoredNames.length === 0) return;
 
-      await this.update(
+      await this.updateWithin(
+        tx,
         actor,
         companyId,
         id,
-        {
-          // Pin the name unless it is being restored: `update()` otherwise
-          // re-derives it from the primary field, which would let a
-          // per-field restore move a field the user did not choose. Read
-          // under the lock, so a concurrent rename is kept.
-          name: nameChanged ? v.name : existing.name,
-          fieldValues,
-        },
+        { fieldValues },
         meta,
-        tx,
         {
+          // Pin the name exactly unless it is being restored: a write
+          // otherwise re-derives it from the primary field (or trims it),
+          // which would let a per-field restore change a name the user did
+          // not choose. Read under the lock, so a concurrent rename is kept.
+          exactName: nameChanged ? v.name : existing.name,
           // Generic on purpose: field names (possibly hidden-from-client
           // ones) are never stored in the reason.
           changeReason: restoreChangeReason(version, fields !== undefined),

@@ -1841,7 +1841,9 @@ describe('AssetsService.update in a caller transaction', () => {
   it('writes its asset.update audit row with the caller client, so a rollback takes it too', async () => {
     const { service, prisma, audit, tx } = setup();
     const internals = service as unknown as Record<string, unknown>;
-    prisma.asset.findFirst.mockResolvedValueOnce({
+    // The pre-read goes through the caller's transaction too: no second
+    // pool connection while the caller holds the row lock.
+    (tx as unknown as Record<string, any>).asset.findFirst.mockResolvedValueOnce({
       id: ids.asset, companyId: ids.company, name: 'Edge', externalId: null, externalSource: null, archivedAt: null,
       assetLayout: { fields: [] }, fieldValues: [],
     });
@@ -1864,11 +1866,12 @@ describe('AssetsService.update in a caller transaction', () => {
       create: jest.fn().mockResolvedValue({}),
       count: jest.fn().mockResolvedValue(1),
     };
-    await service.update(
-      { id: ids.actor, role: 'SUPER_ADMIN' } as never, ids.company, ids.asset,
-      { fieldValues: { hostname: 'edge-02' } }, { ip: null, userAgent: null } as never, tx as never,
+    await service.updateWithin(
+      tx as never, { id: ids.actor, role: 'SUPER_ADMIN' } as never, ids.company, ids.asset,
+      { fieldValues: { hostname: 'edge-02' } }, { ip: null, userAgent: null } as never,
     );
     expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.asset.findFirst).not.toHaveBeenCalled();
     // The row lock and the version both ride on the caller's transaction.
     expect(t.$queryRaw.mock.calls.some((c: unknown[]) => String((c[0] as string[]).join('')).includes('FOR UPDATE'))).toBe(true);
     expect(t.assetVersion.create).toHaveBeenCalledWith({ data: expect.objectContaining({ companyId: ids.company, assetId: ids.asset }) });

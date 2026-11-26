@@ -99,6 +99,7 @@ describe('recordAssetVersion', () => {
         findMany: jest.fn().mockResolvedValue([]),
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      $executeRaw: jest.fn(async (..._a: unknown[]) => 0),
     };
     return tx;
   }
@@ -221,7 +222,6 @@ describe('recordAssetVersion', () => {
 
   it('prunes past the cap right after appending (never the first or latest)', async () => {
     const tx = makeTx({ max: 3, total: ASSET_VERSION_CAP + 2 });
-    tx.assetVersion.findMany.mockResolvedValue([{ version: 2 }, { version: 3 }]);
     await recordAssetVersion(tx as never, {
       companyId: COMPANY,
       assetId: ASSET,
@@ -229,47 +229,42 @@ describe('recordAssetVersion', () => {
       changedBy: 'user-1',
     });
     expect(tx.assetVersion.create).toHaveBeenCalledTimes(1);
-    expect(tx.assetVersion.deleteMany).toHaveBeenCalledWith({
-      where: { assetId: ASSET, companyId: COMPANY, version: { in: [2, 3] } },
-    });
+    const [strings, ...values] = tx.$executeRaw.mock.calls[0] as unknown as [string[], ...unknown[]];
+    expect(strings.join('$')).toMatch(/DELETE FROM asset_versions/);
+    expect(values).toEqual([ASSET, COMPANY, ASSET, COMPANY, ASSET_VERSION_CAP]);
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      tx.assetVersion.create.mock.invocationCallOrder[0]!,
+    );
   });
 });
 
 describe('enforceVersionCap', () => {
-  function tx(total: number, doomed: number[]) {
-    return {
-      assetVersion: {
-        count: jest.fn().mockResolvedValue(total),
-        findMany: jest.fn().mockResolvedValue(doomed.map((version) => ({ version }))),
-        deleteMany: jest.fn().mockResolvedValue({ count: doomed.length }),
-      },
-    };
+  function tx(deleted: number) {
+    return { $executeRaw: jest.fn(async (..._a: unknown[]) => deleted) };
   }
+  const sqlOf = (t: ReturnType<typeof tx>) => {
+    const [strings, ...values] = t.$executeRaw.mock.calls[0] as unknown as [string[], ...unknown[]];
+    return { text: strings.join('$'), values };
+  };
 
-  it('does nothing at or under the cap', async () => {
-    const t = tx(ASSET_VERSION_CAP, []);
-    expect(await enforceVersionCap(t as never, COMPANY, ASSET)).toBe(0);
-    expect(t.assetVersion.findMany).not.toHaveBeenCalled();
-    expect(t.assetVersion.deleteMany).not.toHaveBeenCalled();
-  });
-
-  it('deletes the oldest surplus, skipping the first row, scoped to asset and company', async () => {
-    const t = tx(ASSET_VERSION_CAP + 3, [2, 3, 4]);
+  it('deletes in one statement, scoped to asset and company, and returns the count', async () => {
+    const t = tx(3);
     expect(await enforceVersionCap(t as never, COMPANY, ASSET)).toBe(3);
-    expect(t.assetVersion.findMany).toHaveBeenCalledWith({
-      where: { assetId: ASSET, companyId: COMPANY },
-      select: { version: true },
-      orderBy: { version: 'asc' },
-      skip: 1,
-      take: 3,
-    });
-    expect(t.assetVersion.deleteMany).toHaveBeenCalledWith({
-      where: { assetId: ASSET, companyId: COMPANY, version: { in: [2, 3, 4] } },
-    });
+    expect(t.$executeRaw).toHaveBeenCalledTimes(1);
+    const { text, values } = sqlOf(t);
+    expect(text).toMatch(/DELETE FROM asset_versions/);
+    expect(text).toMatch(/asset_id = \$::uuid AND company_id = \$::uuid/);
+    expect(values).toEqual([ASSET, COMPANY, ASSET, COMPANY, ASSET_VERSION_CAP]);
   });
 
-  it('caps at 500 by default', () => {
-    expect(ASSET_VERSION_CAP).toBe(500);
+  it('keeps the first version and the newest cap - 1 (rank by version, newest first)', async () => {
+    const t = tx(0);
+    await enforceVersionCap(t as never, COMPANY, ASSET, 10);
+    const { text, values } = sqlOf(t);
+    expect(text).toMatch(/row_number\(\) OVER \(ORDER BY version DESC\)/);
+    expect(text).toMatch(/r\.version <> r\.first_version/);
+    expect(text).toMatch(/r\.rn >= \$/);
+    expect(values.at(-1)).toBe(10);
   });
 });
 

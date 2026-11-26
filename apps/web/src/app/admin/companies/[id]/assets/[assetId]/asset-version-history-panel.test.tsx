@@ -269,9 +269,11 @@ describe('AssetVersionHistoryPanel values', () => {
     );
     await open();
     expect(await screen.findByText(/captured values were removed/)).toBeInTheDocument();
-    expect(screen.getByText('redacted')).toBeInTheDocument();
-    // Nothing is left to restore, so the whole-version restore is not offered.
-    expect(screen.queryByRole('button', { name: 'Restore version 2' })).not.toBeInTheDocument();
+    // The name and every changed field show as redacted, not as empty values.
+    // (name, HOST and NOTES changed in version 2.)
+    expect(screen.getAllByText('(redacted)')).toHaveLength(details[2]!.changedFields.length);
+    // Nothing is left to restore: no whole-version and no per-field restore.
+    expect(screen.queryAllByRole('button', { name: /restore/i })).toHaveLength(0);
   });
 });
 

@@ -116,7 +116,7 @@ export function diffAssetSnapshots(prev: AssetSnapshot, next: AssetSnapshot): st
 
 type VersionTx = Pick<
   Prisma.TransactionClient,
-  'asset' | 'assetFieldValue' | 'assetVersion' | '$queryRaw'
+  'asset' | 'assetFieldValue' | 'assetVersion' | '$queryRaw' | '$executeRaw'
 >;
 
 /**
@@ -264,25 +264,28 @@ export async function recordAssetVersion(
  * cap, never the first (origin/baseline) and never the latest.
  */
 export async function enforceVersionCap(
-  tx: Pick<Prisma.TransactionClient, 'assetVersion'>,
+  tx: Pick<Prisma.TransactionClient, '$executeRaw'>,
   companyId: string,
   assetId: string,
   cap = ASSET_VERSION_CAP,
 ): Promise<number> {
-  const total = await tx.assetVersion.count({ where: { assetId, companyId } });
-  if (total <= cap) return 0;
-  const doomed = await tx.assetVersion.findMany({
-    where: { assetId, companyId },
-    select: { version: true },
-    orderBy: { version: 'asc' },
-    skip: 1, // keep the first (origin/baseline)
-    take: total - cap,
-  });
-  if (doomed.length === 0) return 0;
-  const res = await tx.assetVersion.deleteMany({
-    where: { assetId, companyId, version: { in: doomed.map((d) => d.version) } },
-  });
-  return res.count;
+  // One statement, so the count and the choice of rows come from one
+  // snapshot: a retention prune that commits in between cannot make this
+  // delete more than the surplus (or a version newer than the cut).
+  // Keeps the newest `cap - 1` versions and the first (origin/baseline).
+  return tx.$executeRaw`WITH ranked AS (
+      SELECT version,
+             row_number() OVER (ORDER BY version DESC) AS rn,
+             min(version) OVER () AS first_version
+      FROM asset_versions
+      WHERE asset_id = ${assetId}::uuid AND company_id = ${companyId}::uuid
+    )
+    DELETE FROM asset_versions av
+    USING ranked r
+    WHERE av.asset_id = ${assetId}::uuid AND av.company_id = ${companyId}::uuid
+      AND av.version = r.version
+      AND r.version <> r.first_version
+      AND r.rn >= ${cap}`;
 }
 
 type ProjectableField = Pick<

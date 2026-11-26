@@ -50,7 +50,9 @@ function rowsFor(detail: AssetVersionDetail, fields: AssetVersionFieldMeta[]): R
   for (const f of fields) {
     const value = detail.values[f.id];
     const changed = detail.changedFields.includes(f.id);
-    const redacted = detail.redactedFields.includes(f.id);
+    // A whole-version redaction clears every value: each changed field is
+    // redacted, not empty, and offers no restore.
+    const redacted = detail.fullyRedacted || detail.redactedFields.includes(f.id);
     // A field that was never set and did not change here has nothing to show.
     if (value === undefined && !changed && !redacted) continue;
     rows.push({
