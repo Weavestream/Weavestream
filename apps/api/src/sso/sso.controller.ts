@@ -12,8 +12,8 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
-import type { SsoConfig, SsoErrorCode } from '@weavestream/shared';
-import { AuthThrottle, Public } from '../common/public.decorator.js';
+import { nextQuery, type SsoConfig, type SsoErrorCode } from '@weavestream/shared';
+import { Public } from '../common/public.decorator.js';
 import { AuthedOnly } from '../rbac/require-permission.decorator.js';
 import { CurrentUser, type AuthedUser } from '../common/current-user.decorator.js';
 import { InteractiveOnly } from '../auth/interactive-only.decorator.js';
@@ -22,6 +22,7 @@ import { EnvService } from '../config/env.service.js';
 import { CsrfService } from '../auth/csrf.service.js';
 import {
   clearSsoFlowCookie,
+  cookieNames,
   setAccessCookie,
   setCsrfCookie,
   setSessionCookie,
@@ -30,13 +31,24 @@ import {
   ssoFlowCookieName,
 } from '../auth/cookies.js';
 import { requestMetaOf } from '../common/request-meta.js';
-import { SsoService } from './sso.service.js';
+import { SsoService, STEP_UP_RETURN_PATHS } from './sso.service.js';
 
 /**
- * Single sign-on (OIDC) endpoints. The browser is only ever sent to one of
- * two places after the callback: `APP_URL` + `/` on success, or
- * `APP_URL` + `/login?sso_error=<code>` with a code from a fixed set. No
- * redirect target is ever taken from the request.
+ * Per-IP limit for the public sign-in routes. Not the password-login
+ * limiter: these GETs carry no email, so that one collapses to a single
+ * 5-per-minute bucket per IP, which a whole office behind one egress
+ * address exhausts on a Monday morning. Nothing here is guessable (the
+ * callback needs a signed flow cookie and its state), so the cap only
+ * bounds load.
+ */
+export const SSO_PUBLIC_THROTTLE = { limit: 60, ttl: 60_000 };
+
+/**
+ * Single sign-on (OIDC) endpoints. After the callback the browser is only
+ * ever sent to `APP_URL` + a fixed path (`/`, `/m` after a mobile step-up,
+ * the MFA pages, `/me`), `/login?sso_error=<code>` with a code from a fixed
+ * set, or the one `next` path `safeNextPath` allows (the MCP consent page).
+ * No other redirect target is ever taken from the request.
  */
 @Controller({ path: 'auth/sso', version: '1' })
 export class SsoController {
@@ -58,13 +70,14 @@ export class SsoController {
 
   /** Start sign-in: set the flow cookie and send the browser to the IdP. */
   @Public()
-  @AuthThrottle()
+  @Throttle({ global: SSO_PUBLIC_THROTTLE })
   @Get('login')
   @Header('Cache-Control', 'no-store')
-  async login(@Res() res: Response): Promise<void> {
+  async login(@Query('next') next: unknown, @Res() res: Response): Promise<void> {
     if (!(await this.sso.isEnabled())) return this.redirectError(res, 'failed');
     try {
-      const { url, flowCookie } = await this.sso.begin();
+      // `next` is validated by the service (safeNextPath) and dropped if unsafe.
+      const { url, flowCookie } = await this.sso.begin(undefined, next);
       setSsoFlowCookie(res, this.env, flowCookie);
       res.redirect(302, url);
     } catch (err) {
@@ -84,16 +97,24 @@ export class SsoController {
   @Throttle({ global: { limit: 10, ttl: 60_000 } })
   @Get('step-up')
   @Header('Cache-Control', 'no-store')
-  async stepUp(@CurrentUser() user: AuthedUser, @Res() res: Response): Promise<void> {
+  async stepUp(
+    @CurrentUser() user: AuthedUser,
+    @Query('return') returnTo: unknown,
+    @Res() res: Response,
+  ): Promise<void> {
     if (user.authMethod !== 'sso') {
       throw new ForbiddenException('This session was not started with single sign-on');
     }
     if (!(await this.sso.isEnabled())) return this.redirectError(res, 'failed');
+    if (!(await this.sso.ssoStepUpAllowed(user.id))) {
+      throw new ForbiddenException('Confirm with your authentication code instead');
+    }
     try {
-      const { url, flowCookie } = await this.sso.begin({
-        userId: user.id,
-        sessionId: user.sessionId,
-      });
+      const { url, flowCookie } = await this.sso.begin(
+        { userId: user.id, sessionId: user.sessionId },
+        // A fixed choice, never a path from the request.
+        returnTo === 'mobile' ? STEP_UP_RETURN_PATHS.mobile : STEP_UP_RETURN_PATHS.web,
+      );
       setSsoFlowCookie(res, this.env, flowCookie);
       res.redirect(302, url);
     } catch (err) {
@@ -161,7 +182,7 @@ export class SsoController {
 
   /** The IdP returns here (login and step-up share one registered URI). */
   @Public()
-  @AuthThrottle()
+  @Throttle({ global: SSO_PUBLIC_THROTTLE })
   @Get('callback')
   @Header('Cache-Control', 'no-store')
   async callback(
@@ -179,6 +200,9 @@ export class SsoController {
       // Only the signed read is trusted; `req.cookies` would accept a forged
       // unsigned cookie of the same name (CWE-807).
       flowCookie: req.signedCookies?.[ssoFlowCookieName(this.env)],
+      // Signed read only, as above. Link and step-up compare it with the
+      // session that started the flow.
+      browserSession: req.signedCookies?.[cookieNames(this.env).session],
       code,
       state,
       idpError,
@@ -189,7 +213,7 @@ export class SsoController {
     if (!outcome.ok) {
       return outcome.purpose === 'link'
         ? res.redirect(302, this.landing(`/me?sso=${outcome.code}`))
-        : this.redirectError(res, outcome.code);
+        : this.redirectError(res, outcome.code, outcome.returnTo);
     }
     if (outcome.kind === 'link') {
       // A link creates no session and changes none: back to My account.
@@ -205,18 +229,25 @@ export class SsoController {
       // The same pages the password login sends the browser to (setup wins
       // over challenge, as in login-form.tsx). Fixed paths only: landing on
       // `/` with a pending MFA state would 403 every API call.
-      if (outcome.mfaSetupRequired) return res.redirect(302, this.landing('/mfa/setup'));
-      if (outcome.mfaChallengeRequired) return res.redirect(302, this.landing('/mfa/challenge'));
+      // `returnTo` is already validated (safeNextPath) and rides along to the
+      // MFA page the same way the password login passes it.
+      const next = nextQuery(outcome.returnTo);
+      if (outcome.mfaSetupRequired) return res.redirect(302, this.landing(`/mfa/setup${next}`));
+      if (outcome.mfaChallengeRequired) {
+        return res.redirect(302, this.landing(`/mfa/challenge${next}`));
+      }
     }
-    res.redirect(302, this.landing('/'));
+    res.redirect(302, this.landing(outcome.returnTo ?? '/'));
   }
 
   private redirectMe(res: Response, code: SsoErrorCode): void {
     res.redirect(302, this.landing(`/me?sso=${code}`));
   }
 
-  private redirectError(res: Response, code: SsoErrorCode): void {
-    res.redirect(302, this.landing(`/login?sso_error=${code}`));
+  /** `next` is an already-validated path (safeNextPath), or nothing. */
+  private redirectError(res: Response, code: SsoErrorCode, next?: string): void {
+    const keep = nextQuery(next).replace(/^\?/, '&');
+    res.redirect(302, this.landing(`/login?sso_error=${code}${keep}`));
   }
 
   /** `APP_URL` + a fixed path. Never derived from the request. */

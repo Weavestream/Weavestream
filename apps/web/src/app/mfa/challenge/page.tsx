@@ -1,6 +1,6 @@
 import { AuthShell } from '../../../components/shell/auth-shell';
 import MfaChallengeForm from './challenge-form';
-import { safeNextPath } from '../../../lib/safe-next-path';
+import { safeNextPath } from '@weavestream/shared';
 
 export default async function MfaChallengePage({
   searchParams,

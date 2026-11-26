@@ -31,8 +31,9 @@ export interface AuthedUser {
   /**
    * True when the identity provider vouched for MFA at sign-in and the
    * instance trusts that (`SSO_TRUST_IDP_MFA`). Such a session is treated as
-   * MFA-complete by `AuthGuard`, so `mfaEnforcementCompletedAt` is set
-   * (to the session's creation time) and `mfaPending` is false.
+   * MFA-complete: `mfaPending` is false and `MfaEnrollmentGuard` lets it
+   * through. `mfaEnforcementCompletedAt` stays the user's real TOTP
+   * enrolment date (null when not enrolled).
    */
   idpMfa?: boolean;
   /**

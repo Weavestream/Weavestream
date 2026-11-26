@@ -504,14 +504,16 @@ describe('AuthGuard single sign-on sessions', () => {
       .user;
   }
 
-  it('treats an idpMfa session as MFA-complete: enforcement stamped, challenge cleared', async () => {
+  it('treats an idpMfa session as MFA-complete: challenge cleared, real enrolment date kept', async () => {
     const created = new Date('2026-11-01T10:00:00Z');
     const user = await authenticate({
       sessionRow: { authMethod: 'sso', idpMfa: true, mfaPending: true, createdAt: created },
       userRow: { mfaEnforcementCompletedAt: null },
     });
     expect(user.mfaPending).toBe(false);
-    expect(user.mfaEnforcementCompletedAt).toEqual(created);
+    // Never a stand-in date: TOTP enrolment and the delegated-credential
+    // rule read the real one.
+    expect(user.mfaEnforcementCompletedAt).toBeNull();
     expect(user.authMethod).toBe('sso');
     expect(user.idpMfa).toBe(true);
   });
@@ -576,6 +578,17 @@ describe('AuthGuard single sign-on sessions', () => {
     expect(user.idpMfa).toBe(false);
     expect(user.mfaPending).toBe(true);
     expect(user.mfaEnforcementCompletedAt).toBeNull();
+  });
+
+  it('withdrawn trust: an enrolled user whose session skipped the challenge owes it now', async () => {
+    const user = await authenticate({
+      // Issued under trust: the challenge was skipped, so mfaPending is false.
+      sessionRow: { authMethod: 'sso', idpMfa: true, mfaPending: false, createdAt: new Date() },
+      userRow: { mfaEnabled: true, mfaEnforcementCompletedAt: new Date('2026-01-01') },
+      envValues: { SSO_TRUST_IDP_MFA: false },
+    });
+    expect(user.idpMfa).toBe(false);
+    expect(user.mfaPending).toBe(true);
   });
 
   it('does not trust idpMfa when the setting is absent altogether', async () => {

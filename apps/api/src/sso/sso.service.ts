@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { User } from '@prisma/client';
 import { z } from 'zod';
-import type { SsoConfig, SsoErrorCode } from '@weavestream/shared';
+import { safeNextPath, type SsoConfig, type SsoErrorCode } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EnvService } from '../config/env.service.js';
-import { AuditLogService } from '../audit/audit.service.js';
+import { AuditLogService, type AuditEntry } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import { AuthService, type LoginResult } from '../auth/auth.service.js';
 import { StepUpService } from '../auth/step-up/step-up.service.js';
@@ -14,12 +14,16 @@ import type { RequestMeta } from '../common/request-meta.js';
 import { IdTokenError, type VerifiedIdToken } from './id-token.js';
 import { SsoOidcService, SsoProviderError } from './sso-oidc.service.js';
 import { SsoConfigService } from './sso-config.service.js';
+import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
+import { effectiveSession } from '../auth/session-policy.js';
 import { constantTimeEqual, newAuthRequestSecrets } from './sso-pkce.js';
 
 /** A step-up re-authentication must have happened this recently. */
 export const STEP_UP_MAX_AUTH_AGE_SEC = 120;
 /** Tolerated clock skew when the IdP's `auth_time` is slightly in the future. */
 const AUTH_TIME_SKEW_SEC = 60;
+/** Clock skew allowed between the provider and this server for "after the step-up began". */
+export const STEP_UP_START_SKEW_SEC = 30;
 
 /**
  * Fixed strings inside the signed flow payload, verified on read. A signed
@@ -41,8 +45,18 @@ const flowSchema = z.object({
   /** issued-at, ms */ t: z.number(),
   /** step-up and link: the user and session the flow is bound to */ u: z.string().optional(),
   sid: z.string().optional(),
+  /** where the browser goes afterwards; re-validated on read (see `returnToOf`) */
+  r: z.string().optional(),
 });
 type Flow = z.infer<typeof flowSchema>;
+
+/**
+ * The fixed places a step-up may return to: the web app, or the mobile app
+ * (`/m`), so a technician confirming on a phone is not dropped into the
+ * desktop UI. Never a path taken from the request.
+ */
+export const STEP_UP_RETURN_PATHS = { web: '/', mobile: '/m' } as const;
+const STEP_UP_RETURN_SET = new Set<string>(Object.values(STEP_UP_RETURN_PATHS));
 
 export type SsoFailureReason =
   | 'flow_cookie_missing'
@@ -67,10 +81,12 @@ export type SsoFailureReason =
   | 'pending_invite'
   | 'already_linked'
   | 'stepup_stale_auth'
+  | 'stepup_factor_mismatch'
   | 'stepup_identity_mismatch'
   | 'stepup_session_invalid'
   | 'link_session_invalid'
   | 'link_stepup_lapsed'
+  | 'browser_session_mismatch'
   | 'identity_taken'
   | 'already_linked_user'
   | 'internal_error';
@@ -83,11 +99,19 @@ export type SsoCallbackOutcome =
       /** Setup wins over challenge, as in the password flow. */
       mfaSetupRequired: boolean;
       mfaChallengeRequired: boolean;
+      /** A validated `next` path (the MCP consent page) to continue to. */
+      returnTo?: string;
     }
-  | { ok: true; kind: 'stepup' }
+  | { ok: true; kind: 'stepup'; returnTo?: string }
   | { ok: true; kind: 'link' }
   // `purpose` is present only for a self-service link, whose errors go back to /me.
-  | { ok: false; code: SsoErrorCode; purpose?: 'link' };
+  | {
+      ok: false;
+      code: SsoErrorCode;
+      purpose?: 'link';
+      /** Login only: the validated `next`, so a retry can still continue there. */
+      returnTo?: string;
+    };
 
 export interface SsoCallbackInput {
   /** Raw signed flow cookie value (undefined when absent or unsigned). */
@@ -96,6 +120,8 @@ export interface SsoCallbackInput {
   state: unknown;
   /** The provider's `error` query parameter, if it sent one. */
   idpError: unknown;
+  /** Raw signed session (refresh) cookie of the browser making the callback. */
+  browserSession?: unknown;
   meta: RequestMeta;
   /** Request id for correlating the server log line; never client data. */
   requestId?: string;
@@ -125,10 +151,12 @@ const CODE_FOR: Record<SsoFailureReason, SsoErrorCode> = {
   pending_invite: 'not_allowed',
   already_linked: 'not_allowed',
   stepup_stale_auth: 'failed',
+  stepup_factor_mismatch: 'not_allowed',
   stepup_identity_mismatch: 'not_allowed',
   stepup_session_invalid: 'failed',
   link_session_invalid: 'failed',
   link_stepup_lapsed: 'failed',
+  browser_session_mismatch: 'failed',
   identity_taken: 'not_allowed',
   already_linked_user: 'not_allowed',
   internal_error: 'failed',
@@ -175,6 +203,15 @@ export class SsoService {
     return this.oidc.enabled();
   }
 
+  /**
+   * Whether re-authenticating at the provider is the step-up factor this
+   * user owes. Only when it is: a user with local TOTP must give the TOTP
+   * (or a backup code), and a provider round trip must not stand in for it.
+   */
+  async ssoStepUpAllowed(userId: string): Promise<boolean> {
+    return (await this.stepUp.requiredFactor(userId, 'sso')) === 'sso';
+  }
+
   /** Public, secret-free configuration for the login page. */
   async config(): Promise<SsoConfig> {
     const cfg = await this.ssoConfig.get();
@@ -192,8 +229,14 @@ export class SsoService {
    */
   async begin(
     stepUp?: { userId: string; sessionId: string },
+    /**
+     * Login: the raw `next` query value. Step-up: one of
+     * `STEP_UP_RETURN_PATHS`. Anything else is dropped.
+     */
+    returnTo?: unknown,
   ): Promise<{ url: string; flowCookie: string }> {
-    return this.startFlow(stepUp ? 'stepup' : 'login', stepUp);
+    const purpose = stepUp ? 'stepup' : 'login';
+    return this.startFlow(purpose, stepUp, returnToOf(purpose, returnTo));
   }
 
   /**
@@ -211,6 +254,7 @@ export class SsoService {
   private async startFlow(
     purpose: Flow['p'],
     who?: { userId: string; sessionId: string },
+    returnTo?: string,
   ): Promise<{ url: string; flowCookie: string }> {
     const secrets = newAuthRequestSecrets();
     const url = await this.oidc.authorizationUrl({
@@ -228,6 +272,7 @@ export class SsoService {
       k: FLOW_PURPOSE[purpose],
       t: Date.now(),
       ...(who ? { u: who.userId, sid: who.sessionId } : {}),
+      ...(returnTo ? { r: returnTo } : {}),
     };
     return { url, flowCookie: JSON.stringify(flow) };
   }
@@ -235,10 +280,12 @@ export class SsoService {
   /** Complete either flow. Never throws: every failure is a code to redirect with. */
   async complete(input: SsoCallbackInput): Promise<SsoCallbackOutcome> {
     let purpose: Flow['p'] = 'login';
+    let returnTo: string | undefined;
     let claims: VerifiedIdToken | undefined;
     try {
       const flow = this.readFlow(input.flowCookie);
       purpose = flow.p;
+      returnTo = returnToOf(flow.p, flow.r);
 
       if (typeof input.idpError === 'string' && input.idpError.length > 0) {
         // Entra answers `access_denied` for a user who is not assigned to the
@@ -251,14 +298,32 @@ export class SsoService {
       if (typeof input.code !== 'string' || input.code.length === 0 || input.code.length > 4096) {
         throw new SsoRefusal('missing_code');
       }
+      // Link and step-up act on the session that started them. The browser
+      // finishing the flow must still be signed in as that session: if
+      // someone else signed in on it meanwhile (a shared computer), their
+      // provider account must not be linked to, or confirm, the first one.
+      if (flow.p !== 'login') {
+        const current =
+          typeof input.browserSession === 'string'
+            ? await this.auth.sessionIdForRefreshToken(input.browserSession)
+            : null;
+        if (!flow.sid || current !== flow.sid) {
+          throw new SsoRefusal('browser_session_mismatch', flow.u);
+        }
+      }
 
       claims = await this.exchangeAndVerify(input.code, flow);
 
-      if (flow.p === 'stepup') return await this.completeStepUp(flow, claims, input.meta);
+      if (flow.p === 'stepup') {
+        const out = await this.completeStepUp(flow, claims, input.meta);
+        return returnTo ? { ...out, returnTo } : out;
+      }
       if (flow.p === 'link') return await this.completeLink(flow, claims, input.meta);
-      return await this.completeLogin(claims, input.meta);
+      const out = await this.completeLogin(claims, input.meta);
+      return returnTo ? { ...out, returnTo } : out;
     } catch (err) {
-      return this.fail(err, purpose, input, claims);
+      const out = await this.fail(err, purpose, input, claims);
+      return purpose === 'login' && returnTo ? { ...out, returnTo } : out;
     }
   }
 
@@ -267,7 +332,7 @@ export class SsoService {
   private async completeLogin(
     claims: VerifiedIdToken,
     meta: RequestMeta,
-  ): Promise<SsoCallbackOutcome> {
+  ): Promise<Extract<SsoCallbackOutcome, { kind: 'login' }>> {
     const { user, identityId } = await this.resolveUser(claims, meta);
 
     // Diagnostics (no secrets): did the provider send `amr` at all, and did we
@@ -379,27 +444,37 @@ export class SsoService {
       });
       if (other) throw new SsoRefusal('already_linked', existing.id);
 
-      const identity = await this.prisma.userIdentity.create({
-        data: { userId: existing.id, issuer, subject, email },
-      });
-      await this.audit.log({
-        actorId: existing.id,
-        action: AUDIT_ACTIONS.auth.ssoLink,
-        entityType: 'User',
-        entityId: existing.id,
-        ip: meta.ip,
-        userAgent: meta.userAgent,
-        before: null,
-        after: { via: 'email', issuerHost: (await this.oidc.issuerHost()), identityId: identity.id },
-      });
+      const issuerHost = await this.oidc.issuerHost();
+      const identity = await this.createIdentity(
+        { userId: existing.id, issuer, subject, email },
+        new SsoRefusal('already_linked', existing.id),
+        (identityId) => ({
+          actorId: existing.id,
+          action: AUDIT_ACTIONS.auth.ssoLink,
+          entityType: 'User',
+          entityId: existing.id,
+          ip: meta.ip,
+          userAgent: meta.userAgent,
+          before: null,
+          after: { via: 'email', issuerHost, identityId },
+        }),
+      );
       return { user: existing, identityId: identity.id };
     }
 
     if (!(await this.ssoConfig.get()).autoProvision) throw new SsoRefusal('no_account');
+    // The address becomes the new account's unique email, which an
+    // administrator reads to decide whom to grant access and which blocks an
+    // invite to that address: only a verified one may claim it.
+    if (!claims.emailVerified && !claims.emailDomainOwnerVerified) {
+      throw new SsoRefusal('email_unverified');
+    }
 
     // New OPERATOR with no access and no memberships: they land on the
-    // "Access pending" screen until an administrator grants some.
-    const created = await this.prisma.$transaction(async (tx) => {
+    // "Access pending" screen until an administrator grants some. The audit
+    // row commits with the account it describes.
+    const issuerHost = await this.oidc.issuerHost();
+    return this.prisma.$transaction(async (tx) => {
       const u = await tx.user.create({
         data: {
           email,
@@ -415,24 +490,18 @@ export class SsoService {
       const identity = await tx.userIdentity.create({
         data: { userId: u.id, issuer, subject, email },
       });
+      await this.audit.logWithClient(tx, {
+        actorId: u.id,
+        action: AUDIT_ACTIONS.auth.ssoProvision,
+        entityType: 'User',
+        entityId: u.id,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        after: { issuerHost, identityId: identity.id, role: 'OPERATOR', globalAccess: 'NONE' },
+      });
       return { user: u, identityId: identity.id };
     });
-    await this.audit.log({
-      actorId: created.user.id,
-      action: AUDIT_ACTIONS.auth.ssoProvision,
-      entityType: 'User',
-      entityId: created.user.id,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      after: {
-        issuerHost: (await this.oidc.issuerHost()),
-        identityId: created.identityId,
-        role: 'OPERATOR',
-        globalAccess: 'NONE',
-      },
-    });
-    return created;
   }
 
   // ── self-service link ───────────────────────────────────────────────
@@ -456,21 +525,34 @@ export class SsoService {
     // to that user (not revoked or expired, not MFA-pending, user active).
     const [session, user] = await Promise.all([
       this.prisma.session.findUnique({ where: { id: flow.sid } }),
-      this.prisma.user.findUnique({ where: { id: userId }, select: { isActive: true } }),
+      this.prisma.user.findUnique({ where: { id: userId }, select: { isActive: true, role: true } }),
     ]);
+    // Judged by the CURRENT policy, exactly as AuthGuard would judge it now:
+    // a settings change during the round trip (local login off, provider
+    // MFA no longer trusted) must not let the flow finish.
+    const state =
+      session && user ? effectiveSession(session, user, await this.ssoConfig.get()) : null;
     if (
       !session ||
+      !state ||
       session.userId !== userId ||
       session.revokedAt ||
       session.expiresAt < new Date() ||
-      session.mfaPending ||
+      !state.allowed ||
+      state.mfaPending ||
       !user?.isActive
     ) {
       throw new SsoRefusal('link_session_invalid', userId);
     }
     // The step-up that allowed the start must not have lapsed during the
-    // round trip to the provider.
-    if (!(await this.stepUp.isVerified(session.id))) {
+    // round trip to the provider, and must still be the factor owed.
+    if (
+      !(await this.stepUp.isVerified({
+        id: userId,
+        sessionId: session.id,
+        authMethod: state.authMethod,
+      }))
+    ) {
       throw new SsoRefusal('link_stepup_lapsed', userId);
     }
 
@@ -491,26 +573,29 @@ export class SsoService {
     });
     if (mine) throw new SsoRefusal('already_linked_user', userId);
 
-    const identity = await this.prisma.userIdentity.create({
-      data: { userId, issuer, subject, email: this.emailOf(claims) ?? null },
-    });
-    await this.audit.log({
-      actorId: userId,
-      action: AUDIT_ACTIONS.auth.ssoLink,
-      entityType: 'User',
-      entityId: userId,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      after: {
-        reason: 'self_service',
-        via: 'self_service',
-        sessionId: session.id,
-        issuerHost: (await this.oidc.issuerHost()),
-        identityId: identity.id,
-        ...(await this.identityHashes(claims)),
-      },
-    });
+    const issuerHost = await this.oidc.issuerHost();
+    const hashes = await this.identityHashes(claims);
+    await this.createIdentity(
+      { userId, issuer, subject, email: this.emailOf(claims) ?? null },
+      new SsoRefusal('already_linked_user', userId),
+      (identityId) => ({
+        actorId: userId,
+        action: AUDIT_ACTIONS.auth.ssoLink,
+        entityType: 'User',
+        entityId: userId,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        after: {
+          reason: 'self_service',
+          via: 'self_service',
+          sessionId: session.id,
+          issuerHost,
+          identityId,
+          ...hashes,
+        },
+      }),
+    );
     return { ok: true, kind: 'link' };
   }
 
@@ -565,16 +650,19 @@ export class SsoService {
       );
     }
 
-    await this.prisma.userIdentity.delete({ where: { id: identity.id } });
-    await this.audit.log({
-      actorId: userId,
-      action: AUDIT_ACTIONS.auth.ssoUnlink,
-      entityType: 'User',
-      entityId: userId,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      after: { issuerHost: (await this.oidc.issuerHost()), identityId: identity.id },
+    const issuerHost = await this.oidc.issuerHost();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.userIdentity.delete({ where: { id: identity.id } });
+      await this.audit.logWithClient(tx, {
+        actorId: userId,
+        action: AUDIT_ACTIONS.auth.ssoUnlink,
+        entityType: 'User',
+        entityId: userId,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        after: { issuerHost, identityId: identity.id },
+      });
     });
     return { ok: true };
   }
@@ -585,14 +673,19 @@ export class SsoService {
     flow: Flow,
     claims: VerifiedIdToken,
     meta: RequestMeta,
-  ): Promise<SsoCallbackOutcome> {
+  ): Promise<{ ok: true; kind: 'stepup' }> {
     if (!flow.u || !flow.sid) throw new SsoRefusal('stepup_session_invalid');
 
     // A fresh authentication, not just a fresh token: `auth_time` is when the
-    // user last typed their credentials at the provider.
+    // user last typed their credentials at the provider. It must fall after
+    // this step-up began (the signed flow time, less a small clock skew):
+    // `prompt=login` and `max_age=0` travel through the browser unsigned, so
+    // a recent provider session from before the challenge must not count.
     const nowSec = Math.floor(Date.now() / 1000);
+    const flowStartSec = Math.floor(flow.t / 1000);
     if (
       claims.authTime === undefined ||
+      claims.authTime < flowStartSec - STEP_UP_START_SKEW_SEC ||
       nowSec - claims.authTime > STEP_UP_MAX_AUTH_AGE_SEC ||
       claims.authTime - nowSec > AUTH_TIME_SKEW_SEC
     ) {
@@ -611,18 +704,29 @@ export class SsoService {
 
     const [session, user] = await Promise.all([
       this.prisma.session.findUnique({ where: { id: flow.sid } }),
-      this.prisma.user.findUnique({ where: { id: flow.u }, select: { isActive: true } }),
+      this.prisma.user.findUnique({ where: { id: flow.u }, select: { isActive: true, role: true } }),
     ]);
+    // Same current-policy judgement as AuthGuard (see completeLink).
+    const state =
+      session && user ? effectiveSession(session, user, await this.ssoConfig.get()) : null;
     if (
       !session ||
+      !state ||
       session.userId !== flow.u ||
       session.revokedAt ||
       session.expiresAt < new Date() ||
-      session.authMethod !== 'sso' ||
-      session.mfaPending ||
+      state.authMethod !== 'sso' ||
+      !state.allowed ||
+      state.mfaPending ||
       !user?.isActive
     ) {
       throw new SsoRefusal('stepup_session_invalid', flow.u);
+    }
+
+    // The factor may have changed during the round trip (TOTP enrolled):
+    // re-check it, so the provider never stands in for a local factor.
+    if (!(await this.ssoStepUpAllowed(flow.u))) {
+      throw new SsoRefusal('stepup_factor_mismatch', flow.u);
     }
 
     await this.stepUp.markVerified(session.id, 'sso');
@@ -640,6 +744,30 @@ export class SsoService {
   }
 
   // ── shared ──────────────────────────────────────────────────────────
+
+  /**
+   * Insert a link and its audit row in one transaction, so a link never
+   * exists without its record. The checks before it are read-then-write, so
+   * a concurrent callback can still win the race; the unique
+   * `(issuer, subject)` and `(userId, issuer)` indexes decide, and the loser
+   * gets `onConflict`.
+   */
+  private async createIdentity(
+    data: { userId: string; issuer: string; subject: string; email: string | null },
+    onConflict: SsoRefusal,
+    audit: (identityId: string) => AuditEntry,
+  ): Promise<{ id: string }> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const identity = await tx.userIdentity.create({ data, select: { id: true } });
+        await this.audit.logWithClient(tx, audit(identity.id));
+        return identity;
+      });
+    } catch (err) {
+      if (isUniqueConstraintError(err)) throw onConflict;
+      throw err;
+    }
+  }
 
   private readFlow(raw: unknown): Flow {
     if (typeof raw !== 'string') throw new SsoRefusal('flow_cookie_missing');
@@ -714,7 +842,7 @@ export class SsoService {
     purpose: Flow['p'],
     input: SsoCallbackInput,
     claims?: VerifiedIdToken,
-  ): Promise<SsoCallbackOutcome> {
+  ): Promise<Extract<SsoCallbackOutcome, { ok: false }>> {
     let reason: SsoFailureReason;
     let actorId: string | null = null;
     if (err instanceof SsoRefusal) {
@@ -769,4 +897,16 @@ export class SsoService {
     if (email) out.emailHash = hashPrefix(email);
     return out;
   }
+}
+
+/**
+ * The validated return path for a flow, or undefined. Applied when the flow
+ * starts and again when it is read back: login accepts only what
+ * `safeNextPath` accepts (the web pages use the same rule), step-up only the
+ * fixed `STEP_UP_RETURN_PATHS`, and a link always returns to My account.
+ */
+function returnToOf(purpose: Flow['p'], raw: unknown): string | undefined {
+  if (purpose === 'login') return safeNextPath(raw) ?? undefined;
+  if (purpose === 'stepup' && typeof raw === 'string' && STEP_UP_RETURN_SET.has(raw)) return raw;
+  return undefined;
 }

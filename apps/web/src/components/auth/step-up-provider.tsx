@@ -101,7 +101,7 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
               </Btn>
               {isSso ? (
                 // Full page navigation: the identity provider round-trip
-                // leaves the app and returns to the landing page. A Next
+                // leaves the app and returns to the start page. A Next
                 // <Link> would client-route to an API path, so a plain
                 // anchor is deliberate.
                 // eslint-disable-next-line @next/next/no-html-link-for-pages
@@ -135,7 +135,7 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
           >
             <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
               {isSso
-                ? 'This action is sensitive. Confirm it is you with your identity provider to continue. You will be sent to sign in again and brought back here.'
+                ? 'This action is sensitive. Confirm it is you with your identity provider. You sign in again there and return to the start page. Then repeat the action.'
                 : isMfa
                   ? 'This action is sensitive. Enter a code from your authenticator app (or a backup code) to continue.'
                   : 'This action is sensitive. Re-enter your password to continue.'}

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Logger } from 'nestjs-pino';
+import { pathOnly } from './redact-url.js';
 
 /**
  * RFC 7807 Problem Details body.
@@ -80,19 +81,24 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       }
     }
 
+    // Never the query string, in the log or the body: an OAuth or single
+    // sign-on callback carries the authorization code and state there, and
+    // a guard (throttle, CSRF) can reject it before its handler runs.
+    const path = pathOnly(req.originalUrl);
+
     // For client-sensitive statuses, avoid leaking server internals.
     if (status === 500) {
       detail = undefined;
       extensions = {};
       this.logger.error(
-        { err: exception, path: req.originalUrl, method: req.method, requestId: req.id },
+        { err: exception, path, method: req.method, requestId: req.id },
         'Unhandled exception',
       );
     } else if (status >= 400) {
       this.logger.warn(
         {
           status,
-          path: req.originalUrl,
+          path,
           method: req.method,
           requestId: req.id,
           detail,
@@ -107,7 +113,7 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       title: STATUS_TITLES[status] ?? 'Error',
       status,
       ...(detail ? { detail } : {}),
-      instance: req.originalUrl,
+      instance: path,
       ...extensions,
     };
 

@@ -204,10 +204,19 @@ export class SsoOidcService {
           timeoutDuration: HTTP_TIMEOUT_MS,
           cacheMaxAge: METADATA_TTL_MS,
           // The key set is fetched through the same guard as discovery.
-          [customFetch]: (url: string, options: { headers: Headers | Record<string, string>; method: string }) =>
+          // jose's abort signal is forwarded so `timeoutDuration` applies.
+          [customFetch]: (
+            url: string,
+            options: {
+              headers: Headers | Record<string, string>;
+              method: string;
+              signal: AbortSignal;
+            },
+          ) =>
             fetcher(url, {
               method: options.method,
               headers: options.headers as RequestInit['headers'],
+              signal: options.signal,
             }),
         }),
       };

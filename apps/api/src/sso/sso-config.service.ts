@@ -98,6 +98,7 @@ export const SSO_SETTING_DEFAULTS = {
 export class SsoConfigService {
   static readonly CACHE_TTL_MS = 5_000;
   private readonly logger = new Logger(SsoConfigService.name);
+  private warnedSplitHost = false;
   private cache: { value: SsoResolvedConfig; expiresAt: number } | null = null;
 
   constructor(
@@ -153,9 +154,10 @@ export class SsoConfigService {
 
   private fromEnv(): SsoResolvedConfig {
     const v = this.env.values;
+    const enabled = this.usable(!!(v.SSO_OIDC_ISSUER && v.SSO_OIDC_CLIENT_ID && v.SSO_OIDC_CLIENT_SECRET));
     return {
       source: 'env',
-      enabled: !!(v.SSO_OIDC_ISSUER && v.SSO_OIDC_CLIENT_ID && v.SSO_OIDC_CLIENT_SECRET),
+      enabled,
       providerName: v.SSO_PROVIDER_NAME,
       issuer: v.SSO_OIDC_ISSUER ?? null,
       clientId: v.SSO_OIDC_CLIENT_ID ?? null,
@@ -164,15 +166,20 @@ export class SsoConfigService {
       allowedTenantId: v.SSO_ALLOWED_TENANT_ID,
       linkByEmail: v.SSO_LINK_BY_EMAIL,
       autoProvision: v.SSO_AUTO_PROVISION,
-      trustIdpMfa: v.SSO_TRUST_IDP_MFA,
-      localLoginEnabled: v.SSO_LOCAL_LOGIN,
+      // With SSO off nothing vouches for the provider's MFA any more, so
+      // sessions that skipped TOTP on its word owe the challenge again.
+      trustIdpMfa: enabled ? v.SSO_TRUST_IDP_MFA : false,
+      // Password sign-in can only be refused when SSO can replace it: an
+      // SSO_LOCAL_LOGIN=false without a working SSO setup must not lock
+      // every non-super-admin out.
+      localLoginEnabled: enabled ? v.SSO_LOCAL_LOGIN : true,
     };
   }
 
   private fromRow(row: SsoSettingRow | null): SsoResolvedConfig {
     const r = row ?? { ...SSO_SETTING_DEFAULTS };
     const clientSecret = this.decryptSecret(r.clientSecretCiphertext);
-    const enabled = !!(r.enabled && r.issuer && r.clientId && clientSecret);
+    const enabled = this.usable(!!(r.enabled && r.issuer && r.clientId && clientSecret));
     return {
       source: 'database',
       enabled,
@@ -184,8 +191,36 @@ export class SsoConfigService {
       allowedTenantId: r.allowedTenantId ?? undefined,
       linkByEmail: r.linkByEmail,
       autoProvision: r.autoProvision,
-      trustIdpMfa: r.trustIdpMfa,
+      // Same rules as the environment source (see `fromEnv`).
+      trustIdpMfa: enabled ? r.trustIdpMfa : false,
       localLoginEnabled: enabled ? r.localLoginEnabled : true,
     };
+  }
+
+  /**
+   * A complete configuration is usable only when the API and the web app
+   * share an origin. The browser starts sign-in on the web origin, where the
+   * host-only flow cookie is set, and the provider returns it to `API_URL`.
+   * On another origin that cookie never arrives and every sign-in fails, so
+   * SSO is off there (and local login cannot be turned off by it).
+   */
+  private usable(configured: boolean): boolean {
+    const v = this.env.values;
+    const sameOrigin = originOf(v.API_URL) === originOf(v.APP_URL);
+    if (configured && !sameOrigin && !this.warnedSplitHost) {
+      this.warnedSplitHost = true;
+      this.logger.warn(
+        'Single sign-on is configured but turned off: API_URL and APP_URL have different origins, and the sign-in callback must be served on the web origin (API_URL = APP_URL + /api).',
+      );
+    }
+    return configured && sameOrigin;
+  }
+}
+
+function originOf(raw: string): string | null {
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return null;
   }
 }

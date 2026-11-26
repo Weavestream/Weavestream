@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { HttpException, UnauthorizedException } from '@nestjs/common';
 import {
   CURRENT_PASSWORD_INVALID_CODE,
   isCurrentPasswordInvalidProblem,
@@ -23,7 +23,11 @@ import { ProblemExceptionFilter } from './problem-exception.filter.js';
  * branch on — rather than by reading `body.code` directly.
  */
 
-function captureBody(exception: unknown): Record<string, unknown> {
+function captureBody(
+  exception: unknown,
+  originalUrl = '/api/v1/me/change-password',
+  logger: { error: jest.Mock; warn: jest.Mock } = { error: jest.fn(), warn: jest.fn() },
+): Record<string, unknown> {
   let body: Record<string, unknown> | undefined;
   const res = {
     status: jest.fn(),
@@ -32,13 +36,11 @@ function captureBody(exception: unknown): Record<string, unknown> {
       body = payload;
     },
   };
-  const req = { originalUrl: '/api/v1/me/change-password', method: 'POST', id: 'req-1' };
+  const req = { originalUrl, method: 'POST', id: 'req-1' };
   const host = {
     switchToHttp: () => ({ getResponse: () => res, getRequest: () => req }),
   } as never;
-  const logger = { error: jest.fn(), warn: jest.fn() } as never;
-
-  new ProblemExceptionFilter(logger).catch(exception, host);
+  new ProblemExceptionFilter(logger as never).catch(exception, host);
   if (!body) throw new Error('filter did not write a body');
   return body;
 }
@@ -68,5 +70,18 @@ describe('ProblemExceptionFilter — change-password 401 discriminator', () => {
     // The negative half of the contract: a dead session must NOT read as a
     // rejected password, or a client would keep the user on the form.
     expect(isCurrentPasswordInvalidProblem(body)).toBe(false);
+  });
+});
+
+describe('ProblemExceptionFilter — query strings', () => {
+  it('keeps the query string (an SSO code and state) out of the body and the log', () => {
+    const logger = { error: jest.fn(), warn: jest.fn() };
+    const body = captureBody(
+      new HttpException('Too Many Requests', 429),
+      '/api/v1/auth/sso/callback?code=secret-code&state=secret-state',
+      logger,
+    );
+    expect(body.instance).toBe('/api/v1/auth/sso/callback');
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret-');
   });
 });

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Panel, Tag } from '../../components/ui';
+import { LinkBtn, Panel, Tag } from '../../components/ui';
 import { FormattedDateTime } from '../../lib/timezone-context';
 import { membershipRoleLabel, roleLabel } from '../../lib/roles';
 import type { Me } from '../../lib/server-api/auth';
@@ -302,6 +302,19 @@ export function MeTabs({
                   />
                 </div>
               </Section>
+
+              {!me.mfaEnabled && (
+                <Section
+                  title="Two-factor authentication"
+                  description="Set up an authenticator app for this account. API keys and AI connections need it, even when you sign in with single sign-on."
+                >
+                  <div>
+                    <LinkBtn href="/mfa/setup" kind="outline">
+                      Set up two-factor authentication
+                    </LinkBtn>
+                  </div>
+                </Section>
+              )}
 
               {me.mfaEnabled && (
                 <Section

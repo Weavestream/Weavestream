@@ -119,8 +119,8 @@ export function StepUpHost() {
         {isSso ? (
           <p className="text-body text-muted">
             This action is sensitive. Confirm it is you with your identity
-            provider to continue. You will be sent to sign in again and
-            brought back here.
+            provider. You sign in again there and return to the start of
+            the app. Then repeat the action.
           </p>
         ) : (
           <Field
@@ -145,10 +145,11 @@ export function StepUpHost() {
 
         {isSso ? (
           // Full-page navigation, deliberately a plain anchor: the identity
-          // provider round-trip leaves the app and returns to the landing
-          // page, so a client-side route would be wrong. Same tab on purpose.
+          // provider round-trip leaves the app and returns to `/m` (the
+          // `mobile` return target), so a client-side route would be wrong.
+          // Same tab on purpose.
           <a
-            href="/api/v1/auth/sso/step-up"
+            href="/api/v1/auth/sso/step-up?return=mobile"
             className="flex h-control w-full items-center justify-center rounded-pill bg-accent-fill text-body font-semibold text-accent-fill-ink active:bg-accent-pressed"
           >
             Continue to identity provider

@@ -150,7 +150,7 @@ export function SsoLink({
       >
         <p style={{ margin: 0, fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
           Unlink your <strong>{name}</strong> account? You will no longer be able to sign in with it
-          until you link it again. Your password still works.
+          until it is linked again. Your password still works.
         </p>
       </Dialog>
     </div>

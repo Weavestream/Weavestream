@@ -10,7 +10,7 @@ import { StepUpGuard } from '../auth/step-up/step-up.guard.js';
 import { StepUpRequiredException } from '../auth/step-up/step-up-required.exception.js';
 import { INTERACTIVE_ONLY_KEY } from '../auth/interactive-only.decorator.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
-import { SsoController } from './sso.controller.js';
+import { SSO_PUBLIC_THROTTLE, SsoController } from './sso.controller.js';
 import type { SsoCallbackOutcome } from './sso.service.js';
 
 const APP_URL = 'https://wiki.example.test';
@@ -28,7 +28,12 @@ const env = {
 function makeController(overrides: { enabled?: boolean } = {}) {
   const sso = {
     isEnabled: jest.fn(async () => overrides.enabled ?? true),
-    config: jest.fn(async () => ({ enabled: true, providerName: 'Contoso', localLoginEnabled: true })),
+    ssoStepUpAllowed: jest.fn(async (_userId: string) => true),
+    config: jest.fn(async () => ({
+      enabled: true,
+      providerName: 'Contoso',
+      localLoginEnabled: true,
+    })),
     begin: jest.fn(async () => ({ url: IDP_URL, flowCookie: '{"flow":1}' })),
     complete: jest.fn<Promise<SsoCallbackOutcome>, [Record<string, unknown>]>(),
     beginLink: jest.fn(async (_who: { userId: string; sessionId: string }) => ({
@@ -102,9 +107,18 @@ describe('SsoController', () => {
       expect(meta(IS_PUBLIC_KEY, h)).toBe(true);
     });
 
-    it.each(['login', 'callback'] as const)('%s is auth-throttled like password login', (h) => {
-      expect(meta(AUTH_THROTTLE_KEY, h)).toBe(true);
-    });
+    it.each(['login', 'callback'] as const)(
+      '%s has its own per-IP limit, not the 5-per-minute password-login bucket',
+      (h) => {
+        expect(meta(AUTH_THROTTLE_KEY, h)).toBeUndefined();
+        const proto = SsoController.prototype as unknown as Record<string, object>;
+        const keys = Reflect.getMetadataKeys(proto[h]!).filter((k: string) =>
+          String(k).startsWith('THROTTLER:LIMIT'),
+        );
+        expect(keys.length).toBeGreaterThan(0);
+        expect(SSO_PUBLIC_THROTTLE.limit).toBeGreaterThanOrEqual(30);
+      },
+    );
 
     it('step-up is authenticated, interactive-only and not public', () => {
       expect(meta(IS_PUBLIC_KEY, 'stepUp')).toBeUndefined();
@@ -128,9 +142,9 @@ describe('SsoController', () => {
     it('sets the signed flow cookie (httpOnly, lax, 10 minutes) and redirects 302 to the IdP', async () => {
       const { controller, sso } = makeController();
       const { res, raw, cookies } = fakeRes();
-      await controller.login(res);
+      await controller.login(undefined, res);
 
-      expect(sso.begin).toHaveBeenCalledWith();
+      expect(sso.begin).toHaveBeenCalledWith(undefined, undefined);
       expect(cookies).toHaveLength(1);
       expect(cookies[0]).toMatchObject({
         name: '__Host-ws_sso_flow',
@@ -140,10 +154,16 @@ describe('SsoController', () => {
       expect(raw.redirect).toHaveBeenCalledWith(302, IDP_URL);
     });
 
+    it('hands the raw next value to the service, which validates it', async () => {
+      const { controller, sso } = makeController();
+      await controller.login('/oauth/consent/abc', fakeRes().res);
+      expect(sso.begin).toHaveBeenCalledWith(undefined, '/oauth/consent/abc');
+    });
+
     it('redirects to /login?sso_error=failed when single sign-on is off', async () => {
       const { controller, sso } = makeController({ enabled: false });
       const { res, raw, cookies } = fakeRes();
-      await controller.login(res);
+      await controller.login(undefined, res);
       expect(sso.begin).not.toHaveBeenCalled();
       expect(cookies).toHaveLength(0);
       expect(raw.redirect).toHaveBeenCalledWith(302, `${APP_URL}/login?sso_error=failed`);
@@ -153,7 +173,7 @@ describe('SsoController', () => {
       const { controller, sso } = makeController();
       sso.begin.mockRejectedValue(new Error('idp down'));
       const { res, raw, cookies } = fakeRes();
-      await controller.login(res);
+      await controller.login(undefined, res);
       expect(cookies).toHaveLength(0);
       expect(raw.redirect).toHaveBeenCalledWith(302, `${APP_URL}/login?sso_error=failed`);
     });
@@ -163,7 +183,7 @@ describe('SsoController', () => {
     it('uses the __Host- form over https: Secure, Path=/, no Domain', async () => {
       const { controller } = makeController();
       const { res, cookies } = fakeRes();
-      await controller.login(res);
+      await controller.login(undefined, res);
       expect(cookies[0]!.name).toBe('__Host-ws_sso_flow');
       expect(cookies[0]!.opts).toMatchObject({ secure: true, path: '/' });
       expect(cookies[0]!.opts).not.toHaveProperty('domain');
@@ -180,7 +200,7 @@ describe('SsoController', () => {
       };
       const controller = new SsoController(sso as never, httpEnv, { issue: jest.fn() } as never);
       const { res, cookies, cleared } = fakeRes();
-      await controller.login(res);
+      await controller.login(undefined, res);
       expect(cookies[0]!.name).toBe('ws_sso_flow');
       expect(cookies[0]!.opts).toMatchObject({ secure: false });
 
@@ -201,10 +221,22 @@ describe('SsoController', () => {
   describe('GET callback', () => {
     it('on a login: sets the same four auth cookies as password login, clears the flow cookie, redirects to /', async () => {
       const { controller, sso } = makeController();
-      sso.complete.mockResolvedValue({ ok: true, kind: 'login', login: LOGIN_RESULT as never, mfaSetupRequired: false, mfaChallengeRequired: false });
+      sso.complete.mockResolvedValue({
+        ok: true,
+        kind: 'login',
+        login: LOGIN_RESULT as never,
+        mfaSetupRequired: false,
+        mfaChallengeRequired: false,
+      });
       const { res, raw, cookies, cleared } = fakeRes();
 
-      await controller.callback('the-code', 'the-state', undefined, req({ '__Host-ws_sso_flow': 'flow' }), res);
+      await controller.callback(
+        'the-code',
+        'the-state',
+        undefined,
+        req({ '__Host-ws_sso_flow': 'flow' }),
+        res,
+      );
 
       expect(sso.complete).toHaveBeenCalledWith({
         flowCookie: 'flow',
@@ -227,19 +259,86 @@ describe('SsoController', () => {
 
     it.each([
       ['setup is required', { mfaSetupRequired: true, mfaChallengeRequired: false }, '/mfa/setup'],
-      ['a challenge is pending', { mfaSetupRequired: false, mfaChallengeRequired: true }, '/mfa/challenge'],
-      ['both are flagged (setup wins, as in the password login)', { mfaSetupRequired: true, mfaChallengeRequired: true }, '/mfa/setup'],
+      [
+        'a challenge is pending',
+        { mfaSetupRequired: false, mfaChallengeRequired: true },
+        '/mfa/challenge',
+      ],
+      [
+        'both are flagged (setup wins, as in the password login)',
+        { mfaSetupRequired: true, mfaChallengeRequired: true },
+        '/mfa/setup',
+      ],
       ['neither is needed', { mfaSetupRequired: false, mfaChallengeRequired: false }, '/'],
-    ])('on a login where %s: sets the session cookies and redirects to %s', async (_n, flags, path) => {
+    ])(
+      'on a login where %s: sets the session cookies and redirects to %s',
+      async (_n, flags, path) => {
+        const { controller, sso } = makeController();
+        sso.complete.mockResolvedValue({
+          ok: true,
+          kind: 'login',
+          login: LOGIN_RESULT as never,
+          ...flags,
+        });
+        const { res, raw, cookies } = fakeRes();
+
+        await controller.callback('c', 's', undefined, req({ '__Host-ws_sso_flow': 'flow' }), res);
+
+        expect(cookies.map((c) => c.name)).toContain('ws_session');
+        expect(raw.redirect).toHaveBeenCalledTimes(1);
+        expect(raw.redirect).toHaveBeenCalledWith(302, `${APP_URL}${path}`);
+      },
+    );
+
+    it('on a login with a validated returnTo: continues there, or carries it to the MFA page', async () => {
+      const next = '/oauth/consent/dxD8Ueeeemh4NVcpbl6FiTFOv5P09h5lCSWwz3p2l1M';
       const { controller, sso } = makeController();
-      sso.complete.mockResolvedValue({ ok: true, kind: 'login', login: LOGIN_RESULT as never, ...flags });
-      const { res, raw, cookies } = fakeRes();
+      sso.complete.mockResolvedValue({
+        ok: true,
+        kind: 'login',
+        login: LOGIN_RESULT as never,
+        mfaSetupRequired: false,
+        mfaChallengeRequired: false,
+        returnTo: next,
+      });
+      const first = fakeRes();
+      await controller.callback(
+        'c',
+        's',
+        undefined,
+        req({ '__Host-ws_sso_flow': 'flow' }),
+        first.res,
+      );
+      expect(first.raw.redirect).toHaveBeenCalledWith(302, `${APP_URL}${next}`);
 
+      sso.complete.mockResolvedValue({
+        ok: true,
+        kind: 'login',
+        login: LOGIN_RESULT as never,
+        mfaSetupRequired: false,
+        mfaChallengeRequired: true,
+        returnTo: next,
+      });
+      const second = fakeRes();
+      await controller.callback(
+        'c',
+        's',
+        undefined,
+        req({ '__Host-ws_sso_flow': 'flow' }),
+        second.res,
+      );
+      expect(second.raw.redirect).toHaveBeenCalledWith(
+        302,
+        `${APP_URL}/mfa/challenge?next=${encodeURIComponent(next)}`,
+      );
+    });
+
+    it('on a mobile step-up: redirects to /m', async () => {
+      const { controller, sso } = makeController();
+      sso.complete.mockResolvedValue({ ok: true, kind: 'stepup', returnTo: '/m' });
+      const { res, raw } = fakeRes();
       await controller.callback('c', 's', undefined, req({ '__Host-ws_sso_flow': 'flow' }), res);
-
-      expect(cookies.map((c) => c.name)).toContain('ws_session');
-      expect(raw.redirect).toHaveBeenCalledTimes(1);
-      expect(raw.redirect).toHaveBeenCalledWith(302, `${APP_URL}${path}`);
+      expect(raw.redirect).toHaveBeenCalledWith(302, `${APP_URL}/m`);
     });
 
     it('on a step-up: sets no session cookies and redirects to /', async () => {
@@ -268,6 +367,39 @@ describe('SsoController', () => {
       },
     );
 
+    it('keeps the validated next on a failed sign-in', async () => {
+      const { controller, sso } = makeController();
+      sso.complete.mockResolvedValue({
+        ok: false,
+        code: 'failed',
+        returnTo: '/oauth/consent/abcdefghijklmnop1234',
+      });
+      const { res, raw } = fakeRes();
+
+      await controller.callback('c', 's', undefined, req({ '__Host-ws_sso_flow': 'flow' }), res);
+
+      expect(raw.redirect).toHaveBeenCalledWith(
+        302,
+        `${APP_URL}/login?sso_error=failed&next=${encodeURIComponent('/oauth/consent/abcdefghijklmnop1234')}`,
+      );
+    });
+
+    it('hands the service the signed session cookie only, never an unsigned one', async () => {
+      const { controller, sso } = makeController();
+      sso.complete.mockResolvedValue({ ok: false, code: 'failed' });
+      const { res } = fakeRes();
+
+      await controller.callback(
+        'c',
+        's',
+        undefined,
+        req({ '__Host-ws_sso_flow': 'flow', ws_session: 'rt-signed' }, { cookies: { ws_session: 'forged' } }),
+        res,
+      );
+
+      expect(sso.complete).toHaveBeenCalledWith(expect.objectContaining({ browserSession: 'rt-signed' }));
+    });
+
     it('passes the provider error through and still redirects with a fixed code', async () => {
       const { controller, sso } = makeController();
       sso.complete.mockResolvedValue({ ok: false, code: 'not_allowed' });
@@ -275,7 +407,9 @@ describe('SsoController', () => {
 
       await controller.callback(undefined, undefined, 'access_denied', req(), res);
 
-      expect(sso.complete).toHaveBeenCalledWith(expect.objectContaining({ idpError: 'access_denied' }));
+      expect(sso.complete).toHaveBeenCalledWith(
+        expect.objectContaining({ idpError: 'access_denied' }),
+      );
       expect(raw.redirect).toHaveBeenCalledWith(302, `${APP_URL}/login?sso_error=not_allowed`);
     });
 
@@ -297,7 +431,13 @@ describe('SsoController', () => {
 
     it('never redirects anywhere but APP_URL, whatever the request carries', async () => {
       const { controller, sso } = makeController();
-      sso.complete.mockResolvedValue({ ok: true, kind: 'login', login: LOGIN_RESULT as never, mfaSetupRequired: false, mfaChallengeRequired: false });
+      sso.complete.mockResolvedValue({
+        ok: true,
+        kind: 'login',
+        login: LOGIN_RESULT as never,
+        mfaSetupRequired: false,
+        mfaChallengeRequired: false,
+      });
       const { res, raw } = fakeRes();
 
       await controller.callback(
@@ -306,7 +446,13 @@ describe('SsoController', () => {
         undefined,
         req(
           { '__Host-ws_sso_flow': 'flow' },
-          { query: { redirect: 'https://evil.example', next: '//evil.example', returnTo: 'https://evil.example' } },
+          {
+            query: {
+              redirect: 'https://evil.example',
+              next: '//evil.example',
+              returnTo: 'https://evil.example',
+            },
+          },
         ),
         res,
       );
@@ -343,19 +489,36 @@ describe('SsoController', () => {
     it('binds the flow to the authenticated user and session, and redirects to the IdP', async () => {
       const { controller, sso } = makeController();
       const { res, raw, cookies } = fakeRes();
-      await controller.stepUp(base, res);
+      await controller.stepUp(base, undefined, res);
 
-      expect(sso.begin).toHaveBeenCalledWith({ userId: 'u-1', sessionId: 's-1' });
+      expect(sso.begin).toHaveBeenCalledWith({ userId: 'u-1', sessionId: 's-1' }, '/');
       expect(cookies[0]).toMatchObject({ name: '__Host-ws_sso_flow' });
       expect(raw.redirect).toHaveBeenCalledWith(302, IDP_URL);
+    });
+
+    it('returns a mobile step-up to /m, and nothing else from the request', async () => {
+      const { controller, sso } = makeController();
+      await controller.stepUp(base, 'mobile', fakeRes().res);
+      expect(sso.begin).toHaveBeenLastCalledWith({ userId: 'u-1', sessionId: 's-1' }, '/m');
+      await controller.stepUp(base, '//evil.example', fakeRes().res);
+      expect(sso.begin).toHaveBeenLastCalledWith({ userId: 'u-1', sessionId: 's-1' }, '/');
+    });
+
+    it('refuses when the account owes a TOTP code instead (no provider round trip)', async () => {
+      const { controller, sso } = makeController();
+      sso.ssoStepUpAllowed.mockResolvedValue(false);
+      await expect(controller.stepUp(base, undefined, fakeRes().res)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(sso.begin).not.toHaveBeenCalled();
     });
 
     it('refuses a session that was not started with single sign-on', async () => {
       const { controller, sso } = makeController();
       const { res } = fakeRes();
-      await expect(controller.stepUp({ ...base, authMethod: 'password' }, res)).rejects.toBeInstanceOf(
-        ForbiddenException,
-      );
+      await expect(
+        controller.stepUp({ ...base, authMethod: 'password' }, undefined, res),
+      ).rejects.toBeInstanceOf(ForbiddenException);
       expect(sso.begin).not.toHaveBeenCalled();
     });
 
@@ -363,7 +526,7 @@ describe('SsoController', () => {
       const { controller, sso } = makeController();
       sso.begin.mockRejectedValue(new Error('idp down'));
       const { res, raw } = fakeRes();
-      await controller.stepUp(base, res);
+      await controller.stepUp(base, undefined, res);
       expect(raw.redirect).toHaveBeenCalledWith(302, `${APP_URL}/login?sso_error=failed`);
     });
   });
@@ -439,12 +602,15 @@ describe('SsoController', () => {
       expect(cookies).toHaveLength(0);
     });
 
-    it.each(['same-origin', 'same-site', 'none'])('GET link accepts Sec-Fetch-Site %s', async (v) => {
-      const { controller, sso } = makeController();
-      const { res } = fakeRes();
-      await controller.link(user, req({}, { headers: { 'sec-fetch-site': v } }), res);
-      expect(sso.beginLink).toHaveBeenCalled();
-    });
+    it.each(['same-origin', 'same-site', 'none'])(
+      'GET link accepts Sec-Fetch-Site %s',
+      async (v) => {
+        const { controller, sso } = makeController();
+        const { res } = fakeRes();
+        await controller.link(user, req({}, { headers: { 'sec-fetch-site': v } }), res);
+        expect(sso.beginLink).toHaveBeenCalled();
+      },
+    );
 
     it('GET link redirects to /me?sso=failed when SSO is off or the IdP is unreachable', async () => {
       const off = makeController({ enabled: false });

@@ -589,7 +589,8 @@ model UserIdentity {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([issuer, subject])
-  @@index([userId])
+  /// One linked account per user and issuer.
+  @@unique([userId, issuer])
   @@map("user_identities")
 }
 

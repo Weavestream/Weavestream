@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { McpConsentDetails, McpConsentResult } from '@weavestream/shared';
+import { assertDelegationAllowed } from '../auth/revoke-api-keys.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { SettingsService } from '../settings/settings.service.js';
 import { McpConnectionsService } from './mcp-connections.service.js';
@@ -72,6 +73,7 @@ export class OAuthConsentService {
     res: ServerResponse,
     meta: Meta,
   ): Promise<McpConsentResult> {
+    assertDelegationAllowed(actor);
     const pending = await this.load(uid, req, res);
     const { provider, resource } = this.oauth;
 
@@ -148,7 +150,9 @@ export class OAuthConsentService {
     const clientVerified = isVerifiedClientId(clientId);
     // A client that registered itself has an opaque id; only mode `any`
     // accepts one. A verified client must pass the policy's id rule.
-    const clientOk = clientVerified ? isAllowedClientId(clientId, policy) : policy === 'any' && clientId !== '';
+    const clientOk = clientVerified
+      ? isAllowedClientId(clientId, policy)
+      : policy === 'any' && clientId !== '';
     if (
       !clientOk ||
       !areAllowedRedirects([redirectUri], policy) ||

@@ -21,7 +21,10 @@ CREATE TABLE "user_identities" (
 );
 
 CREATE UNIQUE INDEX "user_identities_issuer_subject_key" ON "user_identities"("issuer", "subject");
-CREATE INDEX "user_identities_user_id_idx" ON "user_identities"("user_id");
+-- One linked account per user and issuer, enforced here rather than only by
+-- a read-then-insert check, so two concurrent link callbacks cannot both win.
+-- Its leading `user_id` column also serves lookups by user.
+CREATE UNIQUE INDEX "user_identities_user_id_issuer_key" ON "user_identities"("user_id", "issuer");
 
 ALTER TABLE "user_identities"
     ADD CONSTRAINT "user_identities_user_id_fkey"

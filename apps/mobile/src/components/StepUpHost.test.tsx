@@ -96,8 +96,9 @@ describe('StepUpHost sso factor', () => {
       name: 'Continue to identity provider',
     });
     // Full-page navigation to the API route, not a client-side route.
-    expect(link).toHaveAttribute('href', '/api/v1/auth/sso/step-up');
-    expect(screen.getByText(/identity provider to continue/)).toBeInTheDocument();
+    // The mobile return target, so the round trip lands back in /m.
+    expect(link).toHaveAttribute('href', '/api/v1/auth/sso/step-up?return=mobile');
+    expect(screen.getByText(/Confirm it is you with your identity/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Authentication code')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument();

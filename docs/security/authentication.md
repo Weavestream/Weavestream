@@ -139,7 +139,7 @@ Weavestream can sign people in through an OpenID Connect identity provider, with
 3. The provider returns the browser to `GET /api/v1/auth/sso/callback`. The API compares `state` in constant time, exchanges the code over the back channel (with a timeout), and verifies the ID token before reading any claim from it.
 4. On success the person gets the **same session** as a password sign-in (same refresh-token rotation, access cookie, CSRF cookie and appearance cookie) and is redirected to `/`. On any failure the browser goes to `/login?sso_error=<code>` with one of four fixed codes: `no_account`, `not_allowed`, `failed`, `expired`. The redirect target is always the configured `APP_URL`, never a value from the request, and the detail stays in the server log and the audit trail.
 
-The sign-in start and callback routes use the same rate limit as password sign-in (`AUTH_RATE_LIMIT_PER_MIN`).
+The sign-in start and callback routes each allow 60 requests per minute per IP address. They do not use the per-email password sign-in limit (`AUTH_RATE_LIMIT_PER_MIN`), because no email is known before the provider answers.
 
 ### ID token checks
 
@@ -147,7 +147,7 @@ The sign-in start and callback routes use the same rate limit as password sign-i
 |---|---|
 | Signature | Verified against the issuer's published keys (discovery document, cached). Only `RS256`, `ES256` and `PS256` are accepted; `none` and the HMAC algorithms are refused. |
 | `iss` | Must equal `SSO_OIDC_ISSUER` exactly. The discovery document must also describe that issuer. |
-| `aud` | Must contain the client ID (and, with several audiences, `azp` must be the client ID). |
+| `aud` | Must be exactly the client ID: a token with several audiences is refused. When `azp` is present, it must also be the client ID. |
 | `exp`, `iat`, `sub` | Required; 60 seconds of clock skew allowed. |
 | `nonce` | Must equal the nonce from the flow cookie (constant time). |
 | `tid` | When `SSO_ALLOWED_TENANT_ID` is set, must equal it. |
@@ -157,14 +157,14 @@ A multi-tenant issuer (`/common`, `/organizations`, `/consumers`, or the persona
 ### Which Weavestream user signs in
 
 - A user is matched by a stored link `(issuer, subject)`, never by email once linked. For an Entra issuer (`login.microsoftonline.com`) the subject is the object ID (`oid`) and a token without one is refused, so the subject cannot flip between `oid` and `sub`. Other providers use `sub`. Links are stored in `user_identities` and are removed with the user.
-- **First sign-in, no link.** Auto-linking by email is **off by default** (`SSO_LINK_BY_EMAIL=false`), because an email address is only as trustworthy as the provider's verification of it. With it on, the person is linked to the existing user whose `email` claim matches (case-insensitively) only when all of these hold: the token proves the email is verified (`email_verified` is `true`, or the Entra `xms_edov` claim is `true`; an absent claim is not verified); the user is active; the user has a password set (an unaccepted invite is never linked); and the user is not a `SUPER_ADMIN` and has no platform capabilities (those are never auto-linked). Only the `email` claim is used, never `preferred_username`. A user already linked to another account at the same issuer is not given a second one. For Entra, normally enable the optional `xms_edov` claim on the application, or skip auto-linking and use `SSO_AUTO_PROVISION` and an administrator to grant access. Every refusal shows the person the same `not_allowed` (or `no_account`) page; the real reason is only in the audit row and server log. A successful link is audited as `auth.sso.link`.
+- **First sign-in, no link.** Auto-linking by email is **off by default** (`SSO_LINK_BY_EMAIL=false`), because an email address is only as trustworthy as the provider's verification of it. With it on, the person is linked to the existing user whose `email` claim matches (case-insensitively) only when all of these hold: the token proves the email is verified (`email_verified` is `true`, or the Entra `xms_edov` claim is `true`; an absent claim is not verified); the user is active; the user has a password set (an unaccepted invite is never linked); and the user is not a `SUPER_ADMIN` and has no platform capabilities (those are never auto-linked). Only the `email` claim is used, never `preferred_username`. A user already linked to another account at the same issuer is not given a second one. Microsoft documents the `email` claim as mutable and not meant for authorization, so turn auto-linking on only when you control who can set email addresses in your tenant. For Entra, normally enable the optional `xms_edov` claim on the application, or skip auto-linking and use `SSO_AUTO_PROVISION` and an administrator to grant access. Every refusal shows the person the same `not_allowed` (or `no_account`) page; the real reason is only in the audit row and server log. A successful link is audited as `auth.sso.link`.
 - **Nobody matches.** With `SSO_AUTO_PROVISION=true` an Operator with global access **None** and no memberships is created (audited as `auth.sso.provision`); otherwise the person sees `no_account`.
 - A deactivated user is refused (`not_allowed`) even when already linked.
 
 ### Multi-factor authentication
 
 - By default Weavestream's own rules apply after SSO: a user without TOTP is sent to enrollment, and a user with TOTP is challenged.
-- With `SSO_TRUST_IDP_MFA=true`, an ID token whose `amr` claim contains `mfa` makes that **session** multi-factor complete (`sessions.idp_mfa`). Nothing is written to the user's own MFA state, so a password sign-in for the same person is still held to the TOTP rules. The setting is checked on every request, so turning it off ends the exemption for sessions that already exist. Only enable this when the provider genuinely enforces MFA for this application (for Entra, with a Conditional Access policy that requires it).
+- With `SSO_TRUST_IDP_MFA=true`, an ID token whose `amr` claim contains `mfa` makes that **session** multi-factor complete (`sessions.idp_mfa`). Nothing is written to the user's own MFA state, so a password sign-in for the same person is still held to the TOTP rules. The setting is checked on every request, so turning it off ends the exemption for sessions that already exist: their next request asks for the TOTP code (or TOTP setup, for someone not enrolled yet). Only enable this when the provider genuinely enforces MFA for this application (for Entra, with a Conditional Access policy that requires it).
 
 ### Step-up for sensitive actions
 
@@ -173,21 +173,21 @@ Sensitive actions ask for a recent re-authentication (the window is `STEP_UP_TTL
 | Session | Factor |
 |---|---|
 | Account has TOTP enabled | `mfa`: a TOTP or backup code, as before |
-| SSO session, no TOTP | `sso`: the browser is sent to `GET /api/v1/auth/sso/step-up`, which re-authenticates at the provider with `prompt=login` and `max_age=0` |
+| SSO session, no TOTP | `sso`: the browser is sent to `GET /api/v1/auth/sso/step-up`, which re-authenticates at the provider with `prompt=login` and `max_age=0`, then returns to the start page (`/`, or `/m` from the mobile app) |
 | Password session, no TOTP | `password`, as before |
 
-For the `sso` factor the callback accepts the result only when the ID token carries an `auth_time` within the last 120 seconds, belongs to the account that owns the session, and the session is still live. The provider must therefore include `auth_time` in the ID token: in Entra, add it as an optional claim on the application. A token without it is refused.
+Re-authenticating at the provider never stands in for TOTP: an account with TOTP enabled is refused at `GET /api/v1/auth/sso/step-up`, and the callback checks the factor again. For the `sso` factor the callback accepts the result only when the ID token carries an `auth_time` within the last 120 seconds and no earlier than the start of this step-up (30 seconds of clock skew allowed), belongs to the account that owns the session, and the session is still live. The provider must therefore include `auth_time` in the ID token: in Entra, add it as an optional claim on the application. A token without it is refused.
 
 ### Turning off password sign-in
 
-`SSO_LOCAL_LOGIN=false` makes `POST /auth/login` refuse everyone except `SUPER_ADMIN`. The refusal is the same generic 401 as a wrong password, still spends one Argon2 verification, and counts toward the failure lockout. Password sessions that already exist stop working for every non-`SUPER_ADMIN` user on their next request (SSO sessions and `SUPER_ADMIN` sessions are unaffected). The `SUPER_ADMIN` exception exists so a broken identity provider cannot lock every administrator out. One carve-out remains: the one-time invite link still accepts a new password, but under this setting the session it creates is refused for a non-`SUPER_ADMIN`, so the invitee has to sign in through SSO afterwards.
+`SSO_LOCAL_LOGIN=false` makes `POST /auth/login` refuse everyone except `SUPER_ADMIN`. The refusal is the same generic 401 as a wrong password, still spends one Argon2 verification, and counts toward the failure lockout. Password sessions that already exist stop working for every non-`SUPER_ADMIN` user on their next request (SSO sessions and `SUPER_ADMIN` sessions are unaffected). The `SUPER_ADMIN` exception exists so a broken identity provider cannot lock every administrator out. One carve-out remains: the one-time invite link still accepts a new password, but under this setting the session it creates is refused for a non-`SUPER_ADMIN`, so the invitee has to sign in through SSO afterwards. The setting has no effect until SSO is configured, so it cannot lock anyone out on its own. The mobile app has no **Sign in with &lt;provider&gt;** button yet: with password sign-in off, sign in on the web first; the session also works in the mobile app.
 
 ### Setting up Microsoft Entra ID
 
 1. In the Entra admin center, register an application (single tenant).
 2. Add a **Web** redirect URI: `<API_URL>/v1/auth/sso/callback`.
 3. Create a client secret and keep its value (it is shown once).
-4. Add the optional ID-token claims `auth_time` (needed for step-up) and, if you turn on `SSO_LINK_BY_EMAIL`, `email` and `xms_edov` (the email's domain owner verification; without it no one is auto-linked).
+4. Add the optional ID-token claims `auth_time` (needed for step-up); `amr`, if you turn on `SSO_TRUST_IDP_MFA` (v2.0 ID tokens carry it only when it is requested as an optional claim, and without it the setting has no effect); and, if you turn on `SSO_LINK_BY_EMAIL` or `SSO_AUTO_PROVISION`, `email` and `xms_edov` (the email's domain owner verification; without it no one is auto-linked or auto-provisioned).
 5. Set `SSO_OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0`, `SSO_OIDC_CLIENT_ID` and `SSO_OIDC_CLIENT_SECRET`, then restart the API.
 6. Optionally require assignment on the enterprise application so that only assigned people can sign in (an unassigned person is returned as `not_allowed`).
 
@@ -308,9 +308,10 @@ Other recovery commands:
 docker compose exec api node dist/cli.js list-users
 docker compose exec api node dist/cli.js reset-password user@example.com
 docker compose exec api node dist/cli.js reset-mfa user@example.com
+docker compose exec api node dist/cli.js sso-unlink user@example.com
 ```
 
-`reset-password <email>` is CLI-only. It sets a new password directly and revokes that user's sessions. `reset-mfa <email>` clears MFA, removes backup codes, and revokes sessions, matching the web UI reset-MFA behavior.
+`reset-password <email>` is CLI-only. It sets a new password directly and revokes that user's sessions. `reset-mfa <email>` clears MFA, removes backup codes, and revokes sessions, matching the web UI reset-MFA behavior. `sso-unlink <email>` removes the user's single sign-on links and revokes their sessions, API keys and AI connections, all in one transaction, audited as `admin.sso-unlink`. Use it when a provider account is compromised or linked to the wrong person: the next sign-in through the provider follows the first-sign-in rules again. Disable or fix the account at the provider too, or a link-by-email or auto-provision setting can create a new link.
 
 ## "Remember This Device" (Session Persistence)
 

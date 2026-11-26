@@ -26,6 +26,7 @@ const ROW = {
 function make(opts: { env?: Record<string, unknown>; row?: Record<string, unknown> | null; decryptFails?: boolean } = {}) {
   const env = {
     values: {
+      APP_URL: 'https://wiki.example.test',
       API_URL: 'https://wiki.example.test/api/',
       SSO_PROVIDER_NAME: 'Env IdP',
       SSO_OIDC_SCOPES: 'openid',
@@ -144,6 +145,27 @@ describe('SsoConfigService: environment precedence', () => {
     const c = await svc.get();
     expect(c.enabled).toBe(false);
     expect(c.localLoginEnabled).toBe(true); // row says false; lock-out safety wins
+  });
+
+  it('withdraws trust in provider MFA while SSO is not usable', async () => {
+    const { svc } = make({ row: { ...ROW, enabled: false } });
+    expect((await svc.get()).trustIdpMfa).toBe(false);
+    expect((await make().svc.get()).trustIdpMfa).toBe(true);
+  });
+
+  it.each([
+    ['environment', { env: { SSO_OIDC_ISSUER: ENV_ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's', SSO_LOCAL_LOGIN: false } }],
+    ['database', {}],
+  ])('is not usable from the %s when the API is on another origin', async (_n, base) => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const opts = base as { env?: Record<string, unknown> };
+    const split = await make({ ...opts, env: { ...opts.env, API_URL: 'https://api.example.test' } }).svc.get();
+    expect(split.enabled).toBe(false);
+    // ...so SSO-only mode cannot lock every non-super-admin out.
+    expect(split.localLoginEnabled).toBe(true);
+    expect(split.trustIdpMfa).toBe(false);
+    expect((await make(opts).svc.get()).enabled).toBe(true);
+    warn.mockRestore();
   });
 
   it('treats an undecryptable secret as not configured, without throwing', async () => {

@@ -4,7 +4,12 @@ import type { EnvService } from '../config/env.service.js';
 import { IdTokenError, type VerifiedIdToken } from './id-token.js';
 import { fakeSsoConfig } from './sso-config.fake.js';
 import { SsoProviderError } from './sso-oidc.service.js';
-import { SsoService, STEP_UP_MAX_AUTH_AGE_SEC, type SsoCallbackOutcome } from './sso.service.js';
+import {
+  SsoService,
+  STEP_UP_MAX_AUTH_AGE_SEC,
+  STEP_UP_START_SKEW_SEC,
+  type SsoCallbackOutcome,
+} from './sso.service.js';
 
 const ISSUER = 'https://login.microsoftonline.com/tenant-1/v2.0';
 const OTHER_ISSUER = 'https://idp.example.test/realms/main';
@@ -48,6 +53,8 @@ interface Opts {
   taken?: { id: string; userId: string } | null;
   userRow?: Row | null;
   stepUpVerified?: boolean;
+  /** Session the browser's refresh cookie resolves to (default: the flow's own, s-1). */
+  browserSessionId?: string | null;
   mine?: Row | null;
   claims?: Partial<VerifiedIdToken>;
   linked?: Row | null;
@@ -55,6 +62,10 @@ interface Opts {
   otherIdentity?: Row | null;
   session?: Row | null;
   stepUpIdentity?: { userId: string } | null;
+  /** The step-up factor the account owes (default `sso`: no TOTP). */
+  requiredFactor?: 'sso' | 'mfa' | 'password';
+  /** Make `userIdentity.create` fail as a lost unique-index race would. */
+  identityCreateConflict?: boolean;
 }
 
 function make(opts: Opts = {}) {
@@ -71,8 +82,15 @@ function make(opts: Opts = {}) {
   } as unknown as EnvService;
 
   const tx = {
-    user: { create: jest.fn(async ({ data }: { data: Row }) => ({ ...USER, ...data, id: 'u-new', passwordHash: null })) },
-    userIdentity: { create: jest.fn(async () => ({ id: 'i-new' })) },
+    user: {
+      create: jest.fn(async ({ data }: { data: Row }) => ({
+        ...USER,
+        ...data,
+        id: 'u-new',
+        passwordHash: null,
+      })),
+    },
+    userIdentity: { create: jest.fn(async () => ({ id: 'i-new' })) } as Record<string, unknown>,
   };
   const prisma = {
     userIdentity: {
@@ -82,17 +100,25 @@ function make(opts: Opts = {}) {
       }),
       findFirst: jest.fn(async () => opts.otherIdentity ?? opts.mine ?? null),
       delete: jest.fn(async () => ({})),
-      create: jest.fn(async () => ({ id: 'i-linked' })),
+      create: jest.fn(async () => {
+        if (opts.identityCreateConflict)
+          throw Object.assign(new Error('unique'), { code: 'P2002' });
+        return { id: 'i-linked' };
+      }),
       update: jest.fn(async () => ({})),
     },
     user: {
-      findUnique: jest.fn(async (args: { where: { email?: string; id?: string }; select?: Row }) => {
-        if (args.where.email) return opts.byEmail ?? null;
-        if (args.select && 'passwordHash' in args.select) {
-          return opts.userRow === undefined ? { passwordHash: 'h', role: 'OPERATOR' } : opts.userRow;
-        }
-        return { isActive: true };
-      }),
+      findUnique: jest.fn(
+        async (args: { where: { email?: string; id?: string }; select?: Row }) => {
+          if (args.where.email) return opts.byEmail ?? null;
+          if (args.select && 'passwordHash' in args.select) {
+            return opts.userRow === undefined
+              ? { passwordHash: 'h', role: 'OPERATOR' }
+              : opts.userRow;
+          }
+          return { isActive: true };
+        },
+      ),
     },
     session: {
       updateMany: jest.fn(async () => ({ count: 1 })),
@@ -111,6 +137,9 @@ function make(opts: Opts = {}) {
     },
     $transaction: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
   };
+  // Inside a transaction the identity table is the same mock, so link and
+  // unlink assertions read one place whichever path wrote.
+  tx.userIdentity = prisma.userIdentity as never;
 
   const claims: VerifiedIdToken = { ...CLAIMS, ...opts.claims };
   const oidc = {
@@ -123,6 +152,9 @@ function make(opts: Opts = {}) {
   };
   const login = { accessToken: 'a', refreshToken: 'r', user: { id: 'u-1' } };
   const auth = {
+    sessionIdForRefreshToken: jest.fn(async (_rt: string) =>
+      opts.browserSessionId === undefined ? 's-1' : opts.browserSessionId,
+    ),
     issueSession: jest.fn(async (_u: Row, o: { idpMfa: boolean }) => ({
       result: login,
       sessionId: 's-new',
@@ -133,13 +165,18 @@ function make(opts: Opts = {}) {
   const stepUp = {
     markVerified: jest.fn(async () => undefined),
     isVerified: jest.fn(async () => opts.stepUpVerified ?? true),
+    requiredFactor: jest.fn(async () => opts.requiredFactor ?? 'sso'),
   };
+  const log = jest.fn(async (entry: Row): Promise<void> => {
+    if (opts.failSuccessAudit && entry['action'] === 'auth.sso.login.success') {
+      throw new Error('audit down');
+    }
+  });
   const audit = {
-    log: jest.fn(async (entry: Row) => {
-      if (opts.failSuccessAudit && entry['action'] === 'auth.sso.login.success') {
-        throw new Error('audit down');
-      }
-    }),
+    log,
+    // Transactional writes land in `log` too, so assertions read one place;
+    // tests that care about the transaction check this mock's first arg.
+    logWithClient: jest.fn(async (_tx: unknown, entry: Row): Promise<void> => log(entry)),
   };
 
   const svc = new SsoService(
@@ -151,23 +188,31 @@ function make(opts: Opts = {}) {
     stepUp as never,
     audit as never,
   );
+  // Every callback comes from a signed-in browser unless a test says
+  // otherwise (`browserSession: undefined`).
+  const complete = svc.complete.bind(svc);
+  svc.complete = (input) => complete({ browserSession: 'rt-browser', ...input });
   return { svc, prisma, tx, oidc, auth, stepUp, audit, login };
 }
 
 type Made = ReturnType<typeof make>;
 
 /** Start a flow and return the cookie plus the state it carries. */
-async function start(m: Made, stepUp?: { userId: string; sessionId: string }) {
-  const { flowCookie } = await m.svc.begin(stepUp);
-  return { flowCookie, flow: JSON.parse(flowCookie) as { s: string; n: string; v: string; t: number } };
+async function start(m: Made, stepUp?: { userId: string; sessionId: string }, returnTo?: unknown) {
+  const { flowCookie } = await m.svc.begin(stepUp, returnTo);
+  return {
+    flowCookie,
+    flow: JSON.parse(flowCookie) as { s: string; n: string; v: string; t: number },
+  };
 }
 
 async function callback(
   m: Made,
   over: Partial<Parameters<SsoService['complete']>[0]> = {},
   stepUp?: { userId: string; sessionId: string },
+  returnTo?: unknown,
 ): Promise<SsoCallbackOutcome> {
-  const { flowCookie, flow } = await start(m, stepUp);
+  const { flowCookie, flow } = await start(m, stepUp, returnTo);
   return m.svc.complete({
     flowCookie,
     code: CODE,
@@ -179,7 +224,9 @@ async function callback(
 }
 
 const failureAudit = (m: Made) =>
-  m.audit.log.mock.calls.map((c) => c[0] as Row).find((r) => r['action'] === 'auth.sso.login.failure');
+  m.audit.log.mock.calls
+    .map((c) => c[0] as Row)
+    .find((r) => r['action'] === 'auth.sso.login.failure');
 
 describe('SsoService', () => {
   beforeEach(() => {
@@ -217,6 +264,38 @@ describe('SsoService', () => {
       expect(JSON.parse(flowCookie)).toMatchObject({ p: 'stepup', u: 'u-1', sid: 's-1' });
       expect(m.oidc.authorizationUrl.mock.calls[0]![0]).toMatchObject({ reauthenticate: true });
     });
+  });
+
+  describe('return path', () => {
+    const NEXT = '/oauth/consent/dxD8Ueeeemh4NVcpbl6FiTFOv5P09h5lCSWwz3p2l1M';
+
+    it('carries a safeNextPath-approved next through the flow to the outcome', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      expect((await start(m, undefined, NEXT)).flow).toMatchObject({ r: NEXT });
+      expect(await callback(m, {}, undefined, NEXT)).toMatchObject({
+        ok: true,
+        kind: 'login',
+        returnTo: NEXT,
+      });
+    });
+
+    it('keeps the validated next on a failed sign-in, so a retry still continues there', async () => {
+      const m = make();
+      expect(await callback(m, { idpError: 'access_denied' }, undefined, NEXT)).toEqual({
+        ok: false,
+        code: 'not_allowed',
+        returnTo: NEXT,
+      });
+    });
+
+    it.each(['/', '/admin', '//evil.example', 'https://evil.example', `${NEXT}?x=1`, 42])(
+      'drops an unsafe next (%s)',
+      async (next) => {
+        const m = make({ linked: { id: 'i-1', user: USER } });
+        expect((await start(m, undefined, next)).flow).not.toHaveProperty('r');
+        expect(await callback(m, {}, undefined, next)).not.toHaveProperty('returnTo');
+      },
+    );
   });
 
   describe('login: existing link', () => {
@@ -294,6 +373,7 @@ describe('SsoService', () => {
       });
       expect(m.prisma.userIdentity.create).toHaveBeenCalledWith({
         data: { userId: 'u-1', issuer: ISSUER, subject: 'oid-1', email: 'alice@example.test' },
+        select: { id: true },
       });
       expect(m.audit.log).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -301,6 +381,11 @@ describe('SsoService', () => {
           actorId: 'u-1',
           after: expect.objectContaining({ via: 'email', identityId: 'i-linked' }),
         }),
+      );
+      // The link and its audit row commit together.
+      expect(m.audit.logWithClient).toHaveBeenCalledWith(
+        m.tx,
+        expect.objectContaining({ action: 'auth.sso.link' }),
       );
     });
 
@@ -443,6 +528,16 @@ describe('SsoService', () => {
       });
     });
 
+    it('cannot provision with an unverified email (it would claim that address)', async () => {
+      const m = make({
+        env: { SSO_AUTO_PROVISION: true },
+        claims: { emailVerified: false, emailDomainOwnerVerified: false },
+      });
+      expect(await callback(m)).toEqual({ ok: false, code: 'no_account' });
+      expect(m.prisma.$transaction).not.toHaveBeenCalled();
+      expect(failureAudit(m)).toMatchObject({ after: { reason: 'email_unverified' } });
+    });
+
     it('cannot provision without an email', async () => {
       const m = make({
         env: { SSO_AUTO_PROVISION: true },
@@ -476,16 +571,19 @@ describe('SsoService', () => {
       ['mfa amr, trust off', { SSO_TRUST_IDP_MFA: false }, ['mfa'], true, false],
       ['amr without mfa', { SSO_TRUST_IDP_MFA: true }, ['pwd'], true, false],
       ['no amr at all', { SSO_TRUST_IDP_MFA: true }, [], false, false],
-    ])('audits amrPresent / idpMfaAsserted diagnostics: %s', async (_n, env, amr, amrPresent, asserted) => {
-      const m = make({ env, claims: { amr }, linked });
-      await callback(m);
-      const row = m.audit.log.mock.calls
-        .map((c: unknown[]) => c[0] as { action: string; after: Record<string, unknown> })
-        .find((r) => r.action === 'auth.sso.login.success')!;
-      expect(row.after).toMatchObject({ amrPresent, idpMfaAsserted: asserted });
-      // Booleans only: the claim values themselves are not recorded.
-      expect(JSON.stringify(row.after)).not.toContain('pwd');
-    });
+    ])(
+      'audits amrPresent / idpMfaAsserted diagnostics: %s',
+      async (_n, env, amr, amrPresent, asserted) => {
+        const m = make({ env, claims: { amr }, linked });
+        await callback(m);
+        const row = m.audit.log.mock.calls
+          .map((c: unknown[]) => c[0] as { action: string; after: Record<string, unknown> })
+          .find((r) => r.action === 'auth.sso.login.success')!;
+        expect(row.after).toMatchObject({ amrPresent, idpMfaAsserted: asserted });
+        // Booleans only: the claim values themselves are not recorded.
+        expect(JSON.stringify(row.after)).not.toContain('pwd');
+      },
+    );
 
     it('with SSO_TRUST_IDP_MFA off, an mfa amr is ignored', async () => {
       const m = make({ env: { SSO_TRUST_IDP_MFA: false }, claims: { amr: ['mfa'] }, linked });
@@ -580,7 +678,10 @@ describe('SsoService', () => {
 
     it('an error from the provider gives failed, and access_denied gives not_allowed', async () => {
       const m = make();
-      expect(await callback(m, { idpError: 'server_error' })).toEqual({ ok: false, code: 'failed' });
+      expect(await callback(m, { idpError: 'server_error' })).toEqual({
+        ok: false,
+        code: 'failed',
+      });
       expect(await callback(m, { idpError: 'access_denied' })).toEqual({
         ok: false,
         code: 'not_allowed',
@@ -646,7 +747,8 @@ describe('SsoService', () => {
         const out = await callback(m, over);
         if (!out.ok) codes.add(out.code);
       }
-      for (const c of codes) expect(['no_account', 'not_allowed', 'failed', 'expired']).toContain(c);
+      for (const c of codes)
+        expect(['no_account', 'not_allowed', 'failed', 'expired']).toContain(c);
     });
   });
 
@@ -671,22 +773,82 @@ describe('SsoService', () => {
       expect(m.auth.issueSession).not.toHaveBeenCalled();
     });
 
+    it('refuses when the account owes a TOTP code instead (the provider never stands in for it)', async () => {
+      const m = make({
+        claims: { authTime: nowSec() - 5 },
+        stepUpIdentity: { userId: 'u-1' },
+        requiredFactor: 'mfa',
+      });
+      expect(await callback(m, {}, who)).toEqual({ ok: false, code: 'not_allowed' });
+      expect(m.stepUp.markVerified).not.toHaveBeenCalled();
+      expect(failureAudit(m)).toMatchObject({
+        after: { reason: 'stepup_factor_mismatch', purpose: 'stepup' },
+      });
+    });
+
+    it('returns only to a fixed step-up target', async () => {
+      const ok = make({ claims: { authTime: nowSec() - 5 }, stepUpIdentity: { userId: 'u-1' } });
+      expect(await callback(ok, {}, who, '/m')).toEqual({
+        ok: true,
+        kind: 'stepup',
+        returnTo: '/m',
+      });
+      const other = make({ claims: { authTime: nowSec() - 5 }, stepUpIdentity: { userId: 'u-1' } });
+      expect(await callback(other, {}, who, '/admin')).toEqual({ ok: true, kind: 'stepup' });
+    });
+
+    /** Start the step-up `ago` seconds in the past, then finish it now. */
+    async function callbackStartedAgo(m: Made, ago: number): Promise<SsoCallbackOutcome> {
+      const real = Date.now();
+      const spy = jest.spyOn(Date, 'now').mockReturnValue(real - ago * 1000);
+      const { flowCookie, flow } = await start(m, who);
+      spy.mockRestore();
+      return m.svc.complete({
+        flowCookie,
+        code: CODE,
+        state: flow.s,
+        idpError: undefined,
+        meta: META,
+      });
+    }
+
     it('accepts auth_time right at the limit and refuses just past it', async () => {
       const edge = make({
         claims: { authTime: nowSec() - STEP_UP_MAX_AUTH_AGE_SEC + 2 },
         stepUpIdentity: { userId: 'u-1' },
       });
-      expect((await callback(edge, {}, who)).ok).toBe(true);
+      expect((await callbackStartedAgo(edge, STEP_UP_MAX_AUTH_AGE_SEC)).ok).toBe(true);
 
       const stale = make({
         claims: { authTime: nowSec() - STEP_UP_MAX_AUTH_AGE_SEC - 5 },
         stepUpIdentity: { userId: 'u-1' },
       });
-      expect(await callback(stale, {}, who)).toEqual({ ok: false, code: 'failed' });
+      expect(await callbackStartedAgo(stale, STEP_UP_MAX_AUTH_AGE_SEC + 10)).toEqual({
+        ok: false,
+        code: 'failed',
+      });
       expect(stale.stepUp.markVerified).not.toHaveBeenCalled();
       expect(failureAudit(stale)).toMatchObject({
         after: { reason: 'stepup_stale_auth', purpose: 'stepup' },
       });
+    });
+
+    it('refuses a provider sign-in from before the step-up began, even when recent', async () => {
+      const m = make({
+        claims: { authTime: nowSec() - STEP_UP_START_SKEW_SEC - 20 },
+        stepUpIdentity: { userId: 'u-1' },
+      });
+      expect(await callback(m, {}, who)).toEqual({ ok: false, code: 'failed' });
+      expect(m.stepUp.markVerified).not.toHaveBeenCalled();
+      expect(failureAudit(m)).toMatchObject({ after: { reason: 'stepup_stale_auth' } });
+    });
+
+    it('allows a small clock skew before the step-up began', async () => {
+      const m = make({
+        claims: { authTime: nowSec() - STEP_UP_START_SKEW_SEC + 5 },
+        stepUpIdentity: { userId: 'u-1' },
+      });
+      expect((await callback(m, {}, who)).ok).toBe(true);
     });
 
     it('refuses a token with no auth_time (the user may not have re-entered credentials)', async () => {
@@ -716,7 +878,7 @@ describe('SsoService', () => {
       ['expired', { expiresAt: new Date(Date.now() - 1000) }],
       ['not an sso session', { authMethod: 'password' }],
       ['mfa pending', { mfaPending: true }],
-      ['another user\'s', { userId: 'u-other' }],
+      ["another user's", { userId: 'u-other' }],
     ])('refuses when the session is %s', async (_name, patch) => {
       const m = make({
         claims: { authTime: nowSec() },
@@ -751,13 +913,16 @@ describe('SsoService', () => {
       ['pending invite', { byEmail: { ...USER, passwordHash: null } }],
       ['already linked', { byEmail: USER, otherIdentity: { id: 'i-x' } }],
       ['privileged account', { byEmail: { ...USER, role: 'SUPER_ADMIN' } }],
-    ] as const)('%s gives exactly not_allowed, with the detail only in the audit row', async (_n, o) => {
-      const m = make(o as Opts);
-      const out = await callback(m);
-      expect(out).toEqual({ ok: false, code: 'not_allowed' });
-      expect(JSON.stringify(out)).not.toMatch(/inactive|pending|linked|privileged/);
-      expect(failureAudit(m)?.['after']).toHaveProperty('reason');
-    });
+    ] as const)(
+      '%s gives exactly not_allowed, with the detail only in the audit row',
+      async (_n, o) => {
+        const m = make(o as Opts);
+        const out = await callback(m);
+        expect(out).toEqual({ ok: false, code: 'not_allowed' });
+        expect(JSON.stringify(out)).not.toMatch(/inactive|pending|linked|privileged/);
+        expect(failureAudit(m)?.['after']).toHaveProperty('reason');
+      },
+    );
   });
 
   describe('failure audit identity hashes', () => {
@@ -853,6 +1018,63 @@ describe('SsoService', () => {
     });
   });
 
+  describe('browser session binding (link and step-up)', () => {
+    const linkFlow = async (m: Made, over: Partial<Parameters<SsoService['complete']>[0]> = {}) => {
+      const { flowCookie } = await m.svc.beginLink({ userId: 'u-1', sessionId: 's-1' });
+      const flow = JSON.parse(flowCookie) as { s: string };
+      return m.svc.complete({
+        flowCookie,
+        code: CODE,
+        state: flow.s,
+        idpError: undefined,
+        meta: META,
+        ...over,
+      });
+    };
+
+    it.each(['link', 'stepup'] as const)(
+      'refuses a %s finished by a browser now signed in as another session',
+      async (kind) => {
+        const m = make({ browserSessionId: 's-other' });
+        const out =
+          kind === 'link'
+            ? await linkFlow(m)
+            : await callback(m, {}, { userId: 'u-1', sessionId: 's-1' });
+        expect(out).toMatchObject({ ok: false, code: 'failed' });
+        expect(failureAudit(m)).toMatchObject({ after: { reason: 'browser_session_mismatch' } });
+        expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
+        expect(m.prisma.userIdentity.create).not.toHaveBeenCalled();
+        expect(m.stepUp.markVerified).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses a link finished with no session cookie at all', async () => {
+      const m = make();
+      const out = await linkFlow(m, { browserSession: undefined });
+      expect(out).toMatchObject({ ok: false, code: 'failed' });
+      expect(m.auth.sessionIdForRefreshToken).not.toHaveBeenCalled();
+      expect(m.prisma.userIdentity.create).not.toHaveBeenCalled();
+    });
+
+    it('does not apply to sign-in (there is no session yet)', async () => {
+      const m = make({ byEmail: USER, browserSessionId: null });
+      expect(await callback(m)).toMatchObject({ ok: true, kind: 'login' });
+    });
+  });
+
+  describe('link races', () => {
+    it('maps a lost unique-index race on an email link to already_linked', async () => {
+      const m = make({
+        byEmail: { ...USER, id: 'u-1', isActive: true, passwordHash: 'h' },
+        claims: { emailVerified: true },
+        identityCreateConflict: true,
+      });
+      expect(await callback(m)).toEqual({ ok: false, code: 'not_allowed' });
+      expect(failureAudit(m)).toMatchObject({ after: { reason: 'already_linked' } });
+      expect(m.auth.issueSession).not.toHaveBeenCalled();
+    });
+  });
+
   describe('self-service link', () => {
     const who = { userId: 'u-1', sessionId: 's-1' };
     const SUPER = { ...USER, role: 'SUPER_ADMIN' };
@@ -899,8 +1121,11 @@ describe('SsoService', () => {
       expect(out).toEqual({ ok: true, kind: 'link' });
       expect(m.prisma.userIdentity.create).toHaveBeenCalledWith({
         data: { userId: 'u-1', issuer: ISSUER, subject: 'oid-1', email: 'alice@example.test' },
+        select: { id: true },
       });
-      const row = m.audit.log.mock.calls.map((c) => c[0] as Row).find((r) => r['action'] === 'auth.sso.link')!;
+      const row = m.audit.log.mock.calls
+        .map((c) => c[0] as Row)
+        .find((r) => r['action'] === 'auth.sso.link')!;
       expect(row).toMatchObject({
         actorId: 'u-1',
         after: { reason: 'self_service', sessionId: 's-1' },
@@ -926,6 +1151,37 @@ describe('SsoService', () => {
       }
     });
 
+    it.each([
+      [
+        'provider MFA is no longer trusted',
+        { env: { SSO_TRUST_IDP_MFA: false } },
+        { authMethod: 'sso', idpMfa: true },
+      ],
+      [
+        'password sign-in was turned off',
+        { env: { SSO_LOCAL_LOGIN: false } },
+        { authMethod: 'password', idpMfa: false },
+      ],
+    ])(
+      'refuses when, since the start, %s (the guard would refuse that session now)',
+      async (_n, o, row) => {
+        const m = make({
+          ...o,
+          session: {
+            id: 's-1',
+            userId: 'u-1',
+            revokedAt: null,
+            expiresAt: new Date(Date.now() + 3_600_000),
+            mfaPending: false,
+            ...row,
+          },
+        });
+        expect(await linkCb(m)).toEqual({ ok: false, code: 'failed', purpose: 'link' });
+        expect(m.prisma.userIdentity.create).not.toHaveBeenCalled();
+        expect(failureAudit(m)).toMatchObject({ after: { reason: 'link_session_invalid' } });
+      },
+    );
+
     it('creates no session, issues no tokens and does not touch the current session', async () => {
       const m = make();
       await linkCb(m);
@@ -938,7 +1194,9 @@ describe('SsoService', () => {
       const m = make({ taken: { id: 'i-9', userId: 'u-other' } });
       expect(await linkCb(m)).toEqual({ ok: false, code: 'not_allowed', purpose: 'link' });
       expect(m.prisma.userIdentity.create).not.toHaveBeenCalled();
-      expect(failureAudit(m)).toMatchObject({ after: { reason: 'identity_taken', purpose: 'link' } });
+      expect(failureAudit(m)).toMatchObject({
+        after: { reason: 'identity_taken', purpose: 'link' },
+      });
     });
 
     it('refuses when this very identity is already linked to this user', async () => {
@@ -958,7 +1216,7 @@ describe('SsoService', () => {
       ['revoked', { revokedAt: new Date() }],
       ['expired', { expiresAt: new Date(Date.now() - 1000) }],
       ['MFA pending', { mfaPending: true }],
-      ['another user\'s (session mismatch)', { userId: 'u-other' }],
+      ["another user's (session mismatch)", { userId: 'u-other' }],
     ])('refuses when the session is %s', async (_n, patch) => {
       const m = make({
         session: {
@@ -1002,7 +1260,11 @@ describe('SsoService', () => {
     it('a failed link carries purpose link; login and step-up failures do not', async () => {
       const m = make();
       expect(await callback(m, { state: 'wrong' })).toEqual({ ok: false, code: 'failed' });
-      expect(await linkCb(m, { state: 'wrong' })).toEqual({ ok: false, code: 'failed', purpose: 'link' });
+      expect(await linkCb(m, { state: 'wrong' })).toEqual({
+        ok: false,
+        code: 'failed',
+        purpose: 'link',
+      });
     });
 
     it('a login flow cookie cannot complete a link, nor a link cookie a login', async () => {
@@ -1055,6 +1317,10 @@ describe('SsoService', () => {
           actorId: 'u-1',
           after: expect.objectContaining({ identityId: 'i-1' }),
         }),
+      );
+      expect(m.audit.logWithClient).toHaveBeenCalledWith(
+        m.tx,
+        expect.objectContaining({ action: 'auth.sso.unlink' }),
       );
     });
 

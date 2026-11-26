@@ -2,10 +2,15 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { isSsoErrorCode, type SsoConfig, type SsoErrorCode } from '@weavestream/shared';
+import {
+  isSsoErrorCode,
+  nextQuery,
+  safeNextPath,
+  type SsoConfig,
+  type SsoErrorCode,
+} from '@weavestream/shared';
 import { apiFetch } from '../../lib/api';
 import { Btn, btnStyle, ErrorBanner, Field, Input } from '../../components/ui';
-import { nextQuery, safeNextPath } from '../../lib/safe-next-path';
 
 interface LoginResponse {
   mfaSetupRequired: boolean;
@@ -21,7 +26,11 @@ const SSO_ERROR_MESSAGES: Record<SsoErrorCode, string> = {
   expired: 'The sign-in took too long and expired. Please try again.',
 };
 
-/** Fixed same-origin API path; a full page navigation, never built from input. */
+/**
+ * Fixed same-origin API path; a full page navigation. The only input is the
+ * already-validated `next`, which the API validates again and carries
+ * through the provider round trip.
+ */
 const SSO_LOGIN_HREF = '/api/v1/auth/sso/login';
 
 /**
@@ -84,7 +93,7 @@ export default function LoginForm({
       {ssoMessage && <ErrorBanner title={ssoMessage} />}
       {sso && (
         <a
-          href={SSO_LOGIN_HREF}
+          href={`${SSO_LOGIN_HREF}${nextQuery(next)}`}
           style={{ ...btnStyle({ kind: 'primary', size: 'md' }), height: 36, width: '100%' }}
         >
           Sign in with {sso.providerName}

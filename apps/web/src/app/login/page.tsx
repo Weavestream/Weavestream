@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { AuthShell } from '../../components/shell/auth-shell';
 import LoginForm from './login-form';
-import { safeNextPath } from '../../lib/safe-next-path';
+import { safeNextPath } from '@weavestream/shared';
 
 const VERSION = process.env.NEXT_PUBLIC_APP_VERSION ?? 'dev';
 

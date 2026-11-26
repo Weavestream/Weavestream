@@ -23,6 +23,7 @@ import { SetupTokenService } from '../users/setup-token.service.js';
 import { themeFromDb, accentFromDb } from './ui-preferences.mapping.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { revokeDelegatedAccessForUser } from './revoke-api-keys.js';
+import { effectiveSession } from './session-policy.js';
 
 /**
  * A refresh token that was just rotated away is remembered for one
@@ -149,6 +150,32 @@ export class AuthService {
    * provider's MFA) makes the session MFA-complete: no TOTP enrolment and no
    * challenge for this session. Nothing is written to the user row.
    */
+  /**
+   * The session a browser's refresh cookie belongs to: its current token, or
+   * the one it replaced within the same grace the refresh path allows (a
+   * concurrent refresh may not have reached this request's cookie yet). Null
+   * for an unknown, retired, revoked or expired token.
+   */
+  async sessionIdForRefreshToken(refreshToken: string): Promise<string | null> {
+    if (refreshToken.length === 0 || refreshToken.length > 512) return null;
+    const hash = this.tokens.hashRefreshToken(refreshToken);
+    const row = await this.prisma.session.findFirst({
+      where: {
+        OR: [
+          { refreshTokenHash: hash },
+          {
+            previousRefreshTokenHash: hash,
+            rotatedAt: { gte: new Date(Date.now() - REFRESH_REUSE_LEEWAY_SEC * 1000) },
+          },
+        ],
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      select: { id: true },
+    });
+    return row?.id ?? null;
+  }
+
   async issueSession(
     user: {
       id: string;
@@ -245,6 +272,26 @@ export class AuthService {
     if (user.mfaEnforcementCompletedAt !== null) {
       throw new BadRequestException('MFA already enrolled; use reset-mfa CLI to re-enroll');
     }
+    // A session that skipped TOTP on the provider's word (trusted provider
+    // MFA) re-authenticates at the provider first. Without it, whoever holds
+    // the session could enrol their own authenticator, and every later
+    // step-up would ask for that authenticator instead of the provider.
+    if (user.idpMfa) await this.stepUp.assertVerified(user);
+    // The same session after trust in the provider's MFA was withdrawn: it
+    // can no longer confirm at the provider (it owes MFA it cannot give), so
+    // it signs in again and enrols from that fresh session, like any first
+    // enrolment after sign-in.
+    if (!user.idpMfa && user.authMethod === 'sso') {
+      const session = await this.prisma.session.findUnique({
+        where: { id: user.sessionId },
+        select: { idpMfa: true },
+      });
+      if (session?.idpMfa) {
+        throw new ForbiddenException(
+          'Sign in again to set up two-factor authentication: this session relied on your identity provider\'s MFA, which is no longer accepted.',
+        );
+      }
+    }
 
     // Re-use an in-progress secret instead of regenerating. React
     // Strict Mode (dev) double-fires the setup page's mount effect,
@@ -321,6 +368,23 @@ export class AuthService {
     if (!row?.mfaSecretEncrypted) {
       throw new BadRequestException('MFA not enrolled');
     }
+    // The caller is bound by a signed access token only, so check the session
+    // row with the guard's policy before this activates an authenticator or
+    // issues backup codes: a revoked session, or a password session that
+    // SSO-only mode retired, gets neither.
+    const session = await this.prisma.session.findUnique({
+      where: { id: user.sessionId },
+      select: { userId: true, authMethod: true, idpMfa: true, mfaPending: true, revokedAt: true, expiresAt: true },
+    });
+    if (
+      !session ||
+      session.userId !== user.id ||
+      session.revokedAt ||
+      session.expiresAt < new Date() ||
+      !effectiveSession(session, row, await this.ssoConfig.get()).allowed
+    ) {
+      throw new UnauthorizedException();
+    }
 
     const firstTime = row.mfaEnforcementCompletedAt === null;
     const secret = this.mfa.decryptSecret(row.mfaSecretEncrypted);
@@ -360,7 +424,9 @@ export class AuthService {
 
     await this.prisma.session.updateMany({
       where: { id: user.sessionId, revokedAt: null },
-      data: { mfaPending: false },
+      // `idpMfa: false`: this session has now passed Weavestream's own MFA,
+      // so it no longer depends on trusting the provider's.
+      data: { mfaPending: false, idpMfa: false },
     });
 
     await this.audit.log({
@@ -571,6 +637,11 @@ export class AuthService {
       if (active.revokedAt || active.expiresAt < now || !active.user.isActive) {
         return null;
       }
+      // The guard's own session policy: a password session that SSO-only
+      // mode retired gets no fresh tokens either.
+      if (!effectiveSession(active, active.user, await this.ssoConfig.get()).allowed) {
+        return null;
+      }
       // Mint both tokens *before* the compare-and-swap. Issuing the access
       // JWT is the only fallible step in this branch, so doing it first means
       // a transient failure cannot retire the old refresh token and strand
@@ -650,6 +721,9 @@ export class AuthService {
       // set the cookie for) the new refresh token. Hand this racer a fresh
       // access token only — do not rotate again, do not touch the session
       // cookie (omitting `refreshToken` signals the caller to leave it).
+      if (!effectiveSession(prior, prior.user, await this.ssoConfig.get()).allowed) {
+        return null;
+      }
       const accessToken = await this.tokens.issueAccessToken({
         sub: prior.userId,
         sid: prior.id,
