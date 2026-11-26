@@ -55,6 +55,7 @@ Open **Token configuration → Add optional claim → ID** and add:
 | `email` | Lets Weavestream match a first sign-in to an existing user by email. |
 | `xms_edov` | Microsoft's "the email's domain is owned by this tenant" proof. Weavestream only links by email when it is true. |
 | `auth_time` | Needed so Weavestream can ask people to re-confirm with Microsoft before sensitive actions (step-up). |
+| `amr` | How the person signed in. Entra puts `mfa` in it only after multi-factor sign-in. Needed for **Trust the provider's multi-factor sign-in** (step 6). v2.0 tokens leave it out unless you add it here. |
 
 When Entra offers to add the Microsoft Graph `email` permission, accept. These claims are optional, and without them people can still sign in once their account is linked.
 
@@ -115,9 +116,7 @@ Everyone else is linked automatically on first sign-in (if you enabled **Link ac
 
 If you are asked to set up or enter a two-factor code right after a Microsoft sign-in, Entra did not tell Weavestream that MFA happened. That is normal when **Trust the provider's multi-factor sign-in** is off, or when Entra does not send the `amr` claim. Complete the Weavestream two-factor step as usual.
 
-**Entra sends no `amr` claim.** Entra v2 ID tokens normally carry no `amr`, so Weavestream cannot see that MFA happened even when it did. You have two options:
-
-- **Keep the Weavestream two-factor prompt.** Nothing to change. The safest choice.
+**Entra sends no `amr` claim.** Entra v2 ID tokens leave out `amr` unless you request it, so Weavestream cannot see that MFA happened even when it did. Add `amr` as an optional ID token claim (step 4). Sign-ins that complete MFA then carry `mfa` and skip the Weavestream code when **Trust the provider's multi-factor sign-in** is on. A sign-in without MFA (for example one that Conditional Access does not cover) still gets the Weavestream code.
 
 ## 9. Optionally turn off password sign-in
 

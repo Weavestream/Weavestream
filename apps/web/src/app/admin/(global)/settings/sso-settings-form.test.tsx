@@ -210,13 +210,30 @@ describe('test connection', () => {
     expect(screen.getByText(/Authorization endpoint: https:\/\/idp\.example\.test\/authorize/)).toBeInTheDocument();
   });
 
-  it('sends the saved issuer implicitly, and a typed (unsaved) issuer explicitly', async () => {
+  it('always tests the issuer on screen', async () => {
     renderForm(CONFIGURED);
     await click('Test connection');
-    expect(lastBody()).toEqual({});
+    expect(lastBody()).toEqual({ issuer: CONFIGURED.issuer });
     type('Issuer URL', 'https://login.example.test/other/v2.0');
     await click('Test connection');
     expect(lastBody()).toEqual({ issuer: 'https://login.example.test/other/v2.0' });
+  });
+
+  it('clears a result when the issuer changes, and ignores a late answer for the old one', async () => {
+    renderForm(CONFIGURED);
+    await click('Test connection');
+    expect(screen.getByText(/Connected/)).toBeInTheDocument();
+    type('Issuer URL', 'https://login.example.test/other/v2.0');
+    expect(screen.queryByText(/Connected/)).not.toBeInTheDocument();
+
+    let answer: (v: unknown) => void = () => undefined;
+    apiFetch.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
+    type('Issuer URL', 'https://login.example.test/third/v2.0');
+    await act(async () => {
+      answer({ ok: true, data: { ok: true, message: 'Connected. stale', callbackUrl: CALLBACK } });
+    });
+    expect(screen.queryByText(/stale/)).not.toBeInTheDocument();
   });
 
   it('shows a failed result as a failure', async () => {

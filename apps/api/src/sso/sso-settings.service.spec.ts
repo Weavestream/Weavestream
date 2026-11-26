@@ -6,6 +6,7 @@ import {
   setDefaultResolveForTests,
 } from '../common/egress/safe-fetch.js';
 import type { UpdateSsoSettingsInput } from '@weavestream/shared';
+import { exportJWK, generateKeyPair } from 'jose';
 import { SsoSettingsService } from './sso-settings.service.js';
 
 const TENANT = '11111111-2222-3333-4444-555555555555';
@@ -50,8 +51,14 @@ function make(opts: { row?: Row | null; envManaged?: boolean; superAdmins?: numb
   const prisma = {
     ssoSetting: {
       findUnique: jest.fn(async () => state),
-      upsert: jest.fn(async ({ create, update }: { create: Row; update: Row }) => {
-        state = state ? { ...state, ...update, updatedAt: new Date() } : { ...create, updatedAt: new Date() };
+      update: jest.fn(async ({ data }: { data: Row }) => {
+        if (!state) throw Object.assign(new Error('not found'), { code: 'P2025' });
+        state = { ...state, ...data, updatedAt: new Date() };
+        return state;
+      }),
+      create: jest.fn(async ({ data }: { data: Row }) => {
+        if (state) throw Object.assign(new Error('unique'), { code: 'P2002' });
+        state = { ...data, updatedAt: new Date() };
         return state;
       }),
     },
@@ -70,12 +77,20 @@ function make(opts: { row?: Row | null; envManaged?: boolean; superAdmins?: numb
       }
     }),
   };
-  const crypto = { encrypt: jest.fn((v: string) => `enc(${v})`) };
+  const crypto = {
+    encrypt: jest.fn((v: string) => `enc(${v})`),
+    // A blob under a retired key reads `old(...)`: re-wrapped on save. `dead(...)` no key can read.
+    reencryptIfStale: jest.fn((blob: string) => {
+      if (blob.startsWith('dead(')) throw new Error('no key');
+      return { blob: blob.replace(/^old\(/, 'enc('), rotated: blob.startsWith('old(') };
+    }),
+  };
   const config = {
     envManaged: opts.envManaged ?? false,
     envKeysSet: jest.fn(() => (opts.envManaged ? ['SSO_OIDC_ISSUER', 'SSO_OIDC_CLIENT_SECRET'] : [])),
     callbackUrl: jest.fn(() => 'https://wiki.example.test/api/v1/auth/sso/callback'),
     invalidate: jest.fn(),
+    decryptSecret: jest.fn((blob: string | null) => (blob && !blob.startsWith('dead(') ? 'plain' : null)),
     get: jest.fn(async () => ({
       source: opts.envManaged ? 'env' : 'database',
       enabled: true,
@@ -156,7 +171,7 @@ describe('SsoSettingsService.update', () => {
   it('refuses to write while the environment manages SSO (409), touching nothing', async () => {
     const m = make({ envManaged: true });
     await expect(m.svc.update(ACTOR, { enabled: false }, META)).rejects.toBeInstanceOf(ConflictException);
-    expect(m.prisma.ssoSetting.upsert).not.toHaveBeenCalled();
+    expect(m.prisma.ssoSetting.update).not.toHaveBeenCalled();
     expect(m.audit.log).not.toHaveBeenCalled();
   });
 
@@ -199,7 +214,7 @@ describe('SsoSettingsService.update', () => {
   it('refuses clearing the secret while SSO stays enabled', async () => {
     const m = make({ row: COMPLETE });
     await expect(m.svc.update(ACTOR, { clearClientSecret: true }, META)).rejects.toThrow(/Client secret is required/);
-    expect(m.prisma.ssoSetting.upsert).not.toHaveBeenCalled();
+    expect(m.prisma.ssoSetting.update).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -217,7 +232,7 @@ describe('SsoSettingsService.update', () => {
     const err = await m.svc.update(ACTOR, input as never, META).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(BadRequestException);
     expect((err as Error).message).toMatch(message);
-    expect(m.prisma.ssoSetting.upsert).not.toHaveBeenCalled();
+    expect(m.prisma.ssoSetting.update).not.toHaveBeenCalled();
     expect(m.audit.log).not.toHaveBeenCalled();
   });
 
@@ -238,7 +253,7 @@ describe('SsoSettingsService.update', () => {
         .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ConflictException);
       expect((err as Error).message).toMatch(/Another administrator changed/);
-      expect(m.prisma.ssoSetting.upsert).not.toHaveBeenCalled();
+      expect(m.prisma.ssoSetting.update).not.toHaveBeenCalled();
       expect(m.audit.log).not.toHaveBeenCalled();
       expect(m.config.invalidate).not.toHaveBeenCalled();
     });
@@ -260,7 +275,7 @@ describe('SsoSettingsService.update', () => {
 
     it('maps a concurrent first insert (P2002) to 409 and does not invalidate the cache', async () => {
       const m = make();
-      m.prisma.ssoSetting.upsert.mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }));
+      m.prisma.ssoSetting.create.mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }));
       await expect(m.svc.update(ACTOR, { providerName: 'Contoso' }, META)).rejects.toBeInstanceOf(ConflictException);
       expect(m.config.invalidate).not.toHaveBeenCalled();
       expect(m.audit.log).not.toHaveBeenCalled();
@@ -272,6 +287,28 @@ describe('SsoSettingsService.update', () => {
       await expect(m.svc.update(ACTOR, { providerName: 'Contoso' }, META)).rejects.toThrow('audit down');
       expect(m.row()?.['providerName']).toBe('Single sign-on');
       expect(m.config.invalidate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('key rotation', () => {
+    it('re-wraps a kept secret under the current key on any save', async () => {
+      const m = make({ row: { ...COMPLETE, clientSecretCiphertext: `old(${SECRET_A})` } });
+      await m.svc.update(ACTOR, { providerName: 'Contoso' }, META);
+      expect(m.row()?.['clientSecretCiphertext']).toBe(`enc(${SECRET_A})`);
+      expect(auditAfter(m).after).toMatchObject({ clientSecret: 'unchanged' });
+    });
+
+    it('reports an unreadable secret as not set, and drops it on the next save', async () => {
+      const m = make({ row: { ...COMPLETE, enabled: false, clientSecretCiphertext: `dead(${SECRET_A})` } });
+      expect((await m.svc.get()).clientSecretSet).toBe(false);
+      await m.svc.update(ACTOR, { providerName: 'Contoso' }, META);
+      expect(m.row()?.['clientSecretCiphertext']).toBeNull();
+      expect(auditAfter(m).after).toMatchObject({ clientSecret: 'cleared' });
+    });
+
+    it('refuses to keep SSO enabled on an unreadable secret', async () => {
+      const m = make({ row: { ...COMPLETE, clientSecretCiphertext: `dead(${SECRET_A})` } });
+      await expect(m.svc.update(ACTOR, { providerName: 'Contoso' }, META)).rejects.toThrow(/Client secret is required/);
     });
   });
 
@@ -310,7 +347,7 @@ describe('SsoSettingsService.update', () => {
       expect(m.prisma.userIdentity.count).toHaveBeenCalledWith({
         where: { issuer: ISSUER, user: { role: 'SUPER_ADMIN', isActive: true } },
       });
-      expect(m.prisma.ssoSetting.upsert).not.toHaveBeenCalled();
+      expect(m.prisma.ssoSetting.update).not.toHaveBeenCalled();
     });
 
     it('allows it once an active SUPER_ADMIN is linked at that issuer', async () => {
@@ -381,7 +418,13 @@ describe('SsoSettingsService.test', () => {
     token_endpoint: 'https://login.example.test/token',
     jwks_uri: 'https://login.example.test/keys',
   };
-  const RSA_KEY = { kty: 'RSA', kid: 'k1', use: 'sig', n: 'AQAB-modulus', e: 'AQAB' };
+  // Real public keys: the test imports keys the way token verification does.
+  let RSA_KEY: Record<string, unknown> = {};
+  let EC_KEY: Record<string, unknown> = {};
+  beforeAll(async () => {
+    RSA_KEY = { ...(await exportJWK((await generateKeyPair('RS256')).publicKey)), kid: 'k1', use: 'sig' };
+    EC_KEY = { ...(await exportJWK((await generateKeyPair('ES256')).publicKey)), alg: 'ES256' };
+  });
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -446,15 +489,16 @@ describe('SsoSettingsService.test', () => {
   });
 
   it.each([
-    ['an empty key', [{}]],
-    ['a symmetric key', [{ kty: 'oct', k: 'c2VjcmV0' }]],
-    ['an encryption key', [{ ...RSA_KEY, use: 'enc' }]],
-    ['a disallowed algorithm', [{ ...RSA_KEY, alg: 'RS384' }]],
-    ['an unsupported curve', [{ kty: 'EC', crv: 'P-521', x: 'x', y: 'y' }]],
+    ['an empty key', () => [{}]],
+    ['a symmetric key', () => [{ kty: 'oct', k: 'c2VjcmV0' }]],
+    ['an encryption key', () => [{ ...RSA_KEY, use: 'enc' }]],
+    ['a key not for verifying', () => [{ ...RSA_KEY, key_ops: ['encrypt'] }]],
+    ['a disallowed algorithm', () => [{ ...RSA_KEY, alg: 'RS384' }]],
+    ['an unsupported curve', () => [{ kty: 'EC', crv: 'P-521', x: 'x', y: 'y' }]],
   ])('fails when the key set has only %s', async (_n, keys) => {
     scripted({
       '/.well-known/openid-configuration': () => json(DISCOVERY),
-      '/keys': () => json({ keys }),
+      '/keys': () => json({ keys: keys() }),
     });
     const r = await make().svc.test(ACTOR, META, { issuer: ISSUER });
     expect(r).toMatchObject({ ok: false, jwksReachable: false });
@@ -463,7 +507,7 @@ describe('SsoSettingsService.test', () => {
   it('accepts a P-256 signing key', async () => {
     scripted({
       '/.well-known/openid-configuration': () => json(DISCOVERY),
-      '/keys': () => json({ keys: [{ kty: 'EC', crv: 'P-256', x: 'x', y: 'y', alg: 'ES256' }] }),
+      '/keys': () => json({ keys: [EC_KEY] }),
     });
     expect((await make().svc.test(ACTOR, META, { issuer: ISSUER })).ok).toBe(true);
   });

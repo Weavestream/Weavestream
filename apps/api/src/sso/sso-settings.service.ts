@@ -24,8 +24,9 @@ import {
   SsoConfigService,
   type SsoSettingRow,
 } from './sso-config.service.js';
+import { importJWK, type JWK } from 'jose';
 import { ALLOWED_ID_TOKEN_ALGS } from './id-token.js';
-import { fetcherFor, isAllowedEndpoint, metadataSchema, type SsoFetcher } from './sso-oidc.service.js';
+import { discardBody, fetcherFor, isAllowedEndpoint, metadataSchema, type SsoFetcher } from './sso-oidc.service.js';
 
 const TEST_TIMEOUT_MS = 10_000;
 
@@ -96,7 +97,10 @@ export class SsoSettingsService {
       providerName: row.providerName,
       issuer: row.issuer,
       clientId: row.clientId,
-      clientSecretSet: !!row.clientSecretCiphertext,
+      // "Set" means usable: a secret no current key can read reports unset,
+      // so the tab asks for it again instead of showing a dead one as fine.
+      clientSecretSet:
+        !!row.clientSecretCiphertext && this.config.decryptSecret(row.clientSecretCiphertext) !== null,
       scopes: row.scopes,
       allowedTenantId: row.allowedTenantId,
       linkByEmail: row.linkByEmail,
@@ -149,6 +153,20 @@ export class SsoSettingsService {
       if (providerChanged && secretAction === 'unchanged' && before.clientSecretCiphertext) {
         secretAction = 'cleared';
       }
+      // Re-wrap a kept secret under the current integration key, so retiring
+      // an old key later cannot silently turn SSO off. A secret that no key
+      // can read any more is useless: drop it, and an enabled setup then
+      // asks for a new one.
+      if (secretAction === 'unchanged' && next.clientSecretCiphertext) {
+        try {
+          next.clientSecretCiphertext = this.crypto.reencryptIfStale(
+            next.clientSecretCiphertext,
+            SSO_SETTINGS_CLIENT_SECRET_AAD,
+          ).blob;
+        } catch {
+          secretAction = 'cleared';
+        }
+      }
       if (secretAction === 'cleared') next.clientSecretCiphertext = null;
       if (secretAction === 'set') {
         next.clientSecretCiphertext = this.crypto.encrypt(
@@ -165,11 +183,20 @@ export class SsoSettingsService {
       const changedFields: string[] = TRACKED_FIELDS.filter((f) => next[f] !== before[f]);
       if (secretAction !== 'unchanged') changedFields.push('clientSecret');
 
-      await tx.ssoSetting.upsert({
-        where: { id: SSO_SETTINGS_SINGLETON_ID },
-        create: { id: SSO_SETTINGS_SINGLETON_ID, ...next, updatedBy: actor.id },
-        update: { ...next, updatedBy: actor.id },
-      });
+      // Insert-only for the first save: `FOR UPDATE` locks nothing while the
+      // row is absent, and an upsert would turn the losing insert of two
+      // concurrent first saves into a silent overwrite. Here it raises the
+      // unique-key error, mapped to 409 below.
+      if (stored) {
+        await tx.ssoSetting.update({
+          where: { id: SSO_SETTINGS_SINGLETON_ID },
+          data: { ...next, updatedBy: actor.id },
+        });
+      } else {
+        await tx.ssoSetting.create({
+          data: { id: SSO_SETTINGS_SINGLETON_ID, ...next, updatedBy: actor.id },
+        });
+      }
       await this.audit.logWithClient(tx, {
         actorId: actor.id,
         action: AUDIT_ACTIONS.settings.ssoChange,
@@ -271,6 +298,7 @@ export class SsoSettingsService {
         signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
       });
       if (!res.ok) {
+        await discardBody(res);
         return { ...base, message: `The issuer answered HTTP ${res.status} for its discovery document. Check the issuer URL.` };
       }
       doc = await res.json();
@@ -311,8 +339,9 @@ export class SsoSettingsService {
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
       });
+      if (!res.ok) await discardBody(res);
       const body = res.ok ? ((await res.json()) as { keys?: unknown }) : null;
-      jwksReachable = !!body && hasUsableSigningKey(body.keys);
+      jwksReachable = !!body && (await hasUsableSigningKey(body.keys));
     } catch {
       // Reported through `jwksReachable: false` and the message below.
       jwksReachable = false;
@@ -384,20 +413,26 @@ function pick(row: EditableRow): EditableRow {
  * P-256 EC public key, for signing, with no algorithm or an allowed one.
  * Mirrors `verifyIdToken`, so a "Connected" result means sign-in can work.
  */
-export function hasUsableSigningKey(keys: unknown): boolean {
+export async function hasUsableSigningKey(keys: unknown): Promise<boolean> {
   if (!Array.isArray(keys)) return false;
   const allowed: readonly string[] = ALLOWED_ID_TOKEN_ALGS;
-  return keys.some((k: unknown) => {
-    if (!k || typeof k !== 'object') return false;
-    const j = k as Record<string, unknown>;
-    if (j.use !== undefined && j.use !== 'sig') return false;
-    if (j.alg !== undefined && (typeof j.alg !== 'string' || !allowed.includes(j.alg))) return false;
-    if (j.kty === 'RSA') return typeof j.n === 'string' && !!j.n && typeof j.e === 'string' && !!j.e;
-    if (j.kty === 'EC') {
-      return j.crv === 'P-256' && typeof j.x === 'string' && !!j.x && typeof j.y === 'string' && !!j.y;
+  for (const k of keys.slice(0, 50)) {
+    if (!k || typeof k !== 'object') continue;
+    const j = k as JWK;
+    if (j.use !== undefined && j.use !== 'sig') continue;
+    if (j.key_ops !== undefined && !(Array.isArray(j.key_ops) && j.key_ops.includes('verify'))) continue;
+    if (j.alg !== undefined && (typeof j.alg !== 'string' || !allowed.includes(j.alg))) continue;
+    const alg = j.alg ?? (j.kty === 'RSA' ? 'RS256' : j.kty === 'EC' && j.crv === 'P-256' ? 'ES256' : undefined);
+    if (!alg || j.d !== undefined) continue; // public keys only
+    try {
+      // The same import jose does when it verifies a token with this key.
+      await importJWK(j, alg);
+      return true;
+    } catch {
+      // Malformed key material: try the next key.
     }
-    return false;
-  });
+  }
+  return false;
 }
 
 function describeProblems(problems: SsoSettingsProblem[]): string {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   entraIssuerForTenant,
   isEntraTenantId,
@@ -61,6 +61,7 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
   const [pending, setPending] = useState(false);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<SsoTestResult | null>(null);
+  const testRun = useRef(0);
 
   const b = baseline;
   const dirty =
@@ -89,6 +90,8 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     const tenant = entraTenant.trim();
     setIssuer(entraIssuerForTenant(tenant));
     if (!allowedTenantId.trim()) setAllowedTenantId(tenant);
+    testRun.current += 1;
+    setTesting(false);
     setResult(null);
   }
 
@@ -153,13 +156,17 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     setTesting(true);
     setResult(null);
     const typed = clean(issuer);
-    // Only send an issuer that differs from the saved one; otherwise the
-    // server tests what is saved.
-    const body = !readOnly && typed && typed !== baseline.issuer ? { issuer: typed } : {};
+    // Test exactly the issuer on screen (another admin may have saved a
+    // different one meanwhile). In environment mode the server tests its own.
+    const body = !readOnly && typed ? { issuer: typed } : {};
+    const run = ++testRun.current;
     const res = await apiFetch<SsoTestResult>('/settings/sso/test', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+    // The issuer was edited (or another test started) while this one ran:
+    // its answer is about something no longer on screen.
+    if (run !== testRun.current) return;
     setTesting(false);
     if (!res.ok || !res.data) {
       setError(problemMessage(res.problem) ?? 'Could not run the connection test.');
@@ -254,7 +261,13 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
         <Input
           id="sso-issuer"
           value={issuer}
-          onChange={(e) => setIssuer(e.target.value)}
+          onChange={(e) => {
+            setIssuer(e.target.value);
+            // A result belongs to the issuer it tested.
+            testRun.current += 1;
+            setTesting(false);
+            setResult(null);
+          }}
           placeholder="https://login.microsoftonline.com/<tenant id>/v2.0"
           maxLength={2048}
           disabled={readOnly}

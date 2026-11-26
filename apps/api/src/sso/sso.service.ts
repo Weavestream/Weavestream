@@ -12,7 +12,12 @@ import { StepUpService } from '../auth/step-up/step-up.service.js';
 import { SSO_FLOW_MAX_AGE_MS } from '../auth/cookies.js';
 import type { RequestMeta } from '../common/request-meta.js';
 import { IdTokenError, type VerifiedIdToken } from './id-token.js';
-import { SsoOidcService, SsoProviderError, type OidcSnapshot } from './sso-oidc.service.js';
+import {
+  SsoOidcService,
+  SsoProviderError,
+  type OidcSnapshot,
+  type SsoFlowPolicy,
+} from './sso-oidc.service.js';
 import { SsoConfigService } from './sso-config.service.js';
 import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
 import { effectiveSession } from '../auth/session-policy.js';
@@ -334,13 +339,19 @@ export class SsoService {
       const snap = await this.oidc.snapshot();
       if (snap.revision !== flow.c) throw new SsoRefusal('flow_config_changed', flow.u);
       claims = await this.exchangeAndVerify(input.code, flow, snap);
+      // Again after the network round trip: a change that landed meanwhile
+      // must not let this token be judged by the new rules, or the new
+      // provider's rules applied to the old provider's token.
+      if ((await this.oidc.snapshot()).revision !== snap.revision) {
+        throw new SsoRefusal('flow_config_changed', flow.u);
+      }
 
       if (flow.p === 'stepup') {
         const out = await this.completeStepUp(flow, claims, input.meta);
         return returnTo ? { ...out, returnTo } : out;
       }
       if (flow.p === 'link') return await this.completeLink(flow, claims, input.meta);
-      const out = await this.completeLogin(claims, input.meta);
+      const out = await this.completeLogin(claims, input.meta, snap.policy);
       return returnTo ? { ...out, returnTo } : out;
     } catch (err) {
       const out = await this.fail(err, purpose, input, claims);
@@ -353,14 +364,15 @@ export class SsoService {
   private async completeLogin(
     claims: VerifiedIdToken,
     meta: RequestMeta,
+    policy: SsoFlowPolicy,
   ): Promise<Extract<SsoCallbackOutcome, { kind: 'login' }>> {
-    const { user, identityId } = await this.resolveUser(claims, meta);
+    const { user, identityId } = await this.resolveUser(claims, meta, policy);
 
     // Diagnostics (no secrets): did the provider send `amr` at all, and did we
     // accept it as MFA. Tells an admin whether a missing `mfa` is the
     // provider's doing or ours.
     const amrPresent = claims.amr.length > 0;
-    const idpMfa = (await this.ssoConfig.get()).trustIdpMfa && claims.amr.includes('mfa');
+    const idpMfa = policy.trustIdpMfa && claims.amr.includes('mfa');
     const { result, sessionId, mfaChallengeRequired, mfaSetupRequired } =
       await this.auth.issueSession(user, {
         ip: meta.ip,
@@ -421,6 +433,7 @@ export class SsoService {
   private async resolveUser(
     claims: VerifiedIdToken,
     meta: RequestMeta,
+    policy: SsoFlowPolicy,
   ): Promise<{ user: User; identityId: string }> {
     // The issuer the token was verified against, not a re-read of settings.
     const issuer = claims.issuer;
@@ -440,7 +453,7 @@ export class SsoService {
 
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
-      if (!(await this.ssoConfig.get()).linkByEmail) {
+      if (!policy.linkByEmail) {
         throw new SsoRefusal('link_by_email_disabled', existing.id);
       }
       // An email claim proves nothing unless the provider says it verified
@@ -484,7 +497,7 @@ export class SsoService {
       return { user: existing, identityId: identity.id };
     }
 
-    if (!(await this.ssoConfig.get()).autoProvision) throw new SsoRefusal('no_account');
+    if (!policy.autoProvision) throw new SsoRefusal('no_account');
     // The address becomes the new account's unique email, which an
     // administrator reads to decide whom to grant access and which blocks an
     // invite to that address: only a verified one may claim it.

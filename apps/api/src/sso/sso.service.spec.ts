@@ -145,7 +145,16 @@ function make(opts: Opts = {}) {
   const claims: VerifiedIdToken = { ...CLAIMS, issuer: opts.issuer ?? ISSUER, ...opts.claims };
   const oidc = {
     enabled: jest.fn(async () => true),
-    snapshot: jest.fn(async () => ({ issuer: opts.issuer ?? ISSUER, clientId: 'client-id', revision: 'rev-1' })),
+    snapshot: jest.fn(async () => ({
+      issuer: opts.issuer ?? ISSUER,
+      clientId: 'client-id',
+      revision: 'rev-1',
+      policy: {
+        trustIdpMfa: env.values['SSO_TRUST_IDP_MFA'] === true,
+        linkByEmail: env.values['SSO_LINK_BY_EMAIL'] === true,
+        autoProvision: env.values['SSO_AUTO_PROVISION'] === true,
+      },
+    })),
     issuer: jest.fn(async () => opts.issuer ?? ISSUER),
     issuerHost: jest.fn(async () => new URL(opts.issuer ?? ISSUER).host),
     authorizationUrl: jest.fn(async (_params: Row) => 'https://login.example.test/authorize?x=1'),
@@ -1024,7 +1033,7 @@ describe('SsoService', () => {
     it('ends a flow that started under another configuration, before the code exchange', async () => {
       const m = make({ linked: { id: 'i-1', user: USER } });
       const { flowCookie, flow } = await start(m);
-      m.oidc.snapshot.mockResolvedValue({ issuer: ISSUER, clientId: 'other-client', revision: 'rev-2' });
+      m.oidc.snapshot.mockResolvedValue({ issuer: ISSUER, clientId: 'other-client', revision: 'rev-2' } as never);
       const out = await m.svc.complete({ flowCookie, code: CODE, state: flow.s, idpError: undefined, meta: META });
       expect(out).toEqual({ ok: false, code: 'expired' });
       expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
@@ -1038,6 +1047,31 @@ describe('SsoService', () => {
       const snap = await m.oidc.snapshot.mock.results.at(-1)!.value;
       expect(m.oidc.exchangeCode).toHaveBeenCalledWith(CODE, expect.any(String), snap);
       expect(m.oidc.verifyIdToken).toHaveBeenCalledWith(ID_TOKEN, expect.any(String), snap);
+    });
+
+    it('ends the flow when the configuration changes during the code exchange', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      const { flowCookie, flow } = await start(m);
+      m.oidc.exchangeCode.mockImplementationOnce(async () => {
+        m.oidc.snapshot.mockResolvedValue({ issuer: ISSUER, clientId: 'client-id', revision: 'rev-2' } as never);
+        return ID_TOKEN;
+      });
+      const out = await m.svc.complete({ flowCookie, code: CODE, state: flow.s, idpError: undefined, meta: META });
+      expect(out).toEqual({ ok: false, code: 'expired' });
+      expect(m.auth.issueSession).not.toHaveBeenCalled();
+    });
+
+    it('decides MFA trust and linking by the rules the flow started under', async () => {
+      // The live settings would trust provider MFA; the flow's snapshot does not.
+      const m = make({ env: { SSO_TRUST_IDP_MFA: true }, claims: { amr: ['pwd', 'mfa'] }, linked: { id: 'i-1', user: USER } });
+      m.oidc.snapshot.mockResolvedValue({
+        issuer: ISSUER,
+        clientId: 'client-id',
+        revision: 'rev-1',
+        policy: { trustIdpMfa: false, linkByEmail: false, autoProvision: false },
+      } as never);
+      await callback(m);
+      expect(m.auth.issueSession).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ idpMfa: false }));
     });
 
     it('looks the identity up by the issuer the token was verified against', async () => {

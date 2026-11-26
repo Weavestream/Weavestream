@@ -37,6 +37,16 @@ export function fetcherFor(source: SsoResolvedConfig['source']): SsoFetcher {
 }
 
 export const HTTP_TIMEOUT_MS = 10_000;
+
+/**
+ * Release a response whose body will not be read. With a body deadline the
+ * connection and its timer stay open until the body ends; cancelling ends it.
+ */
+export async function discardBody(res: Response): Promise<void> {
+  await res.body?.cancel().catch(() => {
+    // Already closed or failed: nothing left to release.
+  });
+}
 const METADATA_TTL_MS = 60 * 60 * 1000;
 
 /** Failure talking to the identity provider. Carries a fixed reason, no body. */
@@ -102,8 +112,14 @@ export class SsoOidcService {
    * never mix two providers' endpoints, keys or client credentials.
    */
   async snapshot(): Promise<OidcSnapshot> {
-    const cfg = await this.requireConfigured();
-    return { ...cfg, revision: configRevision(cfg) };
+    const c = await this.config.get();
+    const cfg = configuredFrom(c);
+    const policy: SsoFlowPolicy = {
+      trustIdpMfa: c.trustIdpMfa,
+      linkByEmail: c.linkByEmail,
+      autoProvision: c.autoProvision,
+    };
+    return { ...cfg, policy, revision: configRevision(cfg, policy) };
   }
 
   async metadata(snap?: ConfiguredOidc): Promise<OidcMetadata> {
@@ -182,7 +198,10 @@ export class SsoOidcService {
         }),
         signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
       });
-      if (!res.ok) throw new SsoProviderError('token_exchange_failed');
+      if (!res.ok) {
+        await discardBody(res);
+        throw new SsoProviderError('token_exchange_failed');
+      }
       body = await res.json();
     } catch (err) {
       if (err instanceof SsoProviderError) throw err;
@@ -243,7 +262,10 @@ export class SsoOidcService {
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
       });
-      if (!res.ok) throw new SsoProviderError('discovery_failed');
+      if (!res.ok) {
+        await discardBody(res);
+        throw new SsoProviderError('discovery_failed');
+      }
       const meta = metadataSchema.parse(await res.json());
       // The document must describe the issuer we asked about (OIDC Discovery
       // 4.3), or a hijacked or mistyped URL could substitute its own keys.
@@ -259,32 +281,51 @@ export class SsoOidcService {
   }
 
   private async requireConfigured(): Promise<ConfiguredOidc> {
-    const c = await this.config.get();
-    if (!c.enabled || !c.issuer || !c.clientId || !c.clientSecret) {
-      throw new Error('Single sign-on is not configured');
-    }
-    return {
-      source: c.source,
-      issuer: c.issuer,
-      clientId: c.clientId,
-      clientSecret: c.clientSecret,
-      scopes: c.scopes,
-      allowedTenantId: c.allowedTenantId,
-    };
+    return configuredFrom(await this.config.get());
   }
 }
 
+function configuredFrom(c: SsoResolvedConfig): ConfiguredOidc {
+  if (!c.enabled || !c.issuer || !c.clientId || !c.clientSecret) {
+    throw new Error('Single sign-on is not configured');
+  }
+  return {
+    source: c.source,
+    issuer: c.issuer,
+    clientId: c.clientId,
+    clientSecret: c.clientSecret,
+    scopes: c.scopes,
+    allowedTenantId: c.allowedTenantId,
+  };
+}
+
+/** The sign-in rules a flow is decided under, frozen with its provider. */
+export interface SsoFlowPolicy {
+  trustIdpMfa: boolean;
+  linkByEmail: boolean;
+  autoProvision: boolean;
+}
+
 /** A configuration snapshot plus the revision that names it (see `snapshot`). */
-export type OidcSnapshot = ConfiguredOidc & { revision: string };
+export type OidcSnapshot = ConfiguredOidc & { policy: SsoFlowPolicy; revision: string };
 
 /**
  * Names a configuration: everything that decides which provider, client and
  * tenant a token comes from. A digest, not a secret, and never the secret.
  */
-export function configRevision(cfg: ConfiguredOidc): string {
+export function configRevision(cfg: ConfiguredOidc, policy: SsoFlowPolicy): string {
   return createHash('sha256')
     .update(
-      JSON.stringify([cfg.source, cfg.issuer, cfg.clientId, cfg.allowedTenantId ?? null, cfg.scopes]),
+      JSON.stringify([
+        cfg.source,
+        cfg.issuer,
+        cfg.clientId,
+        cfg.allowedTenantId ?? null,
+        cfg.scopes,
+        policy.trustIdpMfa,
+        policy.linkByEmail,
+        policy.autoProvision,
+      ]),
     )
     .digest('base64url')
     .slice(0, 22);
