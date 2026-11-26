@@ -115,19 +115,24 @@ async function pruneAssetVersionsCommand(
     process.exit(1);
   }
   const apply = args.includes('--apply');
-  const result = await pruneAssetVersions(prisma, { olderThanDays: days, dryRun: !apply });
-  if (apply) {
-    await audit.log({
-      actorId: null,
-      action: AUDIT_ACTIONS.asset.versionsPruned,
-      entityType: 'Asset',
-      entityId: null,
-      ip: 'cli',
-      userAgent: 'cli',
-      before: null,
-      after: { olderThanDays: days, cutoff: result.cutoff.toISOString(), deleted: result.deleted },
-    });
-  }
+  const result = apply
+    ? // The delete and its audit row commit together: a deletion is never
+      // permanent without its record.
+      await prisma.$transaction(async (tx) => {
+        const r = await pruneAssetVersions(tx, { olderThanDays: days, dryRun: false });
+        await audit.logWithClient(tx, {
+          actorId: null,
+          action: AUDIT_ACTIONS.asset.versionsPruned,
+          entityType: 'Asset',
+          entityId: null,
+          ip: 'cli',
+          userAgent: 'cli',
+          before: null,
+          after: { olderThanDays: days, cutoff: r.cutoff.toISOString(), deleted: r.deleted },
+        });
+        return r;
+      })
+    : await pruneAssetVersions(prisma, { olderThanDays: days, dryRun: true });
   // eslint-disable-next-line no-console
   console.log(
     apply

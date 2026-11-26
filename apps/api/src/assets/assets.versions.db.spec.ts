@@ -53,13 +53,26 @@ describeIfDb('asset_versions (DB integration)', () => {
   it('the retention prune keeps the first and latest version of the asset', async () => {
     const dry = await pruneAssetVersions(prisma, { olderThanDays: 30, dryRun: true });
     expect(dry.eligible).toBeGreaterThanOrEqual(2);
-    await pruneAssetVersions(prisma, { olderThanDays: 30, dryRun: false });
-    const left = await prisma.assetVersion.findMany({
-      where: { assetId: ASSET, companyId: COMPANY },
-      orderBy: { version: 'asc' },
-      select: { version: true },
-    });
-    expect(left.map((v) => v.version)).toEqual([1, 4]);
+    // The prune spans every tenant, so it runs in a transaction that is rolled
+    // back: history outside this spec's fixtures is never deleted.
+    const ROLLBACK = new Error('rollback');
+    let left: number[] = [];
+    await prisma
+      .$transaction(async (tx) => {
+        await pruneAssetVersions(tx, { olderThanDays: 30, dryRun: false });
+        const rows = await tx.assetVersion.findMany({
+          where: { assetId: ASSET, companyId: COMPANY },
+          orderBy: { version: 'asc' },
+          select: { version: true },
+        });
+        left = rows.map((v) => v.version);
+        throw ROLLBACK;
+      })
+      .catch((err: unknown) => {
+        if (err !== ROLLBACK) throw err;
+      });
+    expect(left).toEqual([1, 4]);
+    expect(await prisma.assetVersion.count({ where: { assetId: ASSET, companyId: COMPANY } })).toBe(4);
   });
 
   it('removes a JSON key from every version of the asset only', async () => {
@@ -67,7 +80,7 @@ describeIfDb('asset_versions (DB integration)', () => {
       SET field_values = field_values - ${FIELD}::text, redacted_at = now()
       WHERE asset_id = ${ASSET}::uuid AND company_id = ${COMPANY}::uuid
         AND jsonb_exists(field_values, ${FIELD}::text)`;
-    expect(n).toBe(2);
+    expect(n).toBe(4);
     const rows = await prisma.assetVersion.findMany({ where: { assetId: ASSET, companyId: COMPANY } });
     for (const r of rows) {
       expect(r.fieldValues).toEqual({ other: 'keep' });
