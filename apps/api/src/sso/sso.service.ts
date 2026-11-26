@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { safeNextPath, type SsoConfig, type SsoErrorCode } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EnvService } from '../config/env.service.js';
-import { AuditLogService } from '../audit/audit.service.js';
+import { AuditLogService, type AuditEntry } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import { AuthService, type LoginResult } from '../auth/auth.service.js';
 import { StepUpService } from '../auth/step-up/step-up.service.js';
@@ -84,6 +84,7 @@ export type SsoFailureReason =
   | 'stepup_session_invalid'
   | 'link_session_invalid'
   | 'link_stepup_lapsed'
+  | 'browser_session_mismatch'
   | 'identity_taken'
   | 'already_linked_user'
   | 'internal_error';
@@ -117,6 +118,8 @@ export interface SsoCallbackInput {
   state: unknown;
   /** The provider's `error` query parameter, if it sent one. */
   idpError: unknown;
+  /** Raw signed session (refresh) cookie of the browser making the callback. */
+  browserSession?: unknown;
   meta: RequestMeta;
   /** Request id for correlating the server log line; never client data. */
   requestId?: string;
@@ -151,6 +154,7 @@ const CODE_FOR: Record<SsoFailureReason, SsoErrorCode> = {
   stepup_session_invalid: 'failed',
   link_session_invalid: 'failed',
   link_stepup_lapsed: 'failed',
+  browser_session_mismatch: 'failed',
   identity_taken: 'not_allowed',
   already_linked_user: 'not_allowed',
   internal_error: 'failed',
@@ -292,6 +296,19 @@ export class SsoService {
       if (typeof input.code !== 'string' || input.code.length === 0 || input.code.length > 4096) {
         throw new SsoRefusal('missing_code');
       }
+      // Link and step-up act on the session that started them. The browser
+      // finishing the flow must still be signed in as that session: if
+      // someone else signed in on it meanwhile (a shared computer), their
+      // provider account must not be linked to, or confirm, the first one.
+      if (flow.p !== 'login') {
+        const current =
+          typeof input.browserSession === 'string'
+            ? await this.auth.sessionIdForRefreshToken(input.browserSession)
+            : null;
+        if (!flow.sid || current !== flow.sid) {
+          throw new SsoRefusal('browser_session_mismatch', flow.u);
+        }
+      }
 
       claims = await this.exchangeAndVerify(input.code, flow);
 
@@ -425,20 +442,21 @@ export class SsoService {
       });
       if (other) throw new SsoRefusal('already_linked', existing.id);
 
+      const issuerHost = await this.oidc.issuerHost();
       const identity = await this.createIdentity(
         { userId: existing.id, issuer, subject, email },
         new SsoRefusal('already_linked', existing.id),
+        (identityId) => ({
+          actorId: existing.id,
+          action: AUDIT_ACTIONS.auth.ssoLink,
+          entityType: 'User',
+          entityId: existing.id,
+          ip: meta.ip,
+          userAgent: meta.userAgent,
+          before: null,
+          after: { via: 'email', issuerHost, identityId },
+        }),
       );
-      await this.audit.log({
-        actorId: existing.id,
-        action: AUDIT_ACTIONS.auth.ssoLink,
-        entityType: 'User',
-        entityId: existing.id,
-        ip: meta.ip,
-        userAgent: meta.userAgent,
-        before: null,
-        after: { via: 'email', issuerHost: (await this.oidc.issuerHost()), identityId: identity.id },
-      });
       return { user: existing, identityId: identity.id };
     }
 
@@ -451,8 +469,10 @@ export class SsoService {
     }
 
     // New OPERATOR with no access and no memberships: they land on the
-    // "Access pending" screen until an administrator grants some.
-    const created = await this.prisma.$transaction(async (tx) => {
+    // "Access pending" screen until an administrator grants some. The audit
+    // row commits with the account it describes.
+    const issuerHost = await this.oidc.issuerHost();
+    return this.prisma.$transaction(async (tx) => {
       const u = await tx.user.create({
         data: {
           email,
@@ -468,24 +488,18 @@ export class SsoService {
       const identity = await tx.userIdentity.create({
         data: { userId: u.id, issuer, subject, email },
       });
+      await this.audit.logWithClient(tx, {
+        actorId: u.id,
+        action: AUDIT_ACTIONS.auth.ssoProvision,
+        entityType: 'User',
+        entityId: u.id,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        after: { issuerHost, identityId: identity.id, role: 'OPERATOR', globalAccess: 'NONE' },
+      });
       return { user: u, identityId: identity.id };
     });
-    await this.audit.log({
-      actorId: created.user.id,
-      action: AUDIT_ACTIONS.auth.ssoProvision,
-      entityType: 'User',
-      entityId: created.user.id,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      after: {
-        issuerHost: (await this.oidc.issuerHost()),
-        identityId: created.identityId,
-        role: 'OPERATOR',
-        globalAccess: 'NONE',
-      },
-    });
-    return created;
   }
 
   // ── self-service link ───────────────────────────────────────────────
@@ -557,27 +571,29 @@ export class SsoService {
     });
     if (mine) throw new SsoRefusal('already_linked_user', userId);
 
-    const identity = await this.createIdentity(
+    const issuerHost = await this.oidc.issuerHost();
+    const hashes = await this.identityHashes(claims);
+    await this.createIdentity(
       { userId, issuer, subject, email: this.emailOf(claims) ?? null },
       new SsoRefusal('already_linked_user', userId),
+      (identityId) => ({
+        actorId: userId,
+        action: AUDIT_ACTIONS.auth.ssoLink,
+        entityType: 'User',
+        entityId: userId,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        after: {
+          reason: 'self_service',
+          via: 'self_service',
+          sessionId: session.id,
+          issuerHost,
+          identityId,
+          ...hashes,
+        },
+      }),
     );
-    await this.audit.log({
-      actorId: userId,
-      action: AUDIT_ACTIONS.auth.ssoLink,
-      entityType: 'User',
-      entityId: userId,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      after: {
-        reason: 'self_service',
-        via: 'self_service',
-        sessionId: session.id,
-        issuerHost: (await this.oidc.issuerHost()),
-        identityId: identity.id,
-        ...(await this.identityHashes(claims)),
-      },
-    });
     return { ok: true, kind: 'link' };
   }
 
@@ -632,16 +648,19 @@ export class SsoService {
       );
     }
 
-    await this.prisma.userIdentity.delete({ where: { id: identity.id } });
-    await this.audit.log({
-      actorId: userId,
-      action: AUDIT_ACTIONS.auth.ssoUnlink,
-      entityType: 'User',
-      entityId: userId,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      after: { issuerHost: (await this.oidc.issuerHost()), identityId: identity.id },
+    const issuerHost = await this.oidc.issuerHost();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.userIdentity.delete({ where: { id: identity.id } });
+      await this.audit.logWithClient(tx, {
+        actorId: userId,
+        action: AUDIT_ACTIONS.auth.ssoUnlink,
+        entityType: 'User',
+        entityId: userId,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        after: { issuerHost, identityId: identity.id },
+      });
     });
     return { ok: true };
   }
@@ -720,16 +739,23 @@ export class SsoService {
   // ── shared ──────────────────────────────────────────────────────────
 
   /**
-   * Insert a link. The checks before it are read-then-write, so a concurrent
-   * callback can still win the race; the unique `(issuer, subject)` and
-   * `(userId, issuer)` indexes decide, and the loser gets `onConflict`.
+   * Insert a link and its audit row in one transaction, so a link never
+   * exists without its record. The checks before it are read-then-write, so
+   * a concurrent callback can still win the race; the unique
+   * `(issuer, subject)` and `(userId, issuer)` indexes decide, and the loser
+   * gets `onConflict`.
    */
   private async createIdentity(
     data: { userId: string; issuer: string; subject: string; email: string | null },
     onConflict: SsoRefusal,
+    audit: (identityId: string) => AuditEntry,
   ): Promise<{ id: string }> {
     try {
-      return await this.prisma.userIdentity.create({ data, select: { id: true } });
+      return await this.prisma.$transaction(async (tx) => {
+        const identity = await tx.userIdentity.create({ data, select: { id: true } });
+        await this.audit.logWithClient(tx, audit(identity.id));
+        return identity;
+      });
     } catch (err) {
       if (isUniqueConstraintError(err)) throw onConflict;
       throw err;

@@ -9,6 +9,7 @@ import type {
   UserSearchDefaults,
   UserUiPreferences,
 } from '@weavestream/shared';
+import { nextQuery } from '@weavestream/shared';
 import { mfaRedirectFor, unwrapMeResponse } from '../api-errors';
 import { forMetadata, serverApiFetch } from './core';
 
@@ -72,13 +73,14 @@ export type Me = {
 // `RateLimitedError` for the existing cooldown banner. Because `cache()`
 // memoizes the *rejected* promise as well, the layout, its page, and any
 // `generateMetadata` all observe one outcome from one `/me` call.
-export const getMe = cache(async (): Promise<Me | null> => {
+export const getMe = cache(async (next?: string): Promise<Me | null> => {
   const res = await serverApiFetch<Me>('/me');
   // Signed in but MFA not finished (a single sign-on login without an MFA
   // claim, or no enrolment yet): keep them on the MFA page rather than
-  // bouncing to /login.
+  // bouncing to /login. `next` (validated by `nextQuery`, so only an allowed
+  // path survives) brings them back afterwards, as the login page does.
   const mfaTarget = mfaRedirectFor(res);
-  if (mfaTarget) redirect(mfaTarget);
+  if (mfaTarget) redirect(`${mfaTarget}${nextQuery(next)}`);
   return unwrapMeResponse(res);
 });
 

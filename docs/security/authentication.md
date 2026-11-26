@@ -187,7 +187,7 @@ Re-authenticating at the provider never stands in for TOTP: an account with TOTP
 1. In the Entra admin center, register an application (single tenant).
 2. Add a **Web** redirect URI: `<API_URL>/v1/auth/sso/callback`.
 3. Create a client secret and keep its value (it is shown once).
-4. Add the optional ID-token claims `auth_time` (needed for step-up); `amr`, if you turn on `SSO_TRUST_IDP_MFA` (v2.0 ID tokens carry it only when it is requested as an optional claim, and without it the setting has no effect); and, if you turn on `SSO_LINK_BY_EMAIL`, `email` and `xms_edov` (the email's domain owner verification; without it no one is auto-linked).
+4. Add the optional ID-token claims `auth_time` (needed for step-up); `amr`, if you turn on `SSO_TRUST_IDP_MFA` (v2.0 ID tokens carry it only when it is requested as an optional claim, and without it the setting has no effect); and, if you turn on `SSO_LINK_BY_EMAIL` or `SSO_AUTO_PROVISION`, `email` and `xms_edov` (the email's domain owner verification; without it no one is auto-linked or auto-provisioned).
 5. Set `SSO_OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0`, `SSO_OIDC_CLIENT_ID` and `SSO_OIDC_CLIENT_SECRET`, then restart the API.
 6. Optionally require assignment on the enterprise application so that only assigned people can sign in (an unassigned person is returned as `not_allowed`).
 

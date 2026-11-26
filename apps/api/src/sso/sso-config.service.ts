@@ -54,7 +54,9 @@ export class SsoConfigService {
       allowedTenantId: v.SSO_ALLOWED_TENANT_ID,
       linkByEmail: v.SSO_LINK_BY_EMAIL,
       autoProvision: v.SSO_AUTO_PROVISION,
-      trustIdpMfa: v.SSO_TRUST_IDP_MFA,
+      // With SSO off nothing vouches for the provider's MFA any more, so
+      // sessions that skipped TOTP on its word owe the challenge again.
+      trustIdpMfa: enabled ? v.SSO_TRUST_IDP_MFA : false,
       // Password sign-in can only be refused when SSO can replace it: an
       // SSO_LOCAL_LOGIN=false without a working SSO setup must not lock
       // every non-super-admin out.

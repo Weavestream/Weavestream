@@ -48,6 +48,8 @@ interface Opts {
   taken?: { id: string; userId: string } | null;
   userRow?: Row | null;
   stepUpVerified?: boolean;
+  /** Session the browser's refresh cookie resolves to (default: the flow's own, s-1). */
+  browserSessionId?: string | null;
   mine?: Row | null;
   claims?: Partial<VerifiedIdToken>;
   linked?: Row | null;
@@ -83,7 +85,7 @@ function make(opts: Opts = {}) {
         passwordHash: null,
       })),
     },
-    userIdentity: { create: jest.fn(async () => ({ id: 'i-new' })) },
+    userIdentity: { create: jest.fn(async () => ({ id: 'i-new' })) } as Record<string, unknown>,
   };
   const prisma = {
     userIdentity: {
@@ -130,6 +132,9 @@ function make(opts: Opts = {}) {
     },
     $transaction: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
   };
+  // Inside a transaction the identity table is the same mock, so link and
+  // unlink assertions read one place whichever path wrote.
+  tx.userIdentity = prisma.userIdentity as never;
 
   const claims: VerifiedIdToken = { ...CLAIMS, ...opts.claims };
   const oidc = {
@@ -142,6 +147,9 @@ function make(opts: Opts = {}) {
   };
   const login = { accessToken: 'a', refreshToken: 'r', user: { id: 'u-1' } };
   const auth = {
+    sessionIdForRefreshToken: jest.fn(async (_rt: string) =>
+      opts.browserSessionId === undefined ? 's-1' : opts.browserSessionId,
+    ),
     issueSession: jest.fn(async (_u: Row, o: { idpMfa: boolean }) => ({
       result: login,
       sessionId: 's-new',
@@ -154,12 +162,16 @@ function make(opts: Opts = {}) {
     isVerified: jest.fn(async () => opts.stepUpVerified ?? true),
     requiredFactor: jest.fn(async () => opts.requiredFactor ?? 'sso'),
   };
+  const log = jest.fn(async (entry: Row): Promise<void> => {
+    if (opts.failSuccessAudit && entry['action'] === 'auth.sso.login.success') {
+      throw new Error('audit down');
+    }
+  });
   const audit = {
-    log: jest.fn(async (entry: Row) => {
-      if (opts.failSuccessAudit && entry['action'] === 'auth.sso.login.success') {
-        throw new Error('audit down');
-      }
-    }),
+    log,
+    // Transactional writes land in `log` too, so assertions read one place;
+    // tests that care about the transaction check this mock's first arg.
+    logWithClient: jest.fn(async (_tx: unknown, entry: Row): Promise<void> => log(entry)),
   };
 
   const svc = new SsoService(
@@ -171,6 +183,10 @@ function make(opts: Opts = {}) {
     stepUp as never,
     audit as never,
   );
+  // Every callback comes from a signed-in browser unless a test says
+  // otherwise (`browserSession: undefined`).
+  const complete = svc.complete.bind(svc);
+  svc.complete = (input) => complete({ browserSession: 'rt-browser', ...input });
   return { svc, prisma, tx, oidc, auth, stepUp, audit, login };
 }
 
@@ -360,6 +376,11 @@ describe('SsoService', () => {
           actorId: 'u-1',
           after: expect.objectContaining({ via: 'email', identityId: 'i-linked' }),
         }),
+      );
+      // The link and its audit row commit together.
+      expect(m.audit.logWithClient).toHaveBeenCalledWith(
+        m.tx,
+        expect.objectContaining({ action: 'auth.sso.link' }),
       );
     });
 
@@ -956,6 +977,43 @@ describe('SsoService', () => {
     });
   });
 
+  describe('browser session binding (link and step-up)', () => {
+    const linkFlow = async (m: Made, over: Partial<Parameters<SsoService['complete']>[0]> = {}) => {
+      const { flowCookie } = await m.svc.beginLink({ userId: 'u-1', sessionId: 's-1' });
+      const flow = JSON.parse(flowCookie) as { s: string };
+      return m.svc.complete({ flowCookie, code: CODE, state: flow.s, idpError: undefined, meta: META, ...over });
+    };
+
+    it.each(['link', 'stepup'] as const)(
+      'refuses a %s finished by a browser now signed in as another session',
+      async (kind) => {
+        const m = make({ browserSessionId: 's-other' });
+        const out =
+          kind === 'link'
+            ? await linkFlow(m)
+            : await callback(m, {}, { userId: 'u-1', sessionId: 's-1' });
+        expect(out).toMatchObject({ ok: false, code: 'failed' });
+        expect(failureAudit(m)).toMatchObject({ after: { reason: 'browser_session_mismatch' } });
+        expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
+        expect(m.prisma.userIdentity.create).not.toHaveBeenCalled();
+        expect(m.stepUp.markVerified).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses a link finished with no session cookie at all', async () => {
+      const m = make();
+      const out = await linkFlow(m, { browserSession: undefined });
+      expect(out).toMatchObject({ ok: false, code: 'failed' });
+      expect(m.auth.sessionIdForRefreshToken).not.toHaveBeenCalled();
+      expect(m.prisma.userIdentity.create).not.toHaveBeenCalled();
+    });
+
+    it('does not apply to sign-in (there is no session yet)', async () => {
+      const m = make({ byEmail: USER, browserSessionId: null });
+      expect(await callback(m)).toMatchObject({ ok: true, kind: 'login' });
+    });
+  });
+
   describe('link races', () => {
     it('maps a lost unique-index race on an email link to already_linked', async () => {
       const m = make({
@@ -1211,6 +1269,10 @@ describe('SsoService', () => {
           actorId: 'u-1',
           after: expect.objectContaining({ identityId: 'i-1' }),
         }),
+      );
+      expect(m.audit.logWithClient).toHaveBeenCalledWith(
+        m.tx,
+        expect.objectContaining({ action: 'auth.sso.unlink' }),
       );
     });
 

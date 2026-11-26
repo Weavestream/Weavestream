@@ -22,6 +22,7 @@ import { EnvService } from '../config/env.service.js';
 import { CsrfService } from '../auth/csrf.service.js';
 import {
   clearSsoFlowCookie,
+  cookieNames,
   setAccessCookie,
   setCsrfCookie,
   setSessionCookie,
@@ -189,6 +190,9 @@ export class SsoController {
       // Only the signed read is trusted; `req.cookies` would accept a forged
       // unsigned cookie of the same name (CWE-807).
       flowCookie: req.signedCookies?.[ssoFlowCookieName(this.env)],
+      // Signed read only, as above. Link and step-up compare it with the
+      // session that started the flow.
+      browserSession: req.signedCookies?.[cookieNames(this.env).session],
       code,
       state,
       idpError,

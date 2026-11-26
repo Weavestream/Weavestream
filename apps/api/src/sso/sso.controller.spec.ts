@@ -375,6 +375,22 @@ describe('SsoController', () => {
       );
     });
 
+    it('hands the service the signed session cookie only, never an unsigned one', async () => {
+      const { controller, sso } = makeController();
+      sso.complete.mockResolvedValue({ ok: false, code: 'failed' });
+      const { res } = fakeRes();
+
+      await controller.callback(
+        'c',
+        's',
+        undefined,
+        req({ '__Host-ws_sso_flow': 'flow', ws_session: 'rt-signed' }, { cookies: { ws_session: 'forged' } }),
+        res,
+      );
+
+      expect(sso.complete).toHaveBeenCalledWith(expect.objectContaining({ browserSession: 'rt-signed' }));
+    });
+
     it('passes the provider error through and still redirects with a fixed code', async () => {
       const { controller, sso } = makeController();
       sso.complete.mockResolvedValue({ ok: false, code: 'not_allowed' });

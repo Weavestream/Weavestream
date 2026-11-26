@@ -12,8 +12,10 @@ import { ConsentClient } from './consent-client';
 export default async function ConsentPage({ params }: { params: Promise<{ uid: string }> }) {
   const { uid } = await params;
   if (!CONSENT_UID.test(uid)) notFound();
-  const me = await getMe();
-  if (!me) redirect(`/login?next=${encodeURIComponent(`/oauth/consent/${uid}`)}`);
+  const here = `/oauth/consent/${uid}`;
+  // `here` also rides through a pending MFA step, so the connection is not lost.
+  const me = await getMe(here);
+  if (!me) redirect(`/login?next=${encodeURIComponent(here)}`);
   return (
     <AuthShell title="Connect an AI app">
       <ConsentClient uid={uid} />

@@ -71,6 +71,12 @@ describe('SsoConfigService', () => {
     expect(half.localLoginEnabled).toBe(true);
   });
 
+  it('withdraws trust in provider MFA while SSO is not usable', async () => {
+    expect((await make({ SSO_TRUST_IDP_MFA: true }).get()).trustIdpMfa).toBe(false);
+    const full = { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's' };
+    expect((await make({ ...full, SSO_TRUST_IDP_MFA: true }).get()).trustIdpMfa).toBe(true);
+  });
+
   it('builds the callback URL from API_URL without doubling the slash', () => {
     expect(make().callbackUrl()).toBe('https://wiki.example.test/api/v1/auth/sso/callback');
   });
