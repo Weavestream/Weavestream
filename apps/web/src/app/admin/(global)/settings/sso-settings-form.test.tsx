@@ -282,6 +282,20 @@ describe('test connection', () => {
 });
 
 describe('save', () => {
+  it('locks the secret controls while a save runs, so its answer cannot drop a new entry', async () => {
+    renderForm(CONFIGURED);
+    type('Provider name', 'Fabrikam');
+    let answer: (v: unknown) => void = () => undefined;
+    apiFetch.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    fireEvent.click(screen.getByRole('button', { name: 'Save single sign-on settings' }));
+    expect(screen.getByRole('button', { name: 'Replace' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled();
+    await act(async () => {
+      answer({ ok: true, data: { ...CONFIGURED, providerName: 'Fabrikam' } });
+    });
+    expect(screen.getByRole('button', { name: 'Replace' })).toBeEnabled();
+  });
+
   it('reports a network failure and lets you save again', async () => {
     renderForm(CONFIGURED);
     type('Provider name', 'Fabrikam');

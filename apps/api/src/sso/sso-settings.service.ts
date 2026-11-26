@@ -36,6 +36,7 @@ const PROBLEM_LABEL: Record<SsoSettingsProblem['field'], string> = {
   clientId: 'Client ID',
   clientSecret: 'Client secret',
   allowedTenantId: 'Allowed tenant ID',
+  scopes: 'Scopes',
 };
 
 /** The editable, non-secret columns (field names reported in the audit row). */
@@ -195,7 +196,13 @@ export class SsoSettingsService {
       const row = stored
         ? await tx.ssoSetting.update({
             where: { id: SSO_SETTINGS_SINGLETON_ID },
-            data: { ...next, updatedBy: actor.id },
+            // `updatedAt` is the revision a form must match, so it must
+            // change on every save, even two in the same millisecond.
+            data: {
+              ...next,
+              updatedBy: actor.id,
+              updatedAt: new Date(Math.max(Date.now(), stored.updatedAt.getTime() + 1)),
+            },
           })
         : await tx.ssoSetting.create({
             data: { id: SSO_SETTINGS_SINGLETON_ID, ...next, updatedBy: actor.id },
@@ -385,6 +392,7 @@ export class SsoSettingsService {
       clientId: next.clientId,
       clientSecretPresent: !!next.clientSecretCiphertext,
       allowedTenantId: next.allowedTenantId,
+      scopes: next.scopes,
     });
     if (!next.enabled) {
       // A draft may be incomplete; what IS filled in must still be valid.
@@ -451,7 +459,11 @@ export async function hasUsableSigningKey(keys: unknown): Promise<boolean> {
     if (!alg || j.d !== undefined) continue; // public keys only
     // The key type must fit the algorithm, as token verification requires:
     // `importJWK` accepts a symmetric key under any algorithm name.
-    const fits = alg === 'ES256' ? j.kty === 'EC' && j.crv === 'P-256' : j.kty === 'RSA';
+    // RSA keys also need jose's verify minimum of 2048 bits.
+    const fits =
+      alg === 'ES256'
+        ? j.kty === 'EC' && j.crv === 'P-256'
+        : j.kty === 'RSA' && typeof j.n === 'string' && rsaModulusBits(j.n) >= 2048;
     if (!fits) continue;
     try {
       // The same import jose does when it verifies a token with this key.
@@ -462,6 +474,15 @@ export async function hasUsableSigningKey(keys: unknown): Promise<boolean> {
     }
   }
   return false;
+}
+
+/** Bit length of a base64url RSA modulus, without leading zero bits. */
+function rsaModulusBits(n: string): number {
+  const bytes = Buffer.from(n, 'base64url');
+  let i = 0;
+  while (i < bytes.length && bytes[i] === 0) i += 1;
+  if (i === bytes.length) return 0;
+  return (bytes.length - i) * 8 - (Math.clz32(bytes[i]!) - 24);
 }
 
 function describeProblems(problems: SsoSettingsProblem[]): string {

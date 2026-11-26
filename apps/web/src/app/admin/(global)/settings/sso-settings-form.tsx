@@ -27,6 +27,7 @@ const FIELD_LABEL: Record<SsoSettingsField, string> = {
   clientId: 'Client ID',
   clientSecret: 'Client secret',
   allowedTenantId: 'Allowed tenant ID',
+  scopes: 'Scopes',
 };
 
 /**
@@ -109,6 +110,7 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
           clientId,
           clientSecretPresent: secretPresent,
           allowedTenantId,
+          scopes,
         })
       : validateSsoSettings({
           issuer: clean(issuer) ?? 'https://placeholder.invalid',
@@ -342,10 +344,11 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
             <Tag tone="ok">Secret set</Tag>
             {!readOnly && (
               <>
-                <Btn kind="outline" onClick={() => setReplacing(true)}>
+                {/* Locked while a save runs: its answer resets these controls. */}
+                <Btn kind="outline" onClick={() => setReplacing(true)} disabled={pending}>
                   Replace
                 </Btn>
-                <Btn kind="ghost" onClick={() => setClearing(true)}>
+                <Btn kind="ghost" onClick={() => setClearing(true)} disabled={pending}>
                   Clear
                 </Btn>
               </>
@@ -354,7 +357,7 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
         ) : clearing ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <Tag tone="danger">Secret will be removed when you save</Tag>
-            <Btn kind="ghost" onClick={() => setClearing(false)}>
+            <Btn kind="ghost" onClick={() => setClearing(false)} disabled={pending}>
               Undo
             </Btn>
           </div>
@@ -368,7 +371,7 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
               onChange={(e) => setSecret(e.target.value)}
               autoComplete="new-password"
               maxLength={1024}
-              disabled={readOnly}
+              disabled={readOnly || pending}
               style={{ flex: '1 1 260px' }}
             />
             {replacing && (

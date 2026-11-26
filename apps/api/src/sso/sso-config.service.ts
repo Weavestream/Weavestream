@@ -100,6 +100,8 @@ export class SsoConfigService {
   private readonly logger = new Logger(SsoConfigService.name);
   private warnedSplitHost = false;
   private cache: { value: SsoResolvedConfig; expiresAt: number } | null = null;
+  /** Bumped by `invalidate()`: a read that started before it must not fill the cache. */
+  private generation = 0;
 
   constructor(
     private readonly env: EnvService,
@@ -131,16 +133,22 @@ export class SsoConfigService {
     if (this.envManaged) return this.fromEnv();
     const now = Date.now();
     if (!opts.fresh && this.cache && this.cache.expiresAt > now) return this.cache.value;
+    const generation = this.generation;
     const row = await this.prisma.ssoSetting.findUnique({
       where: { id: SSO_SETTINGS_SINGLETON_ID },
     });
     const value = this.fromRow(row);
-    this.cache = { value, expiresAt: now + SsoConfigService.CACHE_TTL_MS };
+    // A save invalidated the cache while this read ran: the row may be the
+    // old one, so answer with it but do not keep it.
+    if (generation === this.generation) {
+      this.cache = { value, expiresAt: now + SsoConfigService.CACHE_TTL_MS };
+    }
     return value;
   }
 
   /** Drop the cached database configuration. Called after every save. */
   invalidate(): void {
+    this.generation += 1;
     this.cache = null;
   }
 

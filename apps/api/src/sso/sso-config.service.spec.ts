@@ -204,6 +204,18 @@ describe('SsoConfigService: caching', () => {
     expect(prisma.ssoSetting.findUnique).toHaveBeenCalledTimes(1);
   });
 
+  it('does not cache a read that a save invalidated while it ran', async () => {
+    const { svc, prisma } = make();
+    let release: (row: typeof ROW) => void = () => undefined;
+    prisma.ssoSetting.findUnique.mockImplementationOnce(() => new Promise((r) => (release = r)));
+    const late = svc.get();
+    svc.invalidate(); // a save committed meanwhile
+    release({ ...ROW, providerName: 'Old row' });
+    expect((await late).providerName).toBe('Old row');
+    await svc.get();
+    expect(prisma.ssoSetting.findUnique).toHaveBeenCalledTimes(2);
+  });
+
   it('reads the database on a fresh get, inside the TTL too', async () => {
     const { svc, prisma } = make();
     await svc.get();

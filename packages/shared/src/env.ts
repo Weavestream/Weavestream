@@ -408,6 +408,7 @@ const SSO_ENV_KEY: Record<SsoSettingsField, string> = {
   clientId: 'SSO_OIDC_CLIENT_ID',
   clientSecret: 'SSO_OIDC_CLIENT_SECRET',
   allowedTenantId: 'SSO_ALLOWED_TENANT_ID',
+  scopes: 'SSO_OIDC_SCOPES',
 };
 
 /**
@@ -418,7 +419,7 @@ const SSO_ENV_KEY: Record<SsoSettingsField, string> = {
 export function ssoEnvProblems(
   env: Pick<
     Env,
-    'SSO_OIDC_ISSUER' | 'SSO_OIDC_CLIENT_ID' | 'SSO_OIDC_CLIENT_SECRET' | 'SSO_ALLOWED_TENANT_ID'
+    'SSO_OIDC_ISSUER' | 'SSO_OIDC_CLIENT_ID' | 'SSO_OIDC_CLIENT_SECRET' | 'SSO_ALLOWED_TENANT_ID' | 'SSO_OIDC_SCOPES'
   >,
 ): string[] {
   if (!env.SSO_OIDC_ISSUER) return []; // single sign-on is off
@@ -427,6 +428,7 @@ export function ssoEnvProblems(
     clientId: env.SSO_OIDC_CLIENT_ID,
     clientSecretPresent: !!env.SSO_OIDC_CLIENT_SECRET,
     allowedTenantId: env.SSO_ALLOWED_TENANT_ID,
+    scopes: env.SSO_OIDC_SCOPES,
   }).map((p) =>
     p.code === 'client_id_required' || p.code === 'client_secret_required'
       ? `  - ${SSO_ENV_KEY[p.field]}: required when SSO_OIDC_ISSUER is set`

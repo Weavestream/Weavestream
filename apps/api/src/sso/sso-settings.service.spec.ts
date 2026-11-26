@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import {
@@ -55,7 +56,8 @@ function make(
       findUnique: jest.fn(async () => state),
       update: jest.fn(async ({ data }: { data: Row }) => {
         if (!state) throw Object.assign(new Error('not found'), { code: 'P2025' });
-        state = { ...state, ...data, updatedAt: new Date() };
+        // Like Prisma's @updatedAt: an explicit value wins.
+        state = { ...state, ...data, updatedAt: (data['updatedAt'] as Date | undefined) ?? new Date(Date.now()) };
         return state;
       }),
       create: jest.fn(async ({ data }: { data: Row }) => {
@@ -245,6 +247,7 @@ describe('SsoSettingsService.update', () => {
     ['/consumers issuer', { enabled: true, issuer: 'https://login.microsoftonline.com/consumers/v2.0', clientId: 'c', clientSecret: SECRET_A }, /multi-tenant/],
     ['consumers tenant GUID', { enabled: true, issuer: 'https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0', clientId: 'c', clientSecret: SECRET_A }, /multi-tenant/],
     ['bad tenant id', { enabled: true, issuer: ISSUER, clientId: 'c', clientSecret: SECRET_A, allowedTenantId: 'contoso' }, /Allowed tenant ID must be a tenant id/],
+    ['scopes without openid', { enabled: true, issuer: ISSUER, clientId: 'c', clientSecret: SECRET_A, scopes: 'profile email' }, /Scopes must include openid/],
   ])('refuses enabling with %s (400)', async (_n, input, message) => {
     const m = make();
     const err = await m.svc.update(ACTOR, input as never, META).catch((e: unknown) => e);
@@ -289,6 +292,23 @@ describe('SsoSettingsService.update', () => {
       expect(m.prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(m.prisma.$queryRaw).toHaveBeenCalledTimes(1);
       expect(m.audit.logWithClient).toHaveBeenCalledWith(m.tx, expect.objectContaining({ action: 'settings.sso.change' }));
+    });
+
+    it('gives every save a new revision, even two in the same millisecond', async () => {
+      const m = make({ row: COMPLETE });
+      const now = jest.spyOn(Date, 'now').mockReturnValue(new Date('2026-01-01T00:00:00Z').getTime());
+      try {
+        const first = await m.svc.update(ACTOR, { providerName: 'One' }, META);
+        const second = await m.svc.update(ACTOR, { providerName: 'Two' }, META);
+        expect(first.updatedAt).not.toBe((COMPLETE['updatedAt'] as Date).toISOString());
+        expect(second.updatedAt).not.toBe(first.updatedAt);
+        // A form that loaded the first save is now stale.
+        await expect(
+          m.svc.update(ACTOR, { providerName: 'Three', expectedUpdatedAt: first.updatedAt }, META),
+        ).rejects.toBeInstanceOf(ConflictException);
+      } finally {
+        now.mockRestore();
+      }
     });
 
     it('answers with the revision this save wrote, not a later save by someone else', async () => {
@@ -452,7 +472,13 @@ describe('SsoSettingsService.test', () => {
   // Real public keys: the test imports keys the way token verification does.
   let RSA_KEY: Record<string, unknown> = {};
   let EC_KEY: Record<string, unknown> = {};
+  let SMALL_RSA_KEY: Record<string, unknown> = {};
   beforeAll(async () => {
+    // jose will not make one this small, so node:crypto does.
+    SMALL_RSA_KEY = {
+      ...(generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey.export({ format: 'jwk' }) as object),
+      use: 'sig',
+    };
     RSA_KEY = { ...(await exportJWK((await generateKeyPair('RS256')).publicKey)), kid: 'k1', use: 'sig' };
     EC_KEY = { ...(await exportJWK((await generateKeyPair('ES256')).publicKey)), alg: 'ES256' };
   });
@@ -524,6 +550,7 @@ describe('SsoSettingsService.test', () => {
     ['a symmetric key', () => [{ kty: 'oct', k: 'c2VjcmV0' }]],
     ['a symmetric key that names an RSA algorithm', () => [{ kty: 'oct', k: 'c2VjcmV0', alg: 'RS256' }]],
     ['an RSA key that names an EC algorithm', () => [{ ...RSA_KEY, alg: 'ES256' }]],
+    ['an RSA key below 2048 bits, which token verification refuses', () => [SMALL_RSA_KEY]],
     ['an encryption key', () => [{ ...RSA_KEY, use: 'enc' }]],
     ['a key not for verifying', () => [{ ...RSA_KEY, key_ops: ['encrypt'] }]],
     ['a disallowed algorithm', () => [{ ...RSA_KEY, alg: 'RS384' }]],

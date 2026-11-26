@@ -161,6 +161,12 @@ describe('single sign-on env', () => {
     );
   });
 
+  it('refuses scopes without openid at startup, which would fail every sign-in', () => {
+    expect(() =>
+      loadEnv({ ...BASE_ENV, ...COMPLETE, SSO_OIDC_ISSUER: ENTRA_ISSUER, SSO_OIDC_SCOPES: 'profile email' }),
+    ).toThrow(/SSO_OIDC_SCOPES: must include openid/);
+  });
+
   it('does not mistake a tenant id or host for a multi-tenant segment', () => {
     expect(isMultiTenantIssuer(ENTRA_ISSUER)).toBe(false);
     expect(isMultiTenantIssuer('https://common.example.com/realms/x')).toBe(false);
