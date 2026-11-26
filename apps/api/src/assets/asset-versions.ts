@@ -350,7 +350,9 @@ export function projectVersionSummary(
 ) {
   const client = role === 'CLIENT_USER';
   const readable = new Set(readableFieldsFor(fields, role).map((f) => f.id));
-  const redactedReadable = row.redactedFields.some((id) => readable.has(id));
+  // `name` is a token, not a field: a scrubbed name copy is always visible.
+  const redactedReadable = row.redactedFields.some((id) => id === 'name' || readable.has(id));
+  const fullyRedacted = row.redactedAt !== null && row.redactedFields.length === 0;
   return {
     version: row.version,
     changedFields: row.changedFields.filter((c) => IDENTITY_TOKENS.has(c) || readable.has(c)),
@@ -359,14 +361,15 @@ export function projectVersionSummary(
     changeReason: client ? reasonForClient(row.changeReason) : row.changeReason,
     createdAt: row.createdAt,
     // A row-level scrub (no per-field list) or a scrub of a readable field.
-    redacted:
-      row.redactedAt !== null && (row.redactedFields.length === 0 ? true : !client || redactedReadable),
+    redacted: row.redactedAt !== null && (fullyRedacted || !client || redactedReadable),
+    /** Every captured value was removed: there is nothing left to restore. */
+    fullyRedacted,
   };
 }
 
 /** Captured name, readable values and readable redacted-field ids of one version. */
 export function projectVersionState(
-  row: Pick<StoredAssetVersion, 'name' | 'fieldValues' | 'redactedFields'>,
+  row: Pick<StoredAssetVersion, 'name' | 'fieldValues' | 'redactedAt' | 'redactedFields'>,
   fields: readonly ProjectableField[],
   role: UserRole,
 ) {
@@ -382,7 +385,8 @@ export function projectVersionState(
   return {
     name: row.name,
     values,
-    redactedFields: row.redactedFields.filter((id) => readable.has(id)),
+    redactedFields: row.redactedFields.filter((id) => id === 'name' || readable.has(id)),
+    fullyRedacted: row.redactedAt !== null && row.redactedFields.length === 0,
   };
 }
 

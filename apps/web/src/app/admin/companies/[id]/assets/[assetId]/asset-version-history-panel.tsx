@@ -28,6 +28,8 @@ type Row = {
   changed: boolean;
   /** The value was scrubbed from this version by an operator. */
   redacted: boolean;
+  /** The value was scrubbed from the version before, so "was" is unknown. */
+  previousRedacted: boolean;
 };
 
 const NAME_FIELD = { fieldType: 'TEXT', options: {} } as const;
@@ -41,7 +43,8 @@ function rowsFor(detail: AssetVersionDetail, fields: AssetVersionFieldMeta[]): R
       value: detail.name,
       previous: detail.previous?.name,
       changed: detail.changedFields.includes('name'),
-      redacted: false,
+      redacted: detail.fullyRedacted || detail.redactedFields.includes('name'),
+      previousRedacted: wasScrubbed(detail.previous, 'name'),
     },
   ];
   for (const f of fields) {
@@ -58,9 +61,16 @@ function rowsFor(detail: AssetVersionDetail, fields: AssetVersionFieldMeta[]): R
       previous: detail.previous?.values[f.id],
       changed,
       redacted,
+      previousRedacted: wasScrubbed(detail.previous, f.id),
     });
   }
   return rows;
+}
+
+/** The previous version had this value scrubbed (one field, or everything). */
+function wasScrubbed(previous: AssetVersionDetail['previous'], key: string): boolean {
+  if (!previous) return false;
+  return previous.fullyRedacted || previous.redactedFields.includes(key);
 }
 
 type DetailState = AssetVersionDetail | 'loading' | 'error';
@@ -318,7 +328,7 @@ function VersionItem({
             : `Show changes in version ${summary.version}`}
         </TextAction>
         {/* A fully redacted version has nothing left to restore (the API refuses it too). */}
-        {canManage && !(loaded?.redacted && loaded.redactedFields.length === 0) && (
+        {canManage && !summary.fullyRedacted && (
           <TextAction disabled={busy} onClick={() => onRestore()}>
             {`Restore version ${summary.version}`}
           </TextAction>
@@ -337,13 +347,11 @@ function VersionItem({
           style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}
           aria-label={`Values captured in version ${summary.version}`}
         >
-          {loaded.redacted &&
-            loaded.redactedFields.length === 0 &&
-            Object.keys(loaded.values).length === 0 && (
-              <div style={{ color: 'var(--muted)', fontSize: 11.5 }}>
-                The captured values were removed from this version.
-              </div>
-            )}
+          {loaded.fullyRedacted && (
+            <div style={{ color: 'var(--muted)', fontSize: 11.5 }}>
+              The captured values were removed from this version.
+            </div>
+          )}
           {visible.map((row) => (
             <ValueRow
               key={row.key}
@@ -421,7 +429,12 @@ function ValueRow({
       {row.changed && <span style={{ fontSize: 10.5, color: 'var(--accent)' }}>changed</span>}
       {row.changed && hasPrevious && (
         <span style={{ minWidth: 0, overflowWrap: 'anywhere', color: 'var(--muted)' }}>
-          was: {prevText ?? <em style={{ color: 'var(--dim)' }}>(empty)</em>}
+          was:{' '}
+          {row.previousRedacted ? (
+            <em style={{ color: 'var(--warn)' }}>(redacted)</em>
+          ) : (
+            (prevText ?? <em style={{ color: 'var(--dim)' }}>(empty)</em>)
+          )}
         </span>
       )}
       {canManage && (

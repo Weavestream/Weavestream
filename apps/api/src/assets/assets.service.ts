@@ -1288,8 +1288,8 @@ export class AssetsService {
   }
 
   /**
-   * One version with its captured values, plus the previous retained
-   * version's state (for "was: ..."), under the same projection rules as
+   * One version with its captured values, plus the state of the version
+   * right before it (for "was: ..."), under the same projection rules as
    * the list. 404 for an unknown asset/version or another company.
    */
   async getVersion(
@@ -1306,9 +1306,10 @@ export class AssetsService {
       where: { assetId: id, companyId, version },
     });
     if (!row) throw new NotFoundException('version not found');
+    // Only the version right before: after a prune the nearest retained one
+    // is not what this edit changed from, so a gap shows no "was".
     const previous = await this.prisma.assetVersion.findFirst({
-      where: { assetId: id, companyId, version: { lt: version } },
-      orderBy: { version: 'desc' },
+      where: { assetId: id, companyId, version: version - 1 },
     });
     const nameById =
       actor.role === 'CLIENT_USER'
@@ -1327,8 +1328,11 @@ export class AssetsService {
    * Erasure path for history (route: `asset.purge` + step-up + interactive
    * only). `fieldId` blanks that field's value in ALL versions of the asset;
    * `version` blanks every captured value of that one version; both blank
-   * that field in that version only. Rows and numbers stay, marked
-   * redacted. Does NOT touch the live value, audit rows or backups.
+   * that field in that version only; a name equal to the scrubbed value
+   * (derived from the primary field) is blanked with it. A whole-version
+   * redaction also blanks the name and the integration identity. Rows and
+   * numbers stay, marked redacted. Does NOT touch the live value, audit
+   * rows or backups.
    * Raw SQL because Prisma cannot delete a JSON key; every statement
    * carries `company_id` in its WHERE (the tenant middleware cannot see
    * raw queries). Audit holds ids and counts only, in the same transaction.
@@ -1358,6 +1362,9 @@ export class AssetsService {
     }
 
     const count = await this.prisma.$transaction(async (tx) => {
+      // The same row lock every edit and restore takes, so a restore that
+      // already read a version cannot write a value this scrubs back.
+      if (!(await lockAndSnapshotAsset(tx, companyId, id))) throw new NotFoundException();
       let affected: number;
       if (input.fieldId !== undefined) {
         const fieldId = input.fieldId;
@@ -1365,19 +1372,29 @@ export class AssetsService {
           input.version !== undefined
             ? Prisma.sql`AND version = ${input.version}`
             : Prisma.empty;
+        // A name derived from this field (the primary field) is a second
+        // copy of the value: scrub it too, and mark `name` redacted. SET
+        // expressions read the row as it was, so `->>` still sees the value.
         affected = await tx.$executeRaw`UPDATE asset_versions
           SET field_values = field_values - ${fieldId}::text,
+              name = CASE WHEN name = left(field_values ->> ${fieldId}::text, 200) THEN '' ELSE name END,
               redacted_at = now(),
               redacted_fields = (
                 SELECT COALESCE(array_agg(DISTINCT f), ARRAY[]::text[])
-                FROM unnest(redacted_fields || ARRAY[${fieldId}::text]) AS f
+                FROM unnest(
+                  redacted_fields || ARRAY[${fieldId}::text]
+                  || CASE WHEN name = left(field_values ->> ${fieldId}::text, 200)
+                       THEN ARRAY['name']::text[] ELSE ARRAY[]::text[] END
+                ) AS f
               )
           WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
             AND jsonb_exists(field_values, ${fieldId}::text)
             ${versionFilter}`;
       } else {
+        // Every captured value: the name and the integration identity too.
         affected = await tx.$executeRaw`UPDATE asset_versions
-          SET field_values = '{}'::jsonb, redacted_at = now(), redacted_fields = ARRAY[]::text[]
+          SET field_values = '{}'::jsonb, name = '', external_id = NULL, external_source = NULL,
+              redacted_at = now(), redacted_fields = ARRAY[]::text[]
           WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
             AND version = ${input.version!}`;
       }
@@ -1425,103 +1442,112 @@ export class AssetsService {
     if (!Number.isInteger(version) || version < 1 || version > 2_147_483_647) {
       throw new NotFoundException('version not found');
     }
-    const existing = await this.prisma.asset.findFirst({
-      where: { id, companyId },
-      include: {
-        assetLayout: { include: { fields: { orderBy: { position: 'asc' } } } },
-        fieldValues: true,
-      },
-    });
-    if (!existing) throw new NotFoundException();
-    if (existing.archivedAt) {
-      throw new BadRequestException(
-        'Cannot restore a version on an archived asset — restore the asset first.',
-      );
-    }
-    const v = await this.prisma.assetVersion.findFirst({
-      where: { assetId: id, companyId, version },
-    });
-    if (!v) throw new NotFoundException('version not found');
-    // A redacted value is gone, not empty: restoring it would overwrite the
-    // live value with nothing. A whole-version redaction (empty list) leaves
-    // nothing to restore; a per-field one rules out just those fields.
-    if (v.redactedAt !== null && v.redactedFields.length === 0) {
-      throw new BadRequestException(
-        'The values of this version were redacted, so it cannot be restored.',
-      );
-    }
-    const redacted = new Set(v.redactedFields);
-
-    const readable = readableFieldsFor(existing.assetLayout.fields, actor.role);
-    const readableById = new Map(readable.map((f) => [f.id, f]));
-    const stored =
-      v.fieldValues && typeof v.fieldValues === 'object' && !Array.isArray(v.fieldValues)
-        ? (v.fieldValues as Record<string, unknown>)
-        : {};
-
-    // Defence in depth: the controller validates with zod, but the service
-    // is also called directly, so re-check the allow-list here.
-    let wantName: boolean;
-    let wantFieldIds: string[];
-    if (fields) {
-      const requested = Array.from(new Set(fields));
-      const valid = (f: string): boolean =>
-        f === 'name' ||
-        (readableById.has(f) && (f in stored || v.changedFields.includes(f)));
-      if (requested.length === 0 || !requested.every(valid)) {
-        throw new BadRequestException('Unknown or empty restore field list.');
+    // One transaction that locks the asset FIRST, then reads the version and
+    // the live row. Redaction and every edit take the same lock, so a
+    // redaction cannot commit between this read and the write (bringing a
+    // scrubbed value back), and a concurrent rename is what gets pinned.
+    await this.prisma.$transaction(async (tx) => {
+      if (!(await lockAndSnapshotAsset(tx, companyId, id))) throw new NotFoundException();
+      const existing = await tx.asset.findFirst({
+        where: { id, companyId },
+        include: {
+          assetLayout: { include: { fields: { orderBy: { position: 'asc' } } } },
+          fieldValues: true,
+        },
+      });
+      if (!existing) throw new NotFoundException();
+      if (existing.archivedAt) {
+        throw new BadRequestException(
+          'Cannot restore a version on an archived asset — restore the asset first.',
+        );
       }
-      if (requested.some((f) => redacted.has(f))) {
-        throw new BadRequestException('A redacted value cannot be restored.');
+      const v = await tx.assetVersion.findFirst({
+        where: { assetId: id, companyId, version },
+      });
+      if (!v) throw new NotFoundException('version not found');
+      // A redacted value is gone, not empty: restoring it would overwrite the
+      // live value with nothing. A whole-version redaction (empty list) leaves
+      // nothing to restore; a per-field one rules out just those fields (and
+      // `name` when the name carried a scrubbed value).
+      if (v.redactedAt !== null && v.redactedFields.length === 0) {
+        throw new BadRequestException(
+          'The values of this version were redacted, so it cannot be restored.',
+        );
       }
-      wantName = requested.includes('name');
-      wantFieldIds = requested.filter((f) => f !== 'name');
-    } else {
-      wantName = true;
-      // Redacted fields keep their current value.
-      wantFieldIds = readable.map((f) => f.id).filter((f) => !redacted.has(f));
-    }
+      const redacted = new Set(v.redactedFields);
 
-    const currentById = new Map(existing.fieldValues.map((r) => [r.assetFieldId, r.value]));
-    const fieldValues: Record<string, unknown> = {};
-    const restoredNames: string[] = [];
-    for (const fieldId of wantFieldIds) {
-      const field = readableById.get(fieldId)!;
-      const target = fieldId in stored ? stored[fieldId] : null;
-      // Skip fields already at the historical value: it avoids re-validating
-      // untouched data (options may have tightened since) and keeps the
-      // new version's changedFields honest.
-      if (sameAssetValue(currentById.get(fieldId), target)) continue;
-      fieldValues[field.slug] = target;
-      restoredNames.push(field.name);
-    }
-    const nameChanged = wantName && existing.name !== v.name;
-    if (nameChanged) restoredNames.unshift('name');
-    if (restoredNames.length === 0) {
+      const readable = readableFieldsFor(existing.assetLayout.fields, actor.role);
+      const readableById = new Map(readable.map((f) => [f.id, f]));
+      const stored =
+        v.fieldValues && typeof v.fieldValues === 'object' && !Array.isArray(v.fieldValues)
+          ? (v.fieldValues as Record<string, unknown>)
+          : {};
+
+      // Defence in depth: the controller validates with zod, but the service
+      // is also called directly, so re-check the allow-list here.
+      let wantName: boolean;
+      let wantFieldIds: string[];
+      if (fields) {
+        const requested = Array.from(new Set(fields));
+        const valid = (f: string): boolean =>
+          f === 'name' ||
+          (readableById.has(f) && (f in stored || v.changedFields.includes(f)));
+        if (requested.length === 0 || !requested.every(valid)) {
+          throw new BadRequestException('Unknown or empty restore field list.');
+        }
+        if (requested.some((f) => redacted.has(f))) {
+          throw new BadRequestException('A redacted value cannot be restored.');
+        }
+        wantName = requested.includes('name');
+        wantFieldIds = requested.filter((f) => f !== 'name');
+      } else {
+        // Redacted fields (and a scrubbed name) keep their current value.
+        wantName = !redacted.has('name');
+        wantFieldIds = readable.map((f) => f.id).filter((f) => !redacted.has(f));
+      }
+
+      const currentById = new Map(existing.fieldValues.map((r) => [r.assetFieldId, r.value]));
+      const fieldValues: Record<string, unknown> = {};
+      const restoredNames: string[] = [];
+      for (const fieldId of wantFieldIds) {
+        const field = readableById.get(fieldId)!;
+        const target = fieldId in stored ? stored[fieldId] : null;
+        // Skip fields already at the historical value: it avoids re-validating
+        // untouched data (options may have tightened since) and keeps the
+        // new version's changedFields honest.
+        if (sameAssetValue(currentById.get(fieldId), target)) continue;
+        fieldValues[field.slug] = target;
+        restoredNames.push(field.name);
+      }
+      const nameChanged = wantName && existing.name !== v.name;
+      if (nameChanged) restoredNames.unshift('name');
       // Already identical to that version: nothing to write or audit.
-      return this.get(actor, companyId, id);
-    }
+      if (restoredNames.length === 0) return;
 
-    return this.update(
-      actor,
-      companyId,
-      id,
-      {
-        // Pin the name unless it is being restored: `update()` otherwise
-        // re-derives it from the primary field, which would let a
-        // per-field restore move a field the user did not choose.
-        name: nameChanged ? v.name : existing.name,
-        fieldValues,
-      },
-      meta,
-      undefined,
-      {
-        // Generic on purpose: field names (possibly hidden-from-client
-        // ones) are never stored in the reason.
-        changeReason: restoreChangeReason(version, fields !== undefined),
-        restore: { fromVersion: version, ...(fields ? { fields: restoredNames } : {}) },
-      },
-    );
+      await this.update(
+        actor,
+        companyId,
+        id,
+        {
+          // Pin the name unless it is being restored: `update()` otherwise
+          // re-derives it from the primary field, which would let a
+          // per-field restore move a field the user did not choose. Read
+          // under the lock, so a concurrent rename is kept.
+          name: nameChanged ? v.name : existing.name,
+          fieldValues,
+        },
+        meta,
+        tx,
+        {
+          // Generic on purpose: field names (possibly hidden-from-client
+          // ones) are never stored in the reason.
+          changeReason: restoreChangeReason(version, fields !== undefined),
+          restore: { fromVersion: version, ...(fields ? { fields: restoredNames } : {}) },
+        },
+      );
+    });
+    // Read after the commit (`update()` in a caller transaction cannot).
+    return this.get(actor, companyId, id);
   }
 
   /**

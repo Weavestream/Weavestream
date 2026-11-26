@@ -101,7 +101,7 @@ History is bounded: at most 500 versions are kept per asset (oldest dropped firs
 
 ### Redacting history
 
-Users with the asset purge permission can erase captured values from history: all versions of one field, or every value of one version. The version rows and numbers stay, marked **redacted** in the panel. This needs a fresh step-up confirmation and a signed-in session (not an API key), and is audited without values. It does not change the live value, the audit log, or earlier backups.
+Users with the asset purge permission can erase captured values from history: all versions of one field, or every value of one version. A version name that is a copy of the erased value (a name taken from the primary field) is erased with it, and erasing a whole version also erases its name and integration link. The version rows and numbers stay, marked **redacted** in the panel. A redacted value can never be restored: a whole-version restore keeps the current value of each redacted field, and a fully redacted version cannot be restored at all. This needs a fresh step-up confirmation and a signed-in session (not an API key), and is audited without values. It does not change the live value, the audit log, or earlier backups.
 
 API (all under `/companies/:companyId/assets/:id`):
 

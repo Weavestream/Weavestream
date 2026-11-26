@@ -55,6 +55,7 @@ describe('assetVersionListSchema', () => {
           changeReason: 'integration sync',
           createdAt: '2026-01-02T00:00:00.000Z',
           redacted: false,
+          fullyRedacted: false,
         },
       ],
       nextCursor: null,
@@ -91,12 +92,13 @@ describe('assetVersionDetailSchema', () => {
       changeReason: null,
       createdAt: '2026-01-02T00:00:00.000Z',
       redacted: true,
+      fullyRedacted: false,
       name: 'Edge',
       externalId: null,
       externalSource: null,
       values: { [FIELD_A]: 'x' },
       redactedFields: [FIELD_B],
-      previous: { name: 'Old', values: {}, redactedFields: [] },
+      previous: { name: 'Old', values: {}, redactedFields: [], fullyRedacted: false },
     });
     expect(parsed.previous?.name).toBe('Old');
   });

@@ -263,19 +263,24 @@ function makeWorld() {
       const call = renderRaw(strings, values);
       rawCalls.push(call);
       if (call.text.includes('field_values - ')) {
-        // params: fieldId, fieldId, assetId, companyId, fieldId[, version]
+        // params: fieldId x4, assetId, companyId, fieldId[, version]
         const fieldId = call.params[0] as string;
-        const assetId = call.params[2] as string;
-        const companyId = call.params[3] as string;
-        const only = call.params[5] as number | undefined;
+        const assetId = call.params[4] as string;
+        const companyId = call.params[5] as string;
+        const only = call.params[7] as number | undefined;
         let n = 0;
         for (const v of versions) {
           if (v.assetId !== assetId || v.companyId !== companyId) continue;
           if (only !== undefined && v.version !== only) continue;
-          if (!(fieldId in (v['fieldValues'] as object))) continue;
-          delete (v['fieldValues'] as Record<string, unknown>)[fieldId];
+          const values = v['fieldValues'] as Record<string, unknown>;
+          if (!(fieldId in values)) continue;
+          const nameIsCopy = v['name'] === String(values[fieldId]).slice(0, 200);
+          delete values[fieldId];
+          if (nameIsCopy) v['name'] = '';
           v['redactedAt'] = new Date();
-          v['redactedFields'] = Array.from(new Set([...(v['redactedFields'] as string[]), fieldId]));
+          v['redactedFields'] = Array.from(
+            new Set([...(v['redactedFields'] as string[]), fieldId, ...(nameIsCopy ? ['name'] : [])]),
+          );
           n += 1;
         }
         return n;
@@ -286,6 +291,9 @@ function makeWorld() {
       for (const v of versions) {
         if (v.assetId === assetId && v.companyId === companyId && v.version === version) {
           v['fieldValues'] = {};
+          v['name'] = '';
+          v['externalId'] = null;
+          v['externalSource'] = null;
           v['redactedAt'] = new Date();
           v['redactedFields'] = [];
           n += 1;
@@ -731,7 +739,13 @@ describe('asset version history: redaction (erasure)', () => {
     expect(valuesOf(w, 2)).toEqual({});
     expect(valuesOf(w, 1)).toHaveProperty(F_INTERNAL);
     expect(valuesOf(w, 3)).toHaveProperty(F_INTERNAL);
-    expect(w.versions.find((v) => v['version'] === 2)).toMatchObject({ version: 2, name: 'edge-01' });
+    // Every captured value goes: the name and the integration identity too.
+    expect(w.versions.find((v) => v['version'] === 2)).toMatchObject({
+      version: 2,
+      name: '',
+      externalId: null,
+      externalSource: null,
+    });
     expect((await w.service.getVersion(staff, CO, w.id, 2)).redacted).toBe(true);
   });
 
@@ -783,6 +797,47 @@ describe('asset version history: redaction (erasure)', () => {
     await expect(w.service.redactVersions(staff, CO, w.id, { version: 99 }, meta)).rejects.toBeInstanceOf(NotFoundException);
     await expect(w.service.redactVersions(staff, CO, w.id, {}, meta)).rejects.toBeInstanceOf(BadRequestException);
     expect(valuesOf(w, 1)).toHaveProperty(F_INTERNAL);
+  });
+
+  it('shows no "was" across a pruned gap (the nearest kept version is not what the edit changed from)', async () => {
+    const w = await history();
+    expect((await w.service.getVersion(staff, CO, w.id, 3)).previous).not.toBeNull();
+    w.versions.splice(w.versions.findIndex((v) => v['version'] === 2), 1);
+    expect((await w.service.getVersion(staff, CO, w.id, 3)).previous).toBeNull();
+  });
+
+  it('reports a whole-version redaction as fullyRedacted in the list and the detail', async () => {
+    const w = await history();
+    await w.service.redactVersions(staff, CO, w.id, { version: 2 }, meta);
+    const list = await w.service.listVersions(staff, CO, w.id);
+    expect(list.items.find((i) => i.version === 2)).toMatchObject({ redacted: true, fullyRedacted: true });
+    expect(list.items.find((i) => i.version === 3)).toMatchObject({ fullyRedacted: false });
+    expect((await w.service.getVersion(staff, CO, w.id, 3)).previous).toMatchObject({ fullyRedacted: true });
+  });
+
+  it('scrubs a name derived from the redacted field and marks the name redacted', async () => {
+    const w = await history();
+    // v1's name was derived from the primary field (hostname).
+    expect(w.versions[0]!['name']).toBe('edge-01');
+    await w.service.redactVersions(staff, CO, w.id, { fieldId: F_HOST, version: 1 }, meta);
+    expect(w.versions[0]).toMatchObject({ name: '', redactedFields: expect.arrayContaining([F_HOST, 'name']) });
+    // A whole restore keeps the live name; restoring the name alone is refused.
+    await expect(w.service.restoreVersion(staff, CO, w.id, 1, meta, ['name'])).rejects.toThrow(/redacted/);
+    await w.service.restoreVersion(staff, CO, w.id, 1, meta);
+    expect(w.assets[0]!.name).toBe('edge-01');
+  });
+
+  it('redaction and restore take the same asset row lock before reading', async () => {
+    const w = await history();
+    w.rawCalls.length = 0;
+    await w.service.redactVersions(staff, CO, w.id, { fieldId: F_INTERNAL, version: 1 }, meta);
+    await w.service.restoreVersion(staff, CO, w.id, 2, meta);
+    const locks = w.rawCalls.filter((c) => /FOR UPDATE/.test(c.text));
+    expect(locks.length).toBeGreaterThanOrEqual(2);
+    // The redaction locks before its UPDATE.
+    const firstLock = w.rawCalls.findIndex((c) => /FOR UPDATE/.test(c.text));
+    const firstUpdate = w.rawCalls.findIndex((c) => /UPDATE asset_versions/.test(c.text));
+    expect(firstLock).toBeLessThan(firstUpdate);
   });
 
   it('a whole restore keeps the live value of a redacted field instead of erasing it', async () => {

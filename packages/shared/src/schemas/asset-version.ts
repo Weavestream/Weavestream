@@ -90,6 +90,8 @@ export const assetVersionSummarySchema = z.object({
   createdAt: z.string().datetime({ offset: true }),
   /** True when an operator scrubbed values from this version. */
   redacted: z.boolean(),
+  /** Every captured value (name and identity too) was scrubbed: nothing can be restored. */
+  fullyRedacted: z.boolean(),
 });
 export type AssetVersionSummary = z.infer<typeof assetVersionSummarySchema>;
 
@@ -107,14 +109,17 @@ export const assetVersionStateSchema = z.object({
   name: z.string(),
   /** Keyed by field id; only fields the caller may read, only non-empty. */
   values: z.record(z.string(), z.unknown()),
-  /** Readable field ids whose value was scrubbed from this version. */
+  /** Readable field ids whose value was scrubbed from this version, plus `name` when the name was. */
   redactedFields: z.array(z.string()),
+  /** Every captured value was scrubbed. */
+  fullyRedacted: z.boolean(),
 });
 
 /**
  * `GET .../versions/:version`: the summary plus the captured values, and
  * the state of the previous version (for "was: ...") under the same
- * projection rules. `previous` is null for the first retained version.
+ * projection rules. `previous` is null for the first version and when the
+ * version right before it was pruned (a gap has no honest "was").
  */
 export const assetVersionDetailSchema = assetVersionSummarySchema.extend({
   externalId: z.string().nullable(),

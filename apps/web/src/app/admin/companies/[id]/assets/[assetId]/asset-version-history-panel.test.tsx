@@ -57,6 +57,7 @@ function summary(over: Partial<AssetVersionSummary> & { version: number }): Asse
     changeReason: null,
     createdAt: '2026-01-02T00:00:00.000Z',
     redacted: false,
+    fullyRedacted: false,
     ...over,
   };
 }
@@ -78,7 +79,12 @@ const details: Record<number, AssetVersionDetail> = {
     externalSource: null,
     values: { [HOST]: 'edge-02', [NOTES]: 'rack 4', [OS]: 'w11' },
     redactedFields: [],
-    previous: { name: 'edge-01', values: { [HOST]: 'edge-01', [NOTES]: 'rack 4' }, redactedFields: [] },
+    previous: {
+      name: 'edge-01',
+      values: { [HOST]: 'edge-01', [NOTES]: 'rack 4' },
+      redactedFields: [],
+      fullyRedacted: false,
+    },
   },
   1: {
     ...summaries[1]!,
@@ -227,12 +233,39 @@ describe('AssetVersionHistoryPanel values', () => {
     expect(within(os).queryByRole('button')).not.toBeInTheDocument();
   });
 
+  it('marks a scrubbed name and a scrubbed earlier value as redacted, with no restore for the name', async () => {
+    serve();
+    const scrubbed = {
+      ...details[2]!,
+      redacted: true,
+      name: '',
+      redactedFields: ['name'],
+      previous: { ...details[2]!.previous!, name: '', redactedFields: ['name', HOST] },
+    };
+    apiFetch.mockImplementation(async (path: string) =>
+      /versions\/2$/.test(path)
+        ? { ok: true, data: scrubbed }
+        : { ok: true, data: { fields, items: summaries, nextCursor: null } },
+    );
+    await open();
+    const v2 = screen.getByRole('group', { name: 'Version 2' });
+    const name = (await within(v2).findByText('Name:')).parentElement!;
+    expect(name).toHaveTextContent('(redacted)');
+    expect(within(name).queryByRole('button')).not.toBeInTheDocument();
+    // HOST changed in v2, and its earlier value was scrubbed: "was" says so.
+    const host = within(v2).getByText('Hostname:').parentElement!;
+    expect(host).toHaveTextContent('was: (redacted)');
+  });
+
   it('says when every captured value of a version was removed', async () => {
-    const wiped = { ...details[2]!, redacted: true, values: {}, redactedFields: [] };
+    const wiped = { ...details[2]!, redacted: true, fullyRedacted: true, name: '', values: {}, redactedFields: [] };
     apiFetch.mockImplementation(async (path: string) =>
       /versions\/2$/.test(path)
         ? { ok: true, data: wiped }
-        : { ok: true, data: { fields, items: [{ ...summaries[0]!, redacted: true }], nextCursor: null } },
+        : {
+            ok: true,
+            data: { fields, items: [{ ...summaries[0]!, redacted: true, fullyRedacted: true }], nextCursor: null },
+          },
     );
     await open();
     expect(await screen.findByText(/captured values were removed/)).toBeInTheDocument();

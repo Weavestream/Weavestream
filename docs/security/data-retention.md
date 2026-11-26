@@ -132,8 +132,10 @@ lifetimes and an erasure path:
 - **Purge:** versions are cascade-deleted with the asset when it is purged.
 - **Redaction (erasure of a specific value):** `POST /companies/:companyId/assets/:id/versions/redact`
   with `{ "fieldId": "<field id>" }` blanks that field's value in **all** versions of
-  the asset; `{ "version": N }` blanks every captured value of that one version;
-  both together blank one field in one version. The rows and version numbers stay
+  the asset; `{ "version": N }` blanks every captured value of that one version
+  (including its name and integration identity); both together blank one field
+  in one version. A version name equal to the erased value (derived from the
+  primary field) is blanked too. The rows and version numbers stay
   and are marked **redacted**. It needs the asset purge permission, a fresh
   step-up confirmation and a signed-in human session (API keys are refused), is
   rate limited, and is audited as `asset.version.redacted` with ids and a count
