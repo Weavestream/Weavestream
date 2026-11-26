@@ -86,6 +86,10 @@ In **Admin → Settings → Single sign-on**:
 
 The tab refuses to save an incomplete or unsafe setup and tells you which field to fix.
 
+- If you change the **Issuer URL** or the **Client ID**, enter the client secret again. The saved secret belongs to the old application and is removed.
+- If another administrator saved the tab after you opened it, your save is refused. Reload the page and make your change again.
+- A sign-in that is in progress when the issuer, client ID, tenant or scopes change is ended with "expired". The person signs in again.
+
 ## 7. Test the connection
 
 Select **Test connection**. It checks, from the Weavestream server, that:

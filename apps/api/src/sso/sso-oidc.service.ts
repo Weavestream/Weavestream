@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { createRemoteJWKSet, customFetch, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
@@ -94,8 +95,19 @@ export class SsoOidcService {
     return this.config.callbackUrl();
   }
 
-  async metadata(): Promise<OidcMetadata> {
+  /**
+   * One frozen copy of the configuration, with a revision that names it. A
+   * sign-in flow records the revision at its start and runs its exchange and
+   * verification against one snapshot, so a settings change in between can
+   * never mix two providers' endpoints, keys or client credentials.
+   */
+  async snapshot(): Promise<OidcSnapshot> {
     const cfg = await this.requireConfigured();
+    return { ...cfg, revision: configRevision(cfg) };
+  }
+
+  async metadata(snap?: ConfiguredOidc): Promise<OidcMetadata> {
+    const cfg = snap ?? (await this.requireConfigured());
     // Keyed on source + issuer so a changed setting never serves the old
     // provider's endpoints or keys.
     const key = `${cfg.source}|${cfg.issuer}`;
@@ -127,9 +139,9 @@ export class SsoOidcService {
     reauthenticate: boolean;
     /** Self-service linking: let the person choose which provider account to bind. */
     selectAccount?: boolean;
-  }): Promise<string> {
-    const cfg = await this.requireConfigured();
-    const meta = await this.metadata();
+  }, snap?: OidcSnapshot): Promise<string> {
+    const cfg = snap ?? (await this.requireConfigured());
+    const meta = await this.metadata(cfg);
     const url = new URL(meta.authorization_endpoint);
     const q = url.searchParams;
     q.set('client_id', cfg.clientId);
@@ -151,9 +163,9 @@ export class SsoOidcService {
   }
 
   /** Exchange the authorization code (with the PKCE verifier) for an ID token. */
-  async exchangeCode(code: string, verifier: string): Promise<string> {
-    const cfg = await this.requireConfigured();
-    const meta = await this.metadata();
+  async exchangeCode(code: string, verifier: string, snap?: OidcSnapshot): Promise<string> {
+    const cfg = snap ?? (await this.requireConfigured());
+    const meta = await this.metadata(cfg);
     let body: unknown;
     try {
       const res = await fetcherFor(cfg.source)(meta.token_endpoint, {
@@ -182,9 +194,9 @@ export class SsoOidcService {
   }
 
   /** Verify an ID token against the issuer's keys. Throws `IdTokenError`. */
-  async verifyIdToken(idToken: string, nonce: string): Promise<VerifiedIdToken> {
-    const cfg = await this.requireConfigured();
-    const meta = await this.metadata();
+  async verifyIdToken(idToken: string, nonce: string, snap?: OidcSnapshot): Promise<VerifiedIdToken> {
+    const cfg = snap ?? (await this.requireConfigured());
+    const meta = await this.metadata(cfg);
     return verifyIdToken(idToken, this.keysFor(cfg, meta.jwks_uri), {
       issuer: cfg.issuer,
       clientId: cfg.clientId,
@@ -262,7 +274,23 @@ export class SsoOidcService {
   }
 }
 
-interface ConfiguredOidc {
+/** A configuration snapshot plus the revision that names it (see `snapshot`). */
+export type OidcSnapshot = ConfiguredOidc & { revision: string };
+
+/**
+ * Names a configuration: everything that decides which provider, client and
+ * tenant a token comes from. A digest, not a secret, and never the secret.
+ */
+export function configRevision(cfg: ConfiguredOidc): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([cfg.source, cfg.issuer, cfg.clientId, cfg.allowedTenantId ?? null, cfg.scopes]),
+    )
+    .digest('base64url')
+    .slice(0, 22);
+}
+
+export interface ConfiguredOidc {
   source: SsoResolvedConfig['source'];
   issuer: string;
   clientId: string;

@@ -141,9 +141,11 @@ function make(opts: Opts = {}) {
   // unlink assertions read one place whichever path wrote.
   tx.userIdentity = prisma.userIdentity as never;
 
-  const claims: VerifiedIdToken = { ...CLAIMS, ...opts.claims };
+  // Verified against the configured issuer, so the token carries that issuer.
+  const claims: VerifiedIdToken = { ...CLAIMS, issuer: opts.issuer ?? ISSUER, ...opts.claims };
   const oidc = {
     enabled: jest.fn(async () => true),
+    snapshot: jest.fn(async () => ({ issuer: opts.issuer ?? ISSUER, clientId: 'client-id', revision: 'rev-1' })),
     issuer: jest.fn(async () => opts.issuer ?? ISSUER),
     issuerHost: jest.fn(async () => new URL(opts.issuer ?? ISSUER).host),
     authorizationUrl: jest.fn(async (_params: Row) => 'https://login.example.test/authorize?x=1'),
@@ -1015,6 +1017,37 @@ describe('SsoService', () => {
       expect(login.k).not.toBe(stepUp.k);
       expect(login.k).toBe('weavestream.sso.login.v1');
       expect(stepUp.k).toBe('weavestream.sso.stepup.v1');
+    });
+  });
+
+  describe('configuration changes during a flow', () => {
+    it('ends a flow that started under another configuration, before the code exchange', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      const { flowCookie, flow } = await start(m);
+      m.oidc.snapshot.mockResolvedValue({ issuer: ISSUER, clientId: 'other-client', revision: 'rev-2' });
+      const out = await m.svc.complete({ flowCookie, code: CODE, state: flow.s, idpError: undefined, meta: META });
+      expect(out).toEqual({ ok: false, code: 'expired' });
+      expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
+      expect(m.auth.issueSession).not.toHaveBeenCalled();
+      expect(failureAudit(m)).toMatchObject({ after: { reason: 'flow_config_changed' } });
+    });
+
+    it('exchanges and verifies against one snapshot, the one the flow started under', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      await callback(m);
+      const snap = await m.oidc.snapshot.mock.results.at(-1)!.value;
+      expect(m.oidc.exchangeCode).toHaveBeenCalledWith(CODE, expect.any(String), snap);
+      expect(m.oidc.verifyIdToken).toHaveBeenCalledWith(ID_TOKEN, expect.any(String), snap);
+    });
+
+    it('looks the identity up by the issuer the token was verified against', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      // A settings re-read would answer another issuer; the token's wins.
+      m.oidc.issuer.mockResolvedValue('https://login.example.test/other/v2.0');
+      await callback(m);
+      expect(m.prisma.userIdentity.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { issuer_subject: { issuer: ISSUER, subject: 'oid-1' } } }),
+      );
     });
   });
 

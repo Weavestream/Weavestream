@@ -12,7 +12,7 @@ import { StepUpService } from '../auth/step-up/step-up.service.js';
 import { SSO_FLOW_MAX_AGE_MS } from '../auth/cookies.js';
 import type { RequestMeta } from '../common/request-meta.js';
 import { IdTokenError, type VerifiedIdToken } from './id-token.js';
-import { SsoOidcService, SsoProviderError } from './sso-oidc.service.js';
+import { SsoOidcService, SsoProviderError, type OidcSnapshot } from './sso-oidc.service.js';
 import { SsoConfigService } from './sso-config.service.js';
 import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
 import { effectiveSession } from '../auth/session-policy.js';
@@ -43,6 +43,8 @@ const flowSchema = z.object({
   /** PKCE verifier */ v: z.string().min(1),
   /** purpose */ p: z.enum(['login', 'stepup', 'link']),
   /** issued-at, ms */ t: z.number(),
+  /** the configuration revision the flow started under (see `SsoOidcService.snapshot`) */
+  c: z.string().min(1),
   /** step-up and link: the user and session the flow is bound to */ u: z.string().optional(),
   sid: z.string().optional(),
   /** where the browser goes afterwards; re-validated on read (see `returnToOf`) */
@@ -61,6 +63,7 @@ const STEP_UP_RETURN_SET = new Set<string>(Object.values(STEP_UP_RETURN_PATHS));
 export type SsoFailureReason =
   | 'flow_cookie_missing'
   | 'flow_cookie_expired'
+  | 'flow_config_changed'
   | 'state_mismatch'
   | 'idp_error'
   | 'idp_denied'
@@ -131,6 +134,7 @@ export interface SsoCallbackInput {
 const CODE_FOR: Record<SsoFailureReason, SsoErrorCode> = {
   flow_cookie_missing: 'expired',
   flow_cookie_expired: 'expired',
+  flow_config_changed: 'expired',
   state_mismatch: 'failed',
   idp_error: 'failed',
   idp_denied: 'not_allowed',
@@ -180,6 +184,14 @@ const ENTRA_HOSTS = new Set([
   'login.partner.microsoftonline.cn',
   'sts.windows.net',
 ]);
+
+function isEntraIssuer(issuer: string): boolean {
+  try {
+    return ENTRA_HOSTS.has(new URL(issuer).host.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 /** SHA-256 prefix: enough to correlate audit rows, useless to recover the value. */
 const hashPrefix = (v: string): string =>
@@ -257,13 +269,17 @@ export class SsoService {
     returnTo?: string,
   ): Promise<{ url: string; flowCookie: string }> {
     const secrets = newAuthRequestSecrets();
-    const url = await this.oidc.authorizationUrl({
-      state: secrets.state,
-      nonce: secrets.nonce,
-      challenge: secrets.challenge,
-      reauthenticate: purpose === 'stepup',
-      selectAccount: purpose === 'link',
-    });
+    const snap = await this.oidc.snapshot();
+    const url = await this.oidc.authorizationUrl(
+      {
+        state: secrets.state,
+        nonce: secrets.nonce,
+        challenge: secrets.challenge,
+        reauthenticate: purpose === 'stepup',
+        selectAccount: purpose === 'link',
+      },
+      snap,
+    );
     const flow: Flow = {
       s: secrets.state,
       n: secrets.nonce,
@@ -271,6 +287,7 @@ export class SsoService {
       p: purpose,
       k: FLOW_PURPOSE[purpose],
       t: Date.now(),
+      c: snap.revision,
       ...(who ? { u: who.userId, sid: who.sessionId } : {}),
       ...(returnTo ? { r: returnTo } : {}),
     };
@@ -312,7 +329,11 @@ export class SsoService {
         }
       }
 
-      claims = await this.exchangeAndVerify(input.code, flow);
+      // The configuration the flow started under, or none: a settings change
+      // since then (another issuer, client or tenant) ends the flow.
+      const snap = await this.oidc.snapshot();
+      if (snap.revision !== flow.c) throw new SsoRefusal('flow_config_changed', flow.u);
+      claims = await this.exchangeAndVerify(input.code, flow, snap);
 
       if (flow.p === 'stepup') {
         const out = await this.completeStepUp(flow, claims, input.meta);
@@ -401,7 +422,8 @@ export class SsoService {
     claims: VerifiedIdToken,
     meta: RequestMeta,
   ): Promise<{ user: User; identityId: string }> {
-    const issuer = await this.oidc.issuer();
+    // The issuer the token was verified against, not a re-read of settings.
+    const issuer = claims.issuer;
     const subject = await this.subjectOf(claims);
 
     const linked = await this.prisma.userIdentity.findUnique({
@@ -556,7 +578,8 @@ export class SsoService {
       throw new SsoRefusal('link_stepup_lapsed', userId);
     }
 
-    const issuer = await this.oidc.issuer();
+    // The issuer the token was verified against, not a re-read of settings.
+    const issuer = claims.issuer;
     const subject = await this.subjectOf(claims);
 
     const taken = await this.prisma.userIdentity.findUnique({
@@ -695,7 +718,7 @@ export class SsoService {
     // The account that just re-authenticated at the provider must be the one
     // whose session is being confirmed.
     const identity = await this.prisma.userIdentity.findUnique({
-      where: { issuer_subject: { issuer: await this.oidc.issuer(), subject: await this.subjectOf(claims) } },
+      where: { issuer_subject: { issuer: claims.issuer, subject: await this.subjectOf(claims) } },
       select: { userId: true },
     });
     if (!identity || identity.userId !== flow.u) {
@@ -783,16 +806,16 @@ export class SsoService {
     return parsed;
   }
 
-  private async exchangeAndVerify(code: string, flow: Flow): Promise<VerifiedIdToken> {
+  private async exchangeAndVerify(code: string, flow: Flow, snap: OidcSnapshot): Promise<VerifiedIdToken> {
     let idToken: string;
     try {
-      idToken = await this.oidc.exchangeCode(code, flow.v);
+      idToken = await this.oidc.exchangeCode(code, flow.v, snap);
     } catch (err) {
       if (err instanceof SsoProviderError) throw new SsoRefusal(err.reason);
       throw new SsoRefusal('token_exchange_failed');
     }
     try {
-      return await this.oidc.verifyIdToken(idToken, flow.n);
+      return await this.oidc.verifyIdToken(idToken, flow.n, snap);
     } catch (err) {
       if (err instanceof SsoProviderError) throw new SsoRefusal(err.reason);
       if (err instanceof IdTokenError) {
@@ -816,16 +839,13 @@ export class SsoService {
    * flip between `oid` and `sub` for the same person. Other providers use `sub`.
    */
   async subjectOf(claims: VerifiedIdToken): Promise<string> {
-    if (await this.isEntra()) {
+    if (isEntraIssuer(claims.issuer)) {
       if (!claims.oid) throw new SsoRefusal('missing_oid');
       return claims.oid;
     }
     return claims.sub;
   }
 
-  private async isEntra(): Promise<boolean> {
-    return ENTRA_HOSTS.has((await this.oidc.issuerHost()).toLowerCase());
-  }
 
   /**
    * The address used to find an existing user: the `email` claim only,

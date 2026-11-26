@@ -301,6 +301,43 @@ describe('SsoOidcService with a changing configuration', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     fetchMock.mockRestore();
   });
+
+  it('names each configuration with a revision that changes with issuer, client or tenant', async () => {
+    const cfg = { v: { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's' } as Record<string, unknown> };
+    const svc = new SsoOidcService({
+      get: async () => fakeSsoConfigValues(cfg.v),
+      callbackUrl: () => 'https://wiki.example.test/api/v1/auth/sso/callback',
+    } as never);
+    const first = (await svc.snapshot()).revision;
+    expect((await svc.snapshot()).revision).toBe(first);
+    const seen = new Set([first]);
+    for (const patch of [
+      { SSO_OIDC_ISSUER: 'https://login.example.test/tenant-2/v2.0' },
+      { SSO_OIDC_CLIENT_ID: 'other' },
+      { SSO_ALLOWED_TENANT_ID: '11111111-2222-3333-4444-555555555555' },
+    ]) {
+      cfg.v = { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's', ...patch };
+      seen.add((await svc.snapshot()).revision);
+    }
+    expect(seen.size).toBe(4);
+  });
+
+  it('exchanges with the snapshot it is given, even after the settings changed', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+    const cfg = { v: { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's' } as Record<string, unknown> };
+    const svc = new SsoOidcService({
+      get: async () => fakeSsoConfigValues(cfg.v),
+      callbackUrl: () => 'https://wiki.example.test/api/v1/auth/sso/callback',
+    } as never);
+    const snap = await svc.snapshot();
+    cfg.v = { ...cfg.v, SSO_OIDC_ISSUER: 'https://login.example.test/tenant-2/v2.0', SSO_OIDC_CLIENT_ID: 'new' };
+    fetchMock.mockResolvedValueOnce(jsonResponse(META)).mockResolvedValueOnce(jsonResponse({ id_token: 'tok' }));
+    await svc.exchangeCode('code', 'verifier', snap);
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(`${ISSUER}/.well-known/openid-configuration`);
+    const body = fetchMock.mock.calls[1]![1]!.body as URLSearchParams;
+    expect(body.get('client_id')).toBe('c');
+    fetchMock.mockRestore();
+  });
 });
 
 async function fakeSsoConfigValues(v: Record<string, unknown>) {
