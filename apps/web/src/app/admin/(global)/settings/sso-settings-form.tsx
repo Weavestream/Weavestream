@@ -86,13 +86,19 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     : secret.length > 0 || (secretSet && !providerChanged);
   const entraTenantValid = isEntraTenantId(entraTenant.trim());
 
+  // The issuer changed: a test result (or one still running) is about the
+  // old issuer, so drop it.
+  function dropTestResult() {
+    testRun.current += 1;
+    setTesting(false);
+    setResult(null);
+  }
+
   function useEntraTenant() {
     const tenant = entraTenant.trim();
     setIssuer(entraIssuerForTenant(tenant));
     if (!allowedTenantId.trim()) setAllowedTenantId(tenant);
-    testRun.current += 1;
-    setTesting(false);
-    setResult(null);
+    dropTestResult();
   }
 
   async function save() {
@@ -134,11 +140,19 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     if (clearing) payload.clearClientSecret = true;
 
     setPending(true);
-    const res = await apiFetch<SsoSettings>('/settings/sso', {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
-    setPending(false);
+    let res: Awaited<ReturnType<typeof apiFetch<SsoSettings>>>;
+    try {
+      res = await apiFetch<SsoSettings>('/settings/sso', {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // apiFetch re-throws network failures; report them and re-enable Save.
+      setError('Could not save single sign-on settings.');
+      return;
+    } finally {
+      setPending(false);
+    }
     if (!res.ok || !res.data) {
       setError(problemMessage(res.problem) ?? 'Could not save single sign-on settings.');
       return;
@@ -160,16 +174,22 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     // different one meanwhile). In environment mode the server tests its own.
     const body = !readOnly && typed ? { issuer: typed } : {};
     const run = ++testRun.current;
-    const res = await apiFetch<SsoTestResult>('/settings/sso/test', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
+    let res: Awaited<ReturnType<typeof apiFetch<SsoTestResult>>> | null = null;
+    try {
+      res = await apiFetch<SsoTestResult>('/settings/sso/test', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+    } catch {
+      // apiFetch re-throws network failures: reported below as a failed test.
+      res = null;
+    }
     // The issuer was edited (or another test started) while this one ran:
     // its answer is about something no longer on screen.
     if (run !== testRun.current) return;
     setTesting(false);
-    if (!res.ok || !res.data) {
-      setError(problemMessage(res.problem) ?? 'Could not run the connection test.');
+    if (!res || !res.ok || !res.data) {
+      setError((res && problemMessage(res.problem)) ?? 'Could not run the connection test.');
       return;
     }
     setResult(res.data);
@@ -201,6 +221,7 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     setLocalLoginEnabled(r.localLoginEnabled);
     setProblems([]);
     setError(null);
+    dropTestResult();
   }
 
   return (
@@ -263,10 +284,7 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
           value={issuer}
           onChange={(e) => {
             setIssuer(e.target.value);
-            // A result belongs to the issuer it tested.
-            testRun.current += 1;
-            setTesting(false);
-            setResult(null);
+            dropTestResult();
           }}
           placeholder="https://login.microsoftonline.com/<tenant id>/v2.0"
           maxLength={2048}

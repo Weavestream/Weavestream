@@ -341,8 +341,10 @@ export class SsoService {
       claims = await this.exchangeAndVerify(input.code, flow, snap);
       // Again after the network round trip: a change that landed meanwhile
       // must not let this token be judged by the new rules, or the new
-      // provider's rules applied to the old provider's token.
-      if ((await this.oidc.snapshot()).revision !== snap.revision) {
+      // provider's rules applied to the old provider's token. Read from the
+      // database, not the cache: a save on another instance counts too, and
+      // a match here proves `snap` (and its policy) is the current setup.
+      if ((await this.oidc.snapshot({ fresh: true })).revision !== snap.revision) {
         throw new SsoRefusal('flow_config_changed', flow.u);
       }
 

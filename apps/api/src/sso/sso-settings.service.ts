@@ -7,6 +7,7 @@ import {
   type TestSsoSettingsInput,
   type UpdateSsoSettingsInput,
 } from '@weavestream/shared';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
 import { AuditLogService } from '../audit/audit.service.js';
@@ -89,7 +90,11 @@ export class SsoSettingsService {
         updatedAt: null,
       };
     }
-    const row = await this.loadRow();
+    return this.view(await this.loadRow(), callbackUrl);
+  }
+
+  /** The settings response for a stored (or default) database row. */
+  private view(row: EditableRow & { updatedAt: Date | null }, callbackUrl: string): SsoSettings {
     return {
       source: 'database',
       envKeysSet: this.config.envKeysSet(),
@@ -127,7 +132,7 @@ export class SsoSettingsService {
     // form loaded, write, and audit. A stale form or an overlapping save is
     // refused rather than reverting a policy change or a secret rotation, and
     // the setting never changes without its audit row.
-    await this.prisma.$transaction(async (tx) => {
+    const written = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM sso_settings WHERE id = ${SSO_SETTINGS_SINGLETON_ID} FOR UPDATE`;
       const stored = await tx.ssoSetting.findUnique({ where: { id: SSO_SETTINGS_SINGLETON_ID } });
       const before: EditableRow & { updatedAt: Date | null } = stored ?? { ...SSO_SETTING_DEFAULTS };
@@ -177,7 +182,7 @@ export class SsoSettingsService {
 
       this.assertValid(next);
       if (next.enabled && next.localLoginEnabled === false) {
-        await this.assertSuperAdminCanStillSignIn(next.issuer as string);
+        await this.assertSuperAdminCanStillSignIn(tx, next.issuer as string);
       }
 
       const changedFields: string[] = TRACKED_FIELDS.filter((f) => next[f] !== before[f]);
@@ -187,16 +192,14 @@ export class SsoSettingsService {
       // row is absent, and an upsert would turn the losing insert of two
       // concurrent first saves into a silent overwrite. Here it raises the
       // unique-key error, mapped to 409 below.
-      if (stored) {
-        await tx.ssoSetting.update({
-          where: { id: SSO_SETTINGS_SINGLETON_ID },
-          data: { ...next, updatedBy: actor.id },
-        });
-      } else {
-        await tx.ssoSetting.create({
-          data: { id: SSO_SETTINGS_SINGLETON_ID, ...next, updatedBy: actor.id },
-        });
-      }
+      const row = stored
+        ? await tx.ssoSetting.update({
+            where: { id: SSO_SETTINGS_SINGLETON_ID },
+            data: { ...next, updatedBy: actor.id },
+          })
+        : await tx.ssoSetting.create({
+            data: { id: SSO_SETTINGS_SINGLETON_ID, ...next, updatedBy: actor.id },
+          });
       await this.audit.logWithClient(tx, {
         actorId: actor.id,
         action: AUDIT_ACTIONS.settings.ssoChange,
@@ -208,6 +211,7 @@ export class SsoSettingsService {
         // Field NAMES only. Never a value, and the secret only as an outcome word.
         after: { changedFields, clientSecret: secretAction },
       });
+      return row;
     }).catch((err: unknown) => {
       // Two first-ever saves at once: the loser's insert hits the primary key.
       if (isUniqueConstraintError(err)) {
@@ -219,7 +223,9 @@ export class SsoSettingsService {
     });
     // After the commit, so the cache never serves a config that rolled back.
     this.config.invalidate();
-    return this.get();
+    // The row this save wrote, not a re-read: a save by another admin right
+    // after this commit must not hand this form that admin's revision.
+    return this.view(written, this.config.callbackUrl());
   }
 
   /**
@@ -255,7 +261,18 @@ export class SsoSettingsService {
 
     // An admin-typed issuer is an SSRF input (guarded); an env issuer is not.
     const fetcher = fetcherFor(envManaged ? 'env' : 'database');
-    const result = await this.probe(fetcher, issuer, callbackUrl);
+    const probed = await this.probe(fetcher, issuer, callbackUrl);
+    // The provider can be fine while this deployment cannot finish a sign-in.
+    const result: SsoTestResult =
+      probed.ok && !this.config.sameOrigin()
+        ? {
+            ...probed,
+            ok: false,
+            message:
+              'The provider answered, but sign-in cannot work on this deployment: API_URL and APP_URL have ' +
+              'different origins. Serve the API under the web origin (API_URL = APP_URL + /api).',
+          }
+        : probed;
 
     await this.audit.log({
       actorId: actor.id,
@@ -339,8 +356,10 @@ export class SsoSettingsService {
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
       });
-      if (!res.ok) await discardBody(res);
-      const body = res.ok ? ((await res.json()) as { keys?: unknown }) : null;
+      // Only a 200, as the sign-in key resolver (jose) accepts.
+      const fetched = res.status === 200;
+      if (!fetched) await discardBody(res);
+      const body = fetched ? ((await res.json()) as { keys?: unknown }) : null;
       jwksReachable = !!body && (await hasUsableSigningKey(body.keys));
     } catch {
       // Reported through `jwksReachable: false` and the message below.
@@ -384,8 +403,12 @@ export class SsoSettingsService {
    * active SUPER_ADMIN already linked at this issuer, who can therefore
    * still sign in once password login is refused for everyone else.
    */
-  private async assertSuperAdminCanStillSignIn(issuer: string): Promise<void> {
-    const count = await this.prisma.userIdentity.count({
+  private async assertSuperAdminCanStillSignIn(
+    tx: Prisma.TransactionClient,
+    issuer: string,
+  ): Promise<void> {
+    // On the transaction's own connection: the save holds one already.
+    const count = await tx.userIdentity.count({
       where: { issuer, user: { role: 'SUPER_ADMIN', isActive: true } },
     });
     if (count === 0) {
@@ -415,6 +438,8 @@ function pick(row: EditableRow): EditableRow {
  */
 export async function hasUsableSigningKey(keys: unknown): Promise<boolean> {
   if (!Array.isArray(keys)) return false;
+  // jose rejects the whole set when any entry is not a JSON object.
+  if (!keys.every((k) => !!k && typeof k === 'object' && !Array.isArray(k))) return false;
   const allowed: readonly string[] = ALLOWED_ID_TOKEN_ALGS;
   for (const k of keys.slice(0, 50)) {
     if (!k || typeof k !== 'object') continue;

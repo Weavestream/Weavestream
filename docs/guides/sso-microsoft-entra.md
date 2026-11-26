@@ -97,8 +97,9 @@ Select **Test connection**. It checks, from the Weavestream server, that:
 
 - the issuer answers with a discovery document,
 - the document names exactly the issuer you entered,
-- the sign-in and token addresses use https, and
-- the provider's signing keys can be fetched.
+- the sign-in and token addresses use https,
+- the provider's signing keys can be fetched, and
+- this deployment can finish a sign-in (`API_URL` is under the same origin as `APP_URL`).
 
 It does not sign anyone in, and it **cannot** check that the callback URL is registered in Entra. That is what step 2 was for. The test only reaches public internet addresses.
 

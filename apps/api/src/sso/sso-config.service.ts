@@ -122,10 +122,15 @@ export class SsoConfigService {
     return `${this.env.values.API_URL.replace(/\/+$/, '')}${SSO_CALLBACK_PATH}`;
   }
 
-  async get(): Promise<SsoResolvedConfig> {
+  /**
+   * `fresh` skips the cache: a sign-in callback re-checks the configuration
+   * against the database itself, because another instance's save reaches
+   * this cache only after the TTL.
+   */
+  async get(opts: { fresh?: boolean } = {}): Promise<SsoResolvedConfig> {
     if (this.envManaged) return this.fromEnv();
     const now = Date.now();
-    if (this.cache && this.cache.expiresAt > now) return this.cache.value;
+    if (!opts.fresh && this.cache && this.cache.expiresAt > now) return this.cache.value;
     const row = await this.prisma.ssoSetting.findUnique({
       where: { id: SSO_SETTINGS_SINGLETON_ID },
     });
@@ -205,8 +210,7 @@ export class SsoConfigService {
    * SSO is off there (and local login cannot be turned off by it).
    */
   private usable(configured: boolean): boolean {
-    const v = this.env.values;
-    const sameOrigin = originOf(v.API_URL) === originOf(v.APP_URL);
+    const sameOrigin = this.sameOrigin();
     if (configured && !sameOrigin && !this.warnedSplitHost) {
       this.warnedSplitHost = true;
       this.logger.warn(
@@ -214,6 +218,12 @@ export class SsoConfigService {
       );
     }
     return configured && sameOrigin;
+  }
+
+  /** True when `API_URL` and `APP_URL` share an origin, which sign-in needs. */
+  sameOrigin(): boolean {
+    const v = this.env.values;
+    return originOf(v.API_URL) === originOf(v.APP_URL);
   }
 }
 

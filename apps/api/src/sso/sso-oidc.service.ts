@@ -111,8 +111,8 @@ export class SsoOidcService {
    * verification against one snapshot, so a settings change in between can
    * never mix two providers' endpoints, keys or client credentials.
    */
-  async snapshot(): Promise<OidcSnapshot> {
-    const c = await this.config.get();
+  async snapshot(opts: { fresh?: boolean } = {}): Promise<OidcSnapshot> {
+    const c = await this.config.get(opts);
     const cfg = configuredFrom(c);
     const policy: SsoFlowPolicy = {
       trustIdpMfa: c.trustIdpMfa,

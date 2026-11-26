@@ -44,7 +44,9 @@ const COMPLETE: Row = {
   clientSecretCiphertext: `enc(${SECRET_A})`,
 };
 
-function make(opts: { row?: Row | null; envManaged?: boolean; superAdmins?: number; envValues?: Row } = {}) {
+function make(
+  opts: { row?: Row | null; envManaged?: boolean; superAdmins?: number; envValues?: Row; sameOrigin?: boolean } = {},
+) {
   let state: Row | null = opts.row === undefined ? null : opts.row;
   const log = jest.fn(async (_entry: unknown) => undefined);
   const audit = { log, logWithClient: jest.fn(async (_tx: unknown, entry: unknown) => log(entry)) };
@@ -69,7 +71,7 @@ function make(opts: { row?: Row | null; envManaged?: boolean; superAdmins?: numb
       const saved = state;
       const audited = audit.log.mock.calls.length;
       try {
-        return await fn(prisma);
+        return await fn(tx);
       } catch (err) {
         state = saved;
         audit.log.mock.calls.splice(audited);
@@ -77,6 +79,9 @@ function make(opts: { row?: Row | null; envManaged?: boolean; superAdmins?: numb
       }
     }),
   };
+  // The transaction client: the same delegates, but its own identity count,
+  // so a query on the root client (another pooled connection) shows up.
+  const tx = { ...prisma, userIdentity: { count: jest.fn(async () => opts.superAdmins ?? 0) } };
   const crypto = {
     encrypt: jest.fn((v: string) => `enc(${v})`),
     // A blob under a retired key reads `old(...)`: re-wrapped on save. `dead(...)` no key can read.
@@ -89,6 +94,7 @@ function make(opts: { row?: Row | null; envManaged?: boolean; superAdmins?: numb
     envManaged: opts.envManaged ?? false,
     envKeysSet: jest.fn(() => (opts.envManaged ? ['SSO_OIDC_ISSUER', 'SSO_OIDC_CLIENT_SECRET'] : [])),
     callbackUrl: jest.fn(() => 'https://wiki.example.test/api/v1/auth/sso/callback'),
+    sameOrigin: jest.fn(() => opts.sameOrigin ?? true),
     invalidate: jest.fn(),
     decryptSecret: jest.fn((blob: string | null) => (blob && !blob.startsWith('dead(') ? 'plain' : null)),
     get: jest.fn(async () => ({
@@ -128,7 +134,19 @@ function make(opts: { row?: Row | null; envManaged?: boolean; superAdmins?: numb
         meta,
       ),
   };
-  return { svc: api, prisma, audit, crypto, config, row: () => state };
+  return {
+    svc: api,
+    prisma,
+    tx,
+    audit,
+    crypto,
+    config,
+    row: () => state,
+    /** Another administrator's save, committed outside this service. */
+    setRow: (r: Row) => {
+      state = r;
+    },
+  };
 }
 
 const auditAfter = (m: ReturnType<typeof make>) =>
@@ -270,7 +288,18 @@ describe('SsoSettingsService.update', () => {
       await m.svc.update(ACTOR, { providerName: 'Contoso' }, META);
       expect(m.prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(m.prisma.$queryRaw).toHaveBeenCalledTimes(1);
-      expect(m.audit.logWithClient).toHaveBeenCalledWith(m.prisma, expect.objectContaining({ action: 'settings.sso.change' }));
+      expect(m.audit.logWithClient).toHaveBeenCalledWith(m.tx, expect.objectContaining({ action: 'settings.sso.change' }));
+    });
+
+    it('answers with the revision this save wrote, not a later save by someone else', async () => {
+      const m = make({ row: COMPLETE });
+      m.config.invalidate.mockImplementationOnce(() => {
+        // Another administrator commits right after this save.
+        m.setRow({ ...m.row()!, providerName: 'Theirs', updatedAt: new Date('2030-01-01T00:00:00Z') });
+      });
+      const out = await m.svc.update(ACTOR, { providerName: 'Mine' }, META);
+      expect(out.providerName).toBe('Mine');
+      expect(out.updatedAt).not.toBe('2030-01-01T00:00:00.000Z');
     });
 
     it('maps a concurrent first insert (P2002) to 409 and does not invalidate the cache', async () => {
@@ -344,9 +373,11 @@ describe('SsoSettingsService.update', () => {
       const err = await m.svc.update(ACTOR, { localLoginEnabled: false }, META).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ConflictException);
       expect((err as Error).message).toMatch(/no active super admin has linked/);
-      expect(m.prisma.userIdentity.count).toHaveBeenCalledWith({
+      // On the transaction's connection, never the root client.
+      expect(m.tx.userIdentity.count).toHaveBeenCalledWith({
         where: { issuer: ISSUER, user: { role: 'SUPER_ADMIN', isActive: true } },
       });
+      expect(m.prisma.userIdentity.count).not.toHaveBeenCalled();
       expect(m.prisma.ssoSetting.update).not.toHaveBeenCalled();
     });
 
@@ -370,13 +401,13 @@ describe('SsoSettingsService.update', () => {
     it('does not apply while SSO is off (password login cannot be refused then)', async () => {
       const m = make({ row: EMPTY, superAdmins: 0 });
       await m.svc.update(ACTOR, { localLoginEnabled: false }, META);
-      expect(m.prisma.userIdentity.count).not.toHaveBeenCalled();
+      expect(m.tx.userIdentity.count).not.toHaveBeenCalled();
     });
 
     it('is not consulted when local login stays on', async () => {
       const m = make({ row: COMPLETE, superAdmins: 0 });
       await m.svc.update(ACTOR, { providerName: 'Contoso' }, META);
-      expect(m.prisma.userIdentity.count).not.toHaveBeenCalled();
+      expect(m.tx.userIdentity.count).not.toHaveBeenCalled();
     });
   });
 
@@ -502,6 +533,32 @@ describe('SsoSettingsService.test', () => {
     });
     const r = await make().svc.test(ACTOR, META, { issuer: ISSUER });
     expect(r).toMatchObject({ ok: false, jwksReachable: false });
+  });
+
+  it('fails when the key set is served with a status other than 200, as sign-in does', async () => {
+    scripted({
+      '/.well-known/openid-configuration': () => json(DISCOVERY),
+      '/keys': () => json({ keys: [RSA_KEY] }, 203),
+    });
+    expect(await make().svc.test(ACTOR, META, { issuer: ISSUER })).toMatchObject({ ok: false, jwksReachable: false });
+  });
+
+  it('fails when any key set entry is not an object, as sign-in rejects the whole set', async () => {
+    scripted({
+      '/.well-known/openid-configuration': () => json(DISCOVERY),
+      '/keys': () => json({ keys: [RSA_KEY, null] }),
+    });
+    expect(await make().svc.test(ACTOR, META, { issuer: ISSUER })).toMatchObject({ ok: false, jwksReachable: false });
+  });
+
+  it('fails when this deployment cannot finish a sign-in (API and web on different origins)', async () => {
+    scripted({
+      '/.well-known/openid-configuration': () => json(DISCOVERY),
+      '/keys': () => json({ keys: [RSA_KEY] }),
+    });
+    const r = await make({ sameOrigin: false }).svc.test(ACTOR, META, { issuer: ISSUER });
+    expect(r).toMatchObject({ ok: false, discoveryReachable: true, jwksReachable: true });
+    expect(r.message).toMatch(/different origins/);
   });
 
   it('accepts a P-256 signing key', async () => {

@@ -1061,6 +1061,16 @@ describe('SsoService', () => {
       expect(m.auth.issueSession).not.toHaveBeenCalled();
     });
 
+    it('re-checks the configuration from the database after the exchange, not from the cache', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      await callback(m);
+      // A save on another instance reaches this cache only after its TTL.
+      expect(m.oidc.snapshot).toHaveBeenLastCalledWith({ fresh: true });
+      expect(m.oidc.snapshot.mock.invocationCallOrder.at(-1)!).toBeGreaterThan(
+        m.oidc.exchangeCode.mock.invocationCallOrder[0]!,
+      );
+    });
+
     it('decides MFA trust and linking by the rules the flow started under', async () => {
       // The live settings would trust provider MFA; the flow's snapshot does not.
       const m = make({ env: { SSO_TRUST_IDP_MFA: true }, claims: { amr: ['pwd', 'mfa'] }, linked: { id: 'i-1', user: USER } });

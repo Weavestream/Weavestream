@@ -189,6 +189,13 @@ describe('SsoConfigService: caching', () => {
     expect(prisma.ssoSetting.findUnique).toHaveBeenCalledTimes(1);
   });
 
+  it('reads the database on a fresh get, inside the TTL too', async () => {
+    const { svc, prisma } = make();
+    await svc.get();
+    await svc.get({ fresh: true });
+    expect(prisma.ssoSetting.findUnique).toHaveBeenCalledTimes(2);
+  });
+
   it('re-reads after the TTL expires', async () => {
     jest.useFakeTimers();
     const { svc, prisma } = make();

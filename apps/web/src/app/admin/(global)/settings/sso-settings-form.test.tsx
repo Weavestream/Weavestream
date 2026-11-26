@@ -262,6 +262,34 @@ describe('test connection', () => {
     renderForm();
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
   });
+
+  it('clears a result when Reset puts the saved issuer back', async () => {
+    renderForm(CONFIGURED);
+    type('Issuer URL', 'https://login.example.test/other/v2.0');
+    await click('Test connection');
+    expect(screen.getByText(/Connected/)).toBeInTheDocument();
+    await click('Reset');
+    expect(screen.queryByText(/Connected/)).not.toBeInTheDocument();
+  });
+
+  it('reports a network failure and lets you test again', async () => {
+    apiFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    renderForm(CONFIGURED);
+    await click('Test connection');
+    expect(screen.getByText('Could not run the connection test.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled();
+  });
+});
+
+describe('save', () => {
+  it('reports a network failure and lets you save again', async () => {
+    renderForm(CONFIGURED);
+    type('Provider name', 'Fabrikam');
+    apiFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await click('Save single sign-on settings');
+    expect(screen.getByText('Could not save single sign-on settings.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save single sign-on settings' })).toBeEnabled();
+  });
 });
 
 describe('validation messages (the same shared rules as the server)', () => {
