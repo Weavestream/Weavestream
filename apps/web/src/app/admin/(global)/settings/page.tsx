@@ -34,7 +34,8 @@ export default async function SettingsPage({
       getSettings(),
       getEmailSettings(),
       getAiSettings(),
-      getSsoSettings(),
+      // Sign-in policy is SUPER_ADMIN-only (the API refuses everyone else).
+      me.role === 'SUPER_ADMIN' ? getSsoSettings() : Promise.resolve(null),
       getIntegrationPriority(),
       getPasswordAccessPolicy(),
     ]);
@@ -52,7 +53,7 @@ export default async function SettingsPage({
       <PageBody>
         <Panel noPad fillHeight>
           <SettingsTabs
-            initialTab={resolveSettingsTab(sp.tab)}
+            initialTab={resolveSettingsTab(sp.tab, { sso: ssoSettings !== null })}
             settings={settings}
             emailSettings={emailSettings}
             aiSettings={aiSettings}

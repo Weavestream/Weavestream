@@ -85,7 +85,7 @@ See [Managing Passwords](/guides/managing-passwords/#setting-a-global-password-a
 
 ## Single Sign-On
 
-**Admin → Settings → Single sign-on** sets up sign-in with Microsoft Entra ID or another OpenID Connect provider without any environment variables. Saving needs step-up authentication. For a full walkthrough, see [Set up Microsoft Entra single sign-on](/guides/sso-microsoft-entra/).
+**Admin → Settings → Single sign-on** sets up sign-in with Microsoft Entra ID or another OpenID Connect provider without any environment variables. Only a `SUPER_ADMIN` sees this tab: it decides who can sign in and whether the provider's MFA replaces Weavestream's, so `SETTINGS_MANAGE` alone is not enough. Saving needs step-up authentication. For a full walkthrough, see [Set up Microsoft Entra single sign-on](/guides/sso-microsoft-entra/).
 
 | Field | What it does |
 |---|---|

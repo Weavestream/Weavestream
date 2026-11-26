@@ -80,7 +80,8 @@ export function SettingsTabs({
   settings: Settings;
   emailSettings: EmailSettings;
   aiSettings: AiSettings;
-  ssoSettings: SsoSettings;
+  /** Null when the viewer is not a SUPER_ADMIN: the tab is hidden. */
+  ssoSettings: SsoSettings | null;
   integrationPriority?: IntegrationPriorityDto | null;
   passwordAccessPolicy?: PasswordAccessPolicy | null;
   currentUserEmail: string;
@@ -122,7 +123,7 @@ export function SettingsTabs({
           overflowX: 'auto',
         }}
       >
-        {TABS.map((t) => {
+        {TABS.filter((t) => t.id !== 'sso' || ssoSettings).map((t) => {
           const active = t.id === tab;
           return (
             <button
@@ -179,7 +180,7 @@ export function SettingsTabs({
           />
         )}
         {tab === 'ai' && <AiSettingsForm initial={aiSettings} />}
-        {tab === 'sso' && <SsoSettingsForm initial={ssoSettings} />}
+        {tab === 'sso' && ssoSettings && <SsoSettingsForm initial={ssoSettings} />}
         {tab === 'integrations' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 32 }}>
             {integrationPriority && <IntegrationPriorityList initial={integrationPriority.order} />}

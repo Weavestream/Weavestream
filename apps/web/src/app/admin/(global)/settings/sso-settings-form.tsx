@@ -10,6 +10,7 @@ import {
   type SsoSettingsField,
   type SsoTestResult,
 } from '@weavestream/shared';
+import { copyToClipboard } from '@weavestream/shared/browser';
 import { apiFetch } from '../../../../lib/api';
 import {
   Btn,
@@ -161,12 +162,11 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
   }
 
   async function copyCallback() {
-    try {
-      await navigator.clipboard.writeText(initial.callbackUrl);
-      toast.push('Callback URL copied.', 'ok');
-    } catch {
-      toast.push('Could not copy. Select the URL and copy it manually.', 'danger');
-    }
+    const ok = await copyToClipboard(initial.callbackUrl);
+    toast.push(
+      ok ? 'Callback URL copied.' : 'Could not copy. Select the URL and copy it manually.',
+      ok ? 'ok' : 'danger',
+    );
   }
 
   function reset() {

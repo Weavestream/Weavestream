@@ -7,6 +7,10 @@ import { SsoSettingsForm } from './sso-settings-form';
 
 const apiFetch = jest.fn();
 jest.mock('../../../../lib/api', () => ({ apiFetch: (...args: unknown[]) => apiFetch(...args) }));
+const copyToClipboard = jest.fn(async (_text: string) => true);
+jest.mock('@weavestream/shared/browser', () => ({
+  copyToClipboard: (text: string) => copyToClipboard(text),
+}));
 
 const TENANT = '11111111-2222-3333-4444-555555555555';
 const CALLBACK = 'https://wiki.example.test/api/v1/auth/sso/callback';
@@ -179,14 +183,20 @@ describe('client secret is write-only', () => {
 
 describe('callback URL', () => {
   it('is shown read-only and copyable', async () => {
-    const writeText = jest.fn(async () => undefined);
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     renderForm();
     const input = screen.getByLabelText('Callback URL');
     expect(input).toHaveValue(CALLBACK);
     expect(input).toHaveAttribute('readonly');
     await click('Copy');
-    expect(writeText).toHaveBeenCalledWith(CALLBACK);
+    expect(copyToClipboard).toHaveBeenCalledWith(CALLBACK);
+    expect(await screen.findByText('Callback URL copied.')).toBeInTheDocument();
+  });
+
+  it('says so when the copy fails', async () => {
+    copyToClipboard.mockResolvedValueOnce(false);
+    renderForm();
+    await click('Copy');
+    expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
   });
 });
 
