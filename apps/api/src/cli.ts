@@ -151,9 +151,10 @@ async function pruneAssetVersionsCommand(
     });
     total += r.deleted;
     cutoff = r.cutoff;
-    // Stop only on an empty batch: a concurrent delete (the per-asset cap,
-    // another prune) can make a batch short while eligible rows remain.
-    if (r.deleted === 0) break;
+    // Stop only when the scan finds nothing: a concurrent delete (the
+    // per-asset cap, another prune) can make a batch delete fewer rows, or
+    // none, while eligible rows remain.
+    if (r.eligible === 0) break;
   }
   console.log(
     `Deleted ${total} asset versions created before ${cutoff.toISOString()} (first and latest of each asset kept).`,

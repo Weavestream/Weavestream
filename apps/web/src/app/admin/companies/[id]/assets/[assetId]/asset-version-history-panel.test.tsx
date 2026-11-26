@@ -286,6 +286,37 @@ describe('AssetVersionHistoryPanel values', () => {
 });
 
 describe('AssetVersionHistoryPanel restore', () => {
+  it('drops an older-page response that arrives after a restore restarted the list', async () => {
+    let releaseOld: (v: unknown) => void = () => {};
+    let listCalls = 0;
+    const v3 = summary({ version: 3, changedFields: [HOST], changeReason: 'restore from v2' });
+    apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (init?.method === 'POST') return { ok: true };
+      const detail = path.match(/\/versions\/(\d+)$/);
+      if (detail) return { ok: true, data: details[Number(detail[1])] ?? { ...details[2]!, ...v3 } };
+      if (path.includes('cursor=2')) {
+        // The older page is still in flight when the restore reloads.
+        return new Promise((resolve) => {
+          releaseOld = resolve;
+        });
+      }
+      listCalls += 1;
+      return listCalls === 1
+        ? { ok: true, data: { fields, items: [summaries[0]!], nextCursor: 2 } }
+        : { ok: true, data: { fields, items: [v3, summaries[0]!], nextCursor: null } };
+    });
+    await open();
+    fireEvent.click(screen.getByText('Load older versions'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Restore this Hostname from version 2' }));
+    await screen.findByRole('group', { name: 'Version 3' });
+
+    releaseOld({ ok: true, data: { fields, items: [summaries[1]!], nextCursor: 9 } });
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith(`${BASE}?limit=20&cursor=2`));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole('group', { name: 'Version 1' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Load older versions')).not.toBeInTheDocument();
+  });
+
   it('per-field restore confirms with a forward-only note, posts the field id only, then reloads', async () => {
     serve();
     await open();

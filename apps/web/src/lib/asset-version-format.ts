@@ -1,4 +1,4 @@
-import type { AssetVersionFieldMeta } from '@weavestream/shared';
+import { tiptapToPlaintext, type AssetVersionFieldMeta } from '@weavestream/shared';
 
 /** Longest text shown for one captured value before it is cut with an ellipsis. */
 export const VERSION_VALUE_MAX_CHARS = 400;
@@ -7,16 +7,6 @@ function clip(text: string): string {
   return text.length > VERSION_VALUE_MAX_CHARS
     ? `${text.slice(0, VERSION_VALUE_MAX_CHARS)}…`
     : text;
-}
-
-/** Text content of a ProseMirror document (RICH_TEXT values), no markup. */
-function richTextToPlain(node: unknown): string {
-  if (typeof node === 'string') return node;
-  if (!node || typeof node !== 'object') return '';
-  const n = node as { text?: unknown; content?: unknown };
-  if (typeof n.text === 'string') return n.text;
-  if (!Array.isArray(n.content)) return '';
-  return n.content.map(richTextToPlain).filter(Boolean).join(' ');
 }
 
 type Choice = { slug: string; label?: string };
@@ -65,7 +55,11 @@ export function formatVersionValue(
       return names.length > 0 ? clip(names.join(', ')) : null;
     }
     case 'RICH_TEXT': {
-      const plain = richTextToPlain(value).trim();
+      // The shared extractor (mentions and links show their labels). A
+      // legacy plain-string value is shown as it is. One line in the panel.
+      const plain = (typeof value === 'string' ? value : tiptapToPlaintext(value))
+        .replace(/\s+/g, ' ')
+        .trim();
       return plain ? clip(plain) : null;
     }
     case 'VAULTWARDEN_LINK': {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState, useTransition } from 'react';
+import { useCallback, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { problemMessage } from '@weavestream/shared';
 import type {
@@ -105,6 +105,9 @@ export function AssetVersionHistoryPanel({
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [details, setDetails] = useState<Record<number, DetailState>>({});
   const [shown, setShown] = useState<Record<number, boolean>>({});
+  // Bumped when the list starts over (after a restore): a page request from
+  // before that must not append to, or move the cursor of, the new list.
+  const listGeneration = useRef(0);
 
   const base = `/companies/${companyId}/assets/${assetId}/versions`;
 
@@ -120,11 +123,13 @@ export function AssetVersionHistoryPanel({
 
   const loadPage = useCallback(
     async (cursor: number | null) => {
+      const generation = listGeneration.current;
       setLoading(true);
       setError(null);
       const qs = `?limit=${PAGE_SIZE}${cursor !== null ? `&cursor=${cursor}` : ''}`;
       // apiFetch re-throws network failures: shown as a load error.
       const res = await apiFetch<AssetVersionList>(`${base}${qs}`).catch(() => null);
+      if (generation !== listGeneration.current) return;
       setLoading(false);
       if (!res?.ok || !res.data) {
         setError((res && problemMessage(res.problem)) ?? 'Could not load version history');
@@ -176,6 +181,7 @@ export function AssetVersionHistoryPanel({
     }
     toast.push(`Restored ${what} from v${version}`, 'ok');
     // Start over so the new top version shows; the page itself refreshes too.
+    listGeneration.current += 1;
     setItems([]);
     setDetails({});
     setShown({});

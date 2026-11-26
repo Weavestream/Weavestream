@@ -116,6 +116,8 @@ function makeWorld() {
   const rawCalls: RawCall[] = [];
   const liveUploads = new Set<string>([UPLOAD]);
   const liveTags = new Set<string>([TAG]);
+  // Layouts the next full asset reads return, in order (a concurrent layout save).
+  const layoutReads: unknown[] = [];
   type A = {
     id: string;
     companyId: string;
@@ -168,7 +170,11 @@ function makeWorld() {
         if (!row) return null;
         if (args.include) {
           // Copies, like a real read: a later concurrent write must not alias into this snapshot.
-          return { ...row, assetLayout: LAYOUT_ROW, fieldValues: valuesFor(row.id).map((v) => ({ ...v })) };
+          return {
+            ...row,
+            assetLayout: layoutReads.shift() ?? LAYOUT_ROW,
+            fieldValues: valuesFor(row.id).map((v) => ({ ...v })),
+          };
         }
         if (args.select && 'assetLayout' in (args.select as object)) {
           return { id: row.id, assetLayout: LAYOUT_ROW };
@@ -291,14 +297,15 @@ function makeWorld() {
         // params: fieldId, assetId, companyId, fieldId[, version]
         const [fieldId, assetId, companyId] = call.params as [string, string, string];
         const only = call.params[4] as number | undefined;
-        const out = new Set<string>();
+        // `->`: typed JSON values, as the driver parses them (a number stays a number).
+        const out = new Map<string, unknown>();
         for (const v of versions) {
           if (v.assetId !== assetId || v.companyId !== companyId) continue;
           if (only !== undefined && v.version !== only) continue;
           const values = v['fieldValues'] as Record<string, unknown>;
-          if (fieldId in values) out.add(String(values[fieldId]));
+          if (fieldId in values) out.set(JSON.stringify(values[fieldId]), values[fieldId]);
         }
-        return [...out].map((x) => ({ v: x }));
+        return [...out.values()].map((x) => ({ v: x }));
       }
       return [];
     }),
@@ -374,7 +381,16 @@ function makeWorld() {
       return cb(tx);
     }),
   };
-  const audit = { log: jest.fn().mockResolvedValue(undefined), logWithClient: jest.fn() };
+  // `logWithClient` returns the written row, like the real one; `dispatch` runs hooks (alerts).
+  const audit = {
+    log: jest.fn().mockResolvedValue(undefined),
+    logWithClient: jest.fn(async (_tx: unknown, e: Record<string, unknown>) => ({
+      id: `al-${++seq}`,
+      createdAt: new Date(),
+      ...e,
+    })),
+    dispatch: jest.fn(),
+  };
   const searchIndex = { upsertAsset: jest.fn().mockResolvedValue(undefined) };
   const service = new AssetsService(
     prisma as never,
@@ -390,6 +406,7 @@ function makeWorld() {
   jest.spyOn(service, 'get').mockImplementation(async (_a, _c, id) => ({ id }) as never);
   return {
     service,
+    prisma,
     tx,
     audit,
     assets,
@@ -398,6 +415,7 @@ function makeWorld() {
     rawCalls,
     liveUploads,
     liveTags,
+    layoutReads,
     /** Run `fn` between update()'s pre-read and its transaction (a concurrent commit). */
     beforeTx: (fn: () => void) => {
       beforeTransaction = fn;
@@ -606,6 +624,51 @@ describe('asset version history: restore', () => {
     });
     expect(JSON.stringify(call)).not.toContain('rack 4');
     expect(tx.assetFieldValue.upsert).toHaveBeenCalled();
+  });
+
+  it('fires the asset-update alert hooks for a restore only after its transaction commits', async () => {
+    const { service, audit, prisma, tx, id } = await edited();
+    audit.dispatch.mockClear();
+    let committed = false;
+    prisma.$transaction.mockImplementationOnce(async (cb: (c: unknown) => Promise<unknown>) => {
+      const out = await cb(tx);
+      expect(audit.dispatch).not.toHaveBeenCalled();
+      committed = true;
+      return out;
+    });
+    await service.restoreVersion(staff, CO, id, 1, meta, [F_NOTES]);
+    expect(committed).toBe(true);
+    expect(audit.dispatch).toHaveBeenCalledTimes(1);
+    expect(audit.dispatch.mock.calls[0]![0]).toMatchObject({ action: 'asset.update', entityId: id });
+  });
+
+  it('a restore that changes nothing dispatches no alert', async () => {
+    const { service, audit, id } = await edited();
+    audit.dispatch.mockClear();
+    await service.restoreVersion(staff, CO, id, 2, meta);
+    expect(audit.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a field restore when the slug now belongs to a field that replaced it', async () => {
+    const w = await edited();
+    const F_NEW = '12000000-0000-4000-8000-0000000000e9';
+    const replaced = {
+      ...LAYOUT_ROW,
+      fields: [
+        ...LAYOUT_ROW.fields.map((f) =>
+          (f as { id?: string }).id === F_NOTES ? { ...f, archivedAt: new Date() } : f,
+        ),
+        field({ id: F_NEW, slug: 'notes', name: 'Notes', fieldType: 'TEXTAREA', position: 7, visibleToClients: false }),
+      ],
+    };
+    // The restore reads the layout it validated against, then a layout save
+    // archives Notes and adds a new field under the same slug before the write.
+    w.layoutReads.push(LAYOUT_ROW, replaced);
+    await expect(w.service.restoreVersion(staff, CO, w.id, 1, meta, [F_NOTES])).rejects.toThrow(
+      /layout changed/,
+    );
+    expect(w.versions).toHaveLength(2);
+    expect(w.tx.assetFieldValue.upsert.mock.calls.some((c) => JSON.stringify(c).includes(F_NEW))).toBe(false);
   });
 
   it('per-field restore does not let the primary field re-derive a custom asset name', async () => {
@@ -929,6 +992,17 @@ describe('asset version history: redaction (erasure)', () => {
     await w.service.redactVersions(staff, CO, w.id, { fieldId: F_HOST }, meta);
     expect(w.versions[0]!['name']).toBe('');
     expect(w.versions[1]!['name']).toBe('');
+  });
+
+  it('reads the redacted value as typed JSON and matches a numeric name as JavaScript wrote it', async () => {
+    const w = await history();
+    // JavaScript names the value 1e-7; Postgres would print it as 0.0000001.
+    (w.versions[0]!['fieldValues'] as Record<string, unknown>)[F_HOST] = 1e-7;
+    Object.assign(w.versions[0]!, { name: '1e-7' });
+    await w.service.redactVersions(staff, CO, w.id, { fieldId: F_HOST }, meta);
+    expect(w.versions[0]!['name']).toBe('');
+    const select = w.rawCalls.find((c) => c.text.includes('SELECT DISTINCT field_values'))!;
+    expect(select.text).toMatch(/SELECT DISTINCT field_values -> \$1::text AS v/);
   });
 
   it('scrubs a name that outlived its field (primary field cleared, name kept)', async () => {

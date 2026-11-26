@@ -36,6 +36,18 @@ describe('formatVersionValue', () => {
     expect(formatVersionValue(f('TEXTAREA'), 'x'.repeat(500))!.length).toBe(401);
   });
 
+  it('shows mention labels, so a mention-only value is not empty', () => {
+    const doc = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'mention', attrs: { id: 'a-1', label: 'core-sw-01' } }] },
+        { type: 'paragraph', content: [{ type: 'text', text: 'second' }] },
+      ],
+    };
+    expect(formatVersionValue(f('RICH_TEXT'), doc)).toBe('core-sw-01 second');
+    expect(formatVersionValue(f('RICH_TEXT'), 'legacy text')).toBe('legacy text');
+  });
+
   it('prefers a vault link label over its url', () => {
     expect(formatVersionValue(f('VAULTWARDEN_LINK'), { url: 'https://v', label: 'Root' })).toBe('Root');
   });

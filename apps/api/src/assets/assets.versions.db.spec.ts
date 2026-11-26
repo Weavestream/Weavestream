@@ -87,7 +87,7 @@ describeIfDb('asset_versions (DB integration)', () => {
         for (;;) {
           const r = await pruneAssetVersions(tx, { olderThanDays: 30, dryRun: false, limit: 1 });
           steps.push(r.deleted);
-          if (r.deleted < 1) break;
+          if (r.eligible === 0) break;
         }
         const rows = await tx.assetVersion.findMany({
           where: { assetId: ASSET, companyId: COMPANY },
@@ -169,6 +169,40 @@ describeIfDb('asset_versions (DB integration)', () => {
     expect(after[2]!.redactedAt).toBeNull();
     expect(JSON.stringify(after)).not.toContain('value-1');
     expect(audit.logWithClient.mock.calls[0]![1].after).toMatchObject({ versionsRedacted: 1, namesRedacted: 2 });
+  });
+
+  it('field redaction matches a numeric name as JavaScript derived it, not as Postgres prints it', async () => {
+    const asset3 = 'cb200000-0000-4000-8000-00000000b003';
+    await prisma.asset.create({
+      data: { id: asset3, companyId: COMPANY, assetLayoutId: LAYOUT, name: '1e-7' },
+    });
+    for (const r of [
+      { version: 1, name: '1e-7', fieldValues: { [FIELD]: 1e-7 } },
+      { version: 2, name: 'Renamed', fieldValues: {} },
+    ]) {
+      await prisma.assetVersion.create({ data: { assetId: asset3, companyId: COMPANY, ...r } });
+    }
+    // The mismatch the typed read avoids: text extraction prints the number differently.
+    const printed = await prisma.$queryRaw<Array<{ t: string }>>`SELECT field_values ->> ${FIELD}::text AS t
+      FROM asset_versions WHERE asset_id = ${asset3}::uuid AND version = 1`;
+    expect(printed[0]!.t).not.toBe('1e-7');
+    const audit = { log: jest.fn(), logWithClient: jest.fn() };
+    const service = new AssetsService(
+      prisma, audit as never, new FieldTypesRegistry() as never,
+      {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
+    );
+    await service.redactVersions(
+      { id: 'cb200000-0000-4000-8000-0000000000a1', role: 'SUPER_ADMIN' } as never,
+      COMPANY,
+      asset3,
+      { fieldId: FIELD },
+      { ip: null, userAgent: null } as never,
+    );
+    const after = await prisma.assetVersion.findMany({
+      where: { assetId: asset3, companyId: COMPANY },
+      orderBy: { version: 'asc' },
+    });
+    expect(after.map((v) => v.name)).toEqual(['', 'Renamed']);
   });
 
   it('removes a JSON key from every version of the asset only', async () => {

@@ -5,7 +5,10 @@ export const ASSET_VERSION_RETENTION_MAX_DAYS = 3650;
 
 export interface PruneAssetVersionsResult {
   cutoff: Date;
-  /** Rows that are older than the cutoff and not protected. */
+  /**
+   * Rows that are older than the cutoff and not protected. For a batch
+   * (`limit`), the rows this batch selected: 0 means the scan is exhausted.
+   */
   eligible: number;
   /** Rows actually deleted (0 for a dry run). */
   deleted: number;
@@ -51,12 +54,18 @@ export async function pruneAssetVersions(
   if (opts.limit !== undefined) {
     if (!Number.isInteger(opts.limit) || opts.limit < 1) throw new RangeError('limit must be a positive integer');
     // Deleting middle rows never changes an asset's first or latest version,
-    // so batches can run one after another with the same filter.
+    // so batches can run one after another with the same filter. Select,
+    // then delete: a concurrent delete can empty this batch's DELETE while
+    // other rows stay eligible, so the caller stops on an empty selection,
+    // not on zero deleted.
+    const ids = (
+      await prisma.$queryRaw<Array<{ id: string }>>`
+        SELECT v.id FROM asset_versions v WHERE ${protectedFilter} LIMIT ${opts.limit}`
+    ).map((r) => r.id);
+    if (ids.length === 0) return { cutoff, eligible: 0, deleted: 0 };
     const deleted = await prisma.$executeRaw`
-      DELETE FROM asset_versions WHERE id IN (
-        SELECT v.id FROM asset_versions v WHERE ${protectedFilter} LIMIT ${opts.limit}
-      )`;
-    return { cutoff, eligible: deleted, deleted };
+      DELETE FROM asset_versions WHERE id = ANY(${ids}::uuid[])`;
+    return { cutoff, eligible: ids.length, deleted };
   }
   const deleted = await prisma.$executeRaw`
     DELETE FROM asset_versions v WHERE ${protectedFilter}`;

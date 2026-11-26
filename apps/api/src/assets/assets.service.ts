@@ -31,7 +31,7 @@ import type { FileFieldEntry } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
-import { AuditLogService, type AuditEntry } from '../audit/audit.service.js';
+import { AuditLogService, type AuditEntry, type PersistedAuditEntry } from '../audit/audit.service.js';
 import { FieldTypesRegistry } from '../field-types/field-types.registry.js';
 import { choices as choiceOptions } from '../field-types/strategies/choice.strategy.js';
 import { escapeLikePattern } from '../common/like-pattern.js';
@@ -536,6 +536,18 @@ function namePrefixes(v: string): string[] {
   return legacy === current ? [current] : [current, legacy];
 }
 
+/**
+ * Every asset name a primary-field value can have produced: the derivation
+ * `derivePrimaryName` applies now, plus the legacy string cut. Redaction
+ * reads the value as typed JSON and runs it through this, so a number is
+ * matched as JavaScript wrote it (`1e-7`), not as Postgres prints it.
+ */
+function derivedNames(v: unknown): string[] {
+  if (typeof v === 'string') return namePrefixes(v);
+  if (typeof v === 'number' || typeof v === 'boolean') return [String(v)];
+  return [];
+}
+
 /** Referenced ids in a restore, each with the name of its field. */
 interface RestoreReferences {
   uploads: Map<string, string>;
@@ -574,6 +586,12 @@ interface UpdateOptions {
   exactName?: string;
   /** Set by `restoreVersion`: audit `asset.version.restored` in the same transaction. */
   restore?: { fromVersion: number; fields?: string[] };
+  /**
+   * Slug → the field id the caller resolved it to. The write re-reads the
+   * layout, so a field archived and replaced under the same slug in between
+   * would otherwise receive a value meant for the old one: refuse instead.
+   */
+  fieldIds?: Record<string, string>;
 }
 
 @Injectable()
@@ -1120,8 +1138,10 @@ export class AssetsService {
     input: UpdateAssetInput,
     meta: AuditMeta,
     options?: UpdateOptions,
-  ): Promise<void> {
-    await this.applyUpdate(actor, companyId, id, input, meta, tx, options);
+  ): Promise<PersistedAuditEntry> {
+    // The `asset.update` row, written in `tx`. Its hooks (alerts) have not
+    // run: the caller passes it to `audit.dispatch` after the commit.
+    return (await this.applyUpdate(actor, companyId, id, input, meta, tx, options))!;
   }
 
   private async applyUpdate(
@@ -1132,7 +1152,7 @@ export class AssetsService {
     meta: AuditMeta,
     client?: Prisma.TransactionClient,
     options?: UpdateOptions,
-  ): Promise<void> {
+  ): Promise<PersistedAuditEntry | null> {
     const db = client ?? this.prisma;
     const existing = await db.asset.findFirst({
       where: { id, companyId },
@@ -1146,6 +1166,12 @@ export class AssetsService {
       throw new BadRequestException('Cannot edit an archived asset — restore it first.');
 
     const layout = existing.assetLayout;
+    for (const [slug, fieldId] of Object.entries(options?.fieldIds ?? {})) {
+      const live = layout.fields.find((f) => f.slug === slug && f.archivedAt === null);
+      if (live?.id !== fieldId) {
+        throw new ConflictException('The layout changed while restoring. Reload and try again.');
+      }
+    }
     const incoming = input.fieldValues ?? {};
     const validated = this.validateValues(layout, incoming, actor.role, 'update');
 
@@ -1280,7 +1306,9 @@ export class AssetsService {
     };
     // A caller transaction owns the commit: the row goes in with it, so a
     // rollback leaves no audit of a write that never happened.
-    await (client ? this.audit.logWithClient(client, entry) : this.audit.log(entry));
+    if (client) return this.audit.logWithClient(client, entry);
+    await this.audit.log(entry);
+    return null;
   }
 
   // --------------------------------------------------------------------
@@ -1461,16 +1489,20 @@ export class AssetsService {
         // derived from the field is a second copy of it, and that copy can
         // outlive the field (clearing the primary field keeps the name), so
         // it is scrubbed in every version of this asset, not only these.
-        const erased = (
-          await tx.$queryRaw<Array<{ v: string | null }>>`SELECT DISTINCT field_values ->> ${fieldId}::text AS v
-            FROM asset_versions
-            WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
-              AND jsonb_exists(field_values, ${fieldId}::text)
-              ${versionFilter}`
-        )
-          .map((r) => r.v)
-          .filter((v): v is string => typeof v === 'string' && v !== '')
-          .flatMap(namePrefixes);
+        // Read as typed JSON (`->`, not `->>`): the name was derived in
+        // JavaScript, and Postgres prints a number differently (0.0000001
+        // for a value JavaScript wrote as 1e-7).
+        const erased = [
+          ...new Set(
+            (
+              await tx.$queryRaw<Array<{ v: unknown }>>`SELECT DISTINCT field_values -> ${fieldId}::text AS v
+                FROM asset_versions
+                WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
+                  AND jsonb_exists(field_values, ${fieldId}::text)
+                  ${versionFilter}`
+            ).flatMap((r) => derivedNames(r.v)),
+          ),
+        ].filter((name) => name !== '');
         affected = await tx.$executeRaw`UPDATE asset_versions
           SET field_values = field_values - ${fieldId}::text,
               redacted_at = now(),
@@ -1549,7 +1581,7 @@ export class AssetsService {
     // the live row. Redaction and every edit take the same lock, so a
     // redaction cannot commit between this read and the write (bringing a
     // scrubbed value back), and a concurrent rename is what gets pinned.
-    await this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       if (!(await lockAndSnapshotAsset(tx, companyId, id))) throw new NotFoundException();
       const existing = await tx.asset.findFirst({
         where: { id, companyId },
@@ -1611,6 +1643,7 @@ export class AssetsService {
 
       const currentById = new Map(existing.fieldValues.map((r) => [r.assetFieldId, r.value]));
       const fieldValues: Record<string, unknown> = {};
+      const fieldIds: Record<string, string> = {};
       const restoredNames: string[] = [];
       const refs: RestoreReferences = { uploads: new Map(), tags: new Map(), assets: new Map() };
       for (const fieldId of wantFieldIds) {
@@ -1621,6 +1654,7 @@ export class AssetsService {
         // new version's changedFields honest.
         if (sameAssetValue(currentById.get(fieldId), target)) continue;
         fieldValues[field.slug] = target;
+        fieldIds[field.slug] = field.id;
         restoredNames.push(field.name);
         collectReferences(refs, field, target);
       }
@@ -1636,9 +1670,9 @@ export class AssetsService {
       const nameChanged = wantName && existing.name !== v.name;
       if (nameChanged) restoredNames.unshift('name');
       // Already identical to that version: nothing to write or audit.
-      if (restoredNames.length === 0) return;
+      if (restoredNames.length === 0) return null;
 
-      await this.updateWithin(
+      return this.updateWithin(
         tx,
         actor,
         companyId,
@@ -1655,9 +1689,13 @@ export class AssetsService {
           // ones) are never stored in the reason.
           changeReason: restoreChangeReason(version, fields !== undefined),
           restore: { fromVersion: version, ...(fields ? { fields: restoredNames } : {}) },
+          fieldIds,
         },
       );
     });
+    // After the commit, as `update()` does: asset-update alerts fire for a
+    // restore too, and never for one that rolled back.
+    if (updated) this.audit.dispatch(updated);
     // Read after the commit (`update()` in a caller transaction cannot).
     return this.get(actor, companyId, id);
   }
@@ -3377,10 +3415,9 @@ export class AssetsService {
     const v = primary ? values[primary.slug] : undefined;
     if (v === null || v === undefined) return `Untitled ${layout.name}`;
     // By code points, as Postgres `left(…, 200)` counts: redaction matches a
-    // derived name with exactly that, and a UTF-16 cut could split a pair.
-    if (typeof v === 'string') return namePrefixes(v)[0]!;
-    if (typeof v === 'number' || typeof v === 'boolean') return String(v);
-    return `Untitled ${layout.name}`;
+    // derived name with exactly that (`derivedNames`), and a UTF-16 cut could
+    // split a pair.
+    return derivedNames(v)[0] ?? `Untitled ${layout.name}`;
   }
 
   private currentValuesAsMap(
