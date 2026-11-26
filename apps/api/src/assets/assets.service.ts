@@ -1442,6 +1442,15 @@ export class AssetsService {
       where: { assetId: id, companyId, version },
     });
     if (!v) throw new NotFoundException('version not found');
+    // A redacted value is gone, not empty: restoring it would overwrite the
+    // live value with nothing. A whole-version redaction (empty list) leaves
+    // nothing to restore; a per-field one rules out just those fields.
+    if (v.redactedAt !== null && v.redactedFields.length === 0) {
+      throw new BadRequestException(
+        'The values of this version were redacted, so it cannot be restored.',
+      );
+    }
+    const redacted = new Set(v.redactedFields);
 
     const readable = readableFieldsFor(existing.assetLayout.fields, actor.role);
     const readableById = new Map(readable.map((f) => [f.id, f]));
@@ -1462,11 +1471,15 @@ export class AssetsService {
       if (requested.length === 0 || !requested.every(valid)) {
         throw new BadRequestException('Unknown or empty restore field list.');
       }
+      if (requested.some((f) => redacted.has(f))) {
+        throw new BadRequestException('A redacted value cannot be restored.');
+      }
       wantName = requested.includes('name');
       wantFieldIds = requested.filter((f) => f !== 'name');
     } else {
       wantName = true;
-      wantFieldIds = readable.map((f) => f.id);
+      // Redacted fields keep their current value.
+      wantFieldIds = readable.map((f) => f.id).filter((f) => !redacted.has(f));
     }
 
     const currentById = new Map(existing.fieldValues.map((r) => [r.assetFieldId, r.value]));

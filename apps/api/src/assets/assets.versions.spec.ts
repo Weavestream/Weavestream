@@ -785,6 +785,31 @@ describe('asset version history: redaction (erasure)', () => {
     expect(valuesOf(w, 1)).toHaveProperty(F_INTERNAL);
   });
 
+  it('a whole restore keeps the live value of a redacted field instead of erasing it', async () => {
+    const w = await history();
+    await w.service.redactVersions(staff, CO, w.id, { fieldId: F_INTERNAL, version: 1 }, meta);
+    await w.service.restoreVersion(staff, CO, w.id, 1, meta);
+    expect(w.versions.at(-1)!['fieldValues']).toMatchObject({ [F_INTERNAL]: 'third secret' });
+    expect(w.versions.at(-1)!['changedFields']).not.toContain(F_INTERNAL);
+  });
+
+  it('refuses a per-field restore of a redacted value', async () => {
+    const w = await history();
+    await w.service.redactVersions(staff, CO, w.id, { fieldId: F_INTERNAL, version: 1 }, meta);
+    const before = w.versions.length;
+    await expect(w.service.restoreVersion(staff, CO, w.id, 1, meta, [F_INTERNAL])).rejects.toThrow(/redacted/);
+    expect(w.versions).toHaveLength(before);
+  });
+
+  it('refuses to restore a fully redacted version and writes nothing', async () => {
+    const w = await history();
+    await w.service.redactVersions(staff, CO, w.id, { version: 2 }, meta);
+    const before = w.versions.length;
+    await expect(w.service.restoreVersion(staff, CO, w.id, 2, meta)).rejects.toThrow(/redacted/);
+    await expect(w.service.restoreVersion(staff, CO, w.id, 2, meta, ['name'])).rejects.toThrow(/redacted/);
+    expect(w.versions).toHaveLength(before);
+  });
+
   it('can scrub a retired (archived) field, which is exactly when it is needed', async () => {
     const w = await seeded();
     w.versions[0]!['fieldValues'] = { ...(w.versions[0]!['fieldValues'] as object), [F_GONE]: 'legacy secret' };
