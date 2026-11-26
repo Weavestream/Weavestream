@@ -110,16 +110,32 @@ async function pruneAssetVersionsCommand(
   const raw = parseFlag(args, 'older-than-days');
   const days = raw === undefined ? NaN : Number(raw);
   if (!Number.isInteger(days)) {
-    // eslint-disable-next-line no-console
     console.error('prune-asset-versions needs --older-than-days=<whole number of days>.');
     process.exit(1);
   }
   const apply = args.includes('--apply');
-  const result = apply
-    ? // The delete and its audit row commit together: a deletion is never
-      // permanent without its record.
-      await prisma.$transaction(async (tx) => {
-        const r = await pruneAssetVersions(tx, { olderThanDays: days, dryRun: false });
+  if (!apply) {
+    const dry = await pruneAssetVersions(prisma, { olderThanDays: days, dryRun: true });
+    console.log(
+      `Dry run: ${dry.eligible} asset versions created before ${dry.cutoff.toISOString()} would be deleted. Re-run with --apply.`,
+    );
+    return;
+  }
+  // Bounded batches, each committed with its own audit row: a large backlog
+  // makes steady progress instead of one long transaction that times out
+  // and rolls back, and a deletion is never permanent without its record.
+  const now = new Date();
+  let total = 0;
+  let cutoff = now;
+  for (;;) {
+    const r = await prisma.$transaction(async (tx) => {
+      const batch = await pruneAssetVersions(tx, {
+        olderThanDays: days,
+        dryRun: false,
+        now,
+        limit: PRUNE_BATCH_SIZE,
+      });
+      if (batch.deleted > 0) {
         await audit.logWithClient(tx, {
           actorId: null,
           action: AUDIT_ACTIONS.asset.versionsPruned,
@@ -128,18 +144,22 @@ async function pruneAssetVersionsCommand(
           ip: 'cli',
           userAgent: 'cli',
           before: null,
-          after: { olderThanDays: days, cutoff: r.cutoff.toISOString(), deleted: r.deleted },
+          after: { olderThanDays: days, cutoff: batch.cutoff.toISOString(), deleted: batch.deleted },
         });
-        return r;
-      })
-    : await pruneAssetVersions(prisma, { olderThanDays: days, dryRun: true });
-  // eslint-disable-next-line no-console
+      }
+      return batch;
+    });
+    total += r.deleted;
+    cutoff = r.cutoff;
+    if (r.deleted < PRUNE_BATCH_SIZE) break;
+  }
   console.log(
-    apply
-      ? `Deleted ${result.deleted} asset versions created before ${result.cutoff.toISOString()} (first and latest of each asset kept).`
-      : `Dry run: ${result.eligible} asset versions created before ${result.cutoff.toISOString()} would be deleted. Re-run with --apply.`,
+    `Deleted ${total} asset versions created before ${cutoff.toISOString()} (first and latest of each asset kept).`,
   );
 }
+
+/** Rows per prune transaction (see `pruneAssetVersionsCommand`). */
+const PRUNE_BATCH_SIZE = 2000;
 
 async function createAdmin(
   prisma: PrismaService,

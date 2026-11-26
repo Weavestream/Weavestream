@@ -22,6 +22,8 @@ const F_NOTES = '12000000-0000-4000-8000-0000000000a2';
 const F_INTERNAL = '12000000-0000-4000-8000-0000000000a3';
 const F_GONE = '12000000-0000-4000-8000-0000000000a4';
 const F_FOREIGN = '12000000-0000-4000-8000-0000000000e1';
+const F_FILE = '12000000-0000-4000-8000-0000000000a5';
+const UPLOAD = '12000000-0000-4000-8000-0000000000f1';
 const USER = '12000000-0000-4000-8000-0000000000b1';
 
 function field(over: Record<string, unknown>) {
@@ -56,6 +58,7 @@ const FIELDS = [
     position: 3,
     archivedAt: new Date('2026-01-01T00:00:00.000Z'),
   }),
+  field({ id: F_FILE, slug: 'docs', name: 'Documents', fieldType: 'FILE', position: 4 }),
 ];
 const LAYOUT_ROW = { id: LAYOUT, name: 'Devices', slug: 'devices', archivedAt: null, fields: FIELDS };
 
@@ -105,6 +108,7 @@ function renderRaw(strings: readonly string[], values: unknown[]): RawCall {
 function makeWorld() {
   let beforeTransaction: (() => void) | null = null;
   const rawCalls: RawCall[] = [];
+  const liveUploads = new Set<string>([UPLOAD]);
   type A = {
     id: string;
     companyId: string;
@@ -252,7 +256,15 @@ function makeWorld() {
         return hits[0] ?? null;
       }),
     },
-    upload: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    upload: {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      // Live uploads by id; a test removes one to model a deleted file.
+      findMany: jest.fn(async ({ where }: { where: Where }) => {
+        needCompany(where, 'upload.findMany');
+        const ids = (where['id'] as { in: string[] }).in;
+        return ids.filter((x) => liveUploads.has(x)).map((x) => ({ id: x }));
+      }),
+    },
     user: { findMany: jest.fn().mockResolvedValue([{ id: USER, name: 'Op Erator' }]) },
     $queryRaw: jest.fn(async (strings: readonly string[], ...values: unknown[]) => {
       const call = renderRaw(strings, values);
@@ -366,6 +378,7 @@ function makeWorld() {
     values,
     versions,
     rawCalls,
+    liveUploads,
     /** Run `fn` between update()'s pre-read and its transaction (a concurrent commit). */
     beforeTx: (fn: () => void) => {
       beforeTransaction = fn;
@@ -458,7 +471,7 @@ describe('asset version history: listing and secrecy', () => {
     expect(JSON.stringify(out)).not.toContain('admin pw hint');
     const select = tx.assetVersion.findMany.mock.calls.at(-1)![0].select as Record<string, boolean>;
     expect(select).not.toHaveProperty('fieldValues');
-    expect(out.fields.map((f) => f.id)).toEqual([F_HOST, F_NOTES, F_INTERNAL]);
+    expect(out.fields.map((f) => f.id)).toEqual([F_HOST, F_NOTES, F_INTERNAL, F_FILE]);
   });
 
   it('paginates newest first with a version cursor and no overlap', async () => {
@@ -903,6 +916,19 @@ describe('asset version history: redaction (erasure)', () => {
     await w.service.restoreVersion(staff, CO, w.id, 1, meta);
     expect(w.versions.at(-1)!['fieldValues']).toMatchObject({ [F_INTERNAL]: 'third secret' });
     expect(w.versions.at(-1)!['changedFields']).not.toContain(F_INTERNAL);
+  });
+
+  it('refuses to restore a file whose upload was deleted since that version', async () => {
+    const w = await history();
+    const entry = { uploadId: UPLOAD, filename: 'rack.pdf', mimeType: 'application/pdf', sizeBytes: 10 };
+    (w.versions[0]!['fieldValues'] as Record<string, unknown>)[F_FILE] = [entry];
+    w.liveUploads.delete(UPLOAD);
+    const before = w.versions.length;
+    await expect(w.service.restoreVersion(staff, CO, w.id, 1, meta, [F_FILE])).rejects.toThrow(
+      /file in "Documents" was deleted/,
+    );
+    await expect(w.service.restoreVersion(staff, CO, w.id, 1, meta)).rejects.toThrow(/was deleted/);
+    expect(w.versions).toHaveLength(before);
   });
 
   it('refuses a per-field restore of a redacted value', async () => {

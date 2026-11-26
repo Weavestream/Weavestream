@@ -78,6 +78,32 @@ describeIfDb('asset_versions (DB integration)', () => {
     expect(await prisma.assetVersion.count({ where: { assetId: ASSET, companyId: COMPANY } })).toBe(4);
   });
 
+  it('the batched prune deletes in bounded steps and ends with the same result', async () => {
+    const ROLLBACK = new Error('rollback');
+    const steps: number[] = [];
+    let left: number[] = [];
+    await prisma
+      .$transaction(async (tx) => {
+        for (;;) {
+          const r = await pruneAssetVersions(tx, { olderThanDays: 30, dryRun: false, limit: 1 });
+          steps.push(r.deleted);
+          if (r.deleted < 1) break;
+        }
+        const rows = await tx.assetVersion.findMany({
+          where: { assetId: ASSET, companyId: COMPANY },
+          orderBy: { version: 'asc' },
+          select: { version: true },
+        });
+        left = rows.map((v) => v.version);
+        throw ROLLBACK;
+      })
+      .catch((err: unknown) => {
+        if (err !== ROLLBACK) throw err;
+      });
+    expect(steps.every((n) => n <= 1)).toBe(true);
+    expect(left).toEqual([1, 4]);
+  });
+
   it('the per-asset cap keeps the first version and the newest cap - 1, in one statement', async () => {
     const ROLLBACK = new Error('rollback');
     let deleted = -1;

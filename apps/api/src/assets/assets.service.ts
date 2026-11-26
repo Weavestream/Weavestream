@@ -1562,6 +1562,7 @@ export class AssetsService {
       const currentById = new Map(existing.fieldValues.map((r) => [r.assetFieldId, r.value]));
       const fieldValues: Record<string, unknown> = {};
       const restoredNames: string[] = [];
+      const fileUploads = new Map<string, string>(); // uploadId -> field name
       for (const fieldId of wantFieldIds) {
         const field = readableById.get(fieldId)!;
         const target = fieldId in stored ? stored[fieldId] : null;
@@ -1571,6 +1572,35 @@ export class AssetsService {
         if (sameAssetValue(currentById.get(fieldId), target)) continue;
         fieldValues[field.slug] = target;
         restoredNames.push(field.name);
+        if (field.fieldType === 'FILE' && Array.isArray(target)) {
+          for (const entry of target as FileFieldEntry[]) {
+            if (entry && typeof entry === 'object' && typeof entry.uploadId === 'string') {
+              fileUploads.set(entry.uploadId, field.name);
+            }
+          }
+        }
+      }
+      // A file in a version is a reference, not a copy: once its upload is
+      // deleted, restoring it would swap a working attachment for a dead
+      // link. Every referenced upload must still be live and on this asset.
+      if (fileUploads.size > 0) {
+        const live = await tx.upload.findMany({
+          where: {
+            id: { in: [...fileUploads.keys()] },
+            companyId,
+            attachedToType: 'asset',
+            deletedAt: null,
+            OR: [{ attachedToId: id }, { attachedToId: null }],
+          },
+          select: { id: true },
+        });
+        const liveIds = new Set(live.map((u) => u.id));
+        const gone = [...fileUploads].find(([uploadId]) => !liveIds.has(uploadId));
+        if (gone) {
+          throw new BadRequestException(
+            `A file in "${gone[1]}" was deleted since this version, so it cannot be restored.`,
+          );
+        }
       }
       const nameChanged = wantName && existing.name !== v.name;
       if (nameChanged) restoredNames.unshift('name');

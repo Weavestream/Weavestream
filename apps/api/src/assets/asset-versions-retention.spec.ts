@@ -38,6 +38,19 @@ function prisma(rows: Array<{ n: bigint | number }> = [{ n: 7 }], deleted = 4) {
 const NOW = new Date('2026-11-25T00:00:00.000Z');
 
 describe('pruneAssetVersions', () => {
+  it('a batch deletes at most `limit` eligible rows, by id', async () => {
+    const p = prisma(undefined, 2);
+    const out = await pruneAssetVersions(p.client as never, { olderThanDays: 30, dryRun: false, now: NOW, limit: 2 });
+    expect(out.deleted).toBe(2);
+    const sql = p.calls[0]!;
+    expect(sql.text).toMatch(/^DELETE FROM asset_versions WHERE id IN \( SELECT v\.id FROM asset_versions v WHERE v\.created_at < \?/);
+    expect(sql.text).toMatch(/LIMIT \? \)$/);
+    expect(sql.values).toEqual([new Date('2026-10-26T00:00:00.000Z'), 2]);
+    await expect(
+      pruneAssetVersions(p.client as never, { olderThanDays: 30, dryRun: false, now: NOW, limit: 0 }),
+    ).rejects.toBeInstanceOf(RangeError);
+  });
+
   it('dry run counts but deletes nothing', async () => {
     const p = prisma([{ n: BigInt(7) }]);
     const out = await pruneAssetVersions(p.client as never, { olderThanDays: 30, dryRun: true, now: NOW });

@@ -127,15 +127,20 @@ lifetimes and an erasure path:
   setting to mirror and no scheduled maintenance runner for it, so pruning is a
   CLI command. `prune-asset-versions --older-than-days=<n>` is a dry run; add
   `--apply` to delete versions created before that many days ago. The first and
-  latest version of every asset are always kept. Run it from cron if you want a
+  latest version of every asset are always kept. `--apply` deletes in batches
+  of 2,000 rows, each committed with its own `asset.versions.pruned` audit row,
+  so a large backlog makes steady progress. Run it from cron if you want a
   retention window; nothing runs it automatically.
 - **Purge:** versions are cascade-deleted with the asset when it is purged.
 - **Redaction (erasure of a specific value):** `POST /companies/:companyId/assets/:id/versions/redact`
   with `{ "fieldId": "<field id>" }` blanks that field's value in **all** versions of
   the asset; `{ "version": N }` blanks every captured value of that one version
   (including its name and integration identity); both together blank one field
-  in one version. A version name equal to the erased value (derived from the
-  primary field) is blanked too. The rows and version numbers stay
+  in one version. Any version name of the asset that equals an erased value is
+  blanked too, in every version: a name derived from the primary field can
+  outlive the field. A name that matches by chance is blanked as well; erasure
+  errs on the side of removing. A name copy whose source version was already
+  pruned cannot be matched: redact that version as a whole (`{ "version": N }`). The rows and version numbers stay
   and are marked **redacted**. It needs the asset purge permission, a fresh
   step-up confirmation and a signed-in human session (API keys are refused), is
   rate limited, and is audited as `asset.version.redacted` with ids and a count

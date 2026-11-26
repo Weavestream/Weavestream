@@ -25,7 +25,13 @@ export interface PruneAssetVersionsResult {
  */
 export async function pruneAssetVersions(
   prisma: Pick<PrismaService, '$queryRaw' | '$executeRaw'>,
-  opts: { olderThanDays: number; dryRun: boolean; now?: Date },
+  opts: {
+    olderThanDays: number;
+    dryRun: boolean;
+    now?: Date;
+    /** Delete at most this many rows (one batch); omitted = all eligible rows. */
+    limit?: number;
+  },
 ): Promise<PruneAssetVersionsResult> {
   const days = opts.olderThanDays;
   if (!Number.isInteger(days) || days < 1 || days > ASSET_VERSION_RETENTION_MAX_DAYS) {
@@ -41,6 +47,16 @@ export async function pruneAssetVersions(
     const rows = await prisma.$queryRaw<Array<{ n: bigint | number }>>`
       SELECT count(*) AS n FROM asset_versions v WHERE ${protectedFilter}`;
     return { cutoff, eligible: Number(rows[0]?.n ?? 0), deleted: 0 };
+  }
+  if (opts.limit !== undefined) {
+    if (!Number.isInteger(opts.limit) || opts.limit < 1) throw new RangeError('limit must be a positive integer');
+    // Deleting middle rows never changes an asset's first or latest version,
+    // so batches can run one after another with the same filter.
+    const deleted = await prisma.$executeRaw`
+      DELETE FROM asset_versions WHERE id IN (
+        SELECT v.id FROM asset_versions v WHERE ${protectedFilter} LIMIT ${opts.limit}
+      )`;
+    return { cutoff, eligible: deleted, deleted };
   }
   const deleted = await prisma.$executeRaw`
     DELETE FROM asset_versions v WHERE ${protectedFilter}`;
