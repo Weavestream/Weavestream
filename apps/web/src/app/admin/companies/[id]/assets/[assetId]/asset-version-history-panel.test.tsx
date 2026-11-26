@@ -28,6 +28,7 @@ jest.mock('../../../../../../components/ui', () => ({
       {children}
     </section>
   ),
+  TextAction: jest.requireActual('../../../../../../components/ui/text-action').TextAction,
   useToast: () => toast,
 }));
 
@@ -236,6 +237,8 @@ describe('AssetVersionHistoryPanel values', () => {
     await open();
     expect(await screen.findByText(/captured values were removed/)).toBeInTheDocument();
     expect(screen.getByText('redacted')).toBeInTheDocument();
+    // Nothing is left to restore, so the whole-version restore is not offered.
+    expect(screen.queryByRole('button', { name: 'Restore version 2' })).not.toBeInTheDocument();
   });
 });
 

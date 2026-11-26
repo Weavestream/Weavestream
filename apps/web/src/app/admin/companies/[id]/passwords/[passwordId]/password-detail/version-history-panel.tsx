@@ -7,7 +7,7 @@ import type { PasswordVersionSummary } from '@weavestream/shared';
 import { copyToClipboard } from '@weavestream/shared/browser';
 import { apiFetch } from '../../../../../../../lib/api';
 import { FormattedShortDateTime } from '../../../../../../../lib/timezone-context';
-import { Btn, Icon, Panel, useToast } from '../../../../../../../components/ui';
+import { Btn, Icon, Panel, TextAction, useToast } from '../../../../../../../components/ui';
 import { sortVersionsNewestFirst, visibleVersions } from './version-history-order';
 
 export function VersionHistoryPanel({
@@ -309,34 +309,5 @@ function VersionHistoryItem({
         </div>
       )}
     </div>
-  );
-}
-
-function TextAction({
-  children,
-  disabled,
-  onClick,
-}: {
-  children: React.ReactNode;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      style={{
-        border: 0,
-        background: 'transparent',
-        padding: 0,
-        color: disabled ? 'var(--muted)' : 'var(--accent)',
-        fontSize: 11.5,
-        cursor: disabled ? 'default' : 'pointer',
-        whiteSpace: 'nowrap',
-      }}
-    >
-      {children}
-    </button>
   );
 }

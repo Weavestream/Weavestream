@@ -12,7 +12,7 @@ import type {
 import { apiFetch } from '../../../../../../lib/api';
 import { FormattedShortDateTime } from '../../../../../../lib/timezone-context';
 import { formatVersionValue } from '../../../../../../lib/asset-version-format';
-import { Panel, useToast } from '../../../../../../components/ui';
+import { Panel, TextAction, useToast } from '../../../../../../components/ui';
 
 /** Versions fetched per page; the server caps at 100. */
 const PAGE_SIZE = 20;
@@ -151,9 +151,7 @@ export function AssetVersionHistoryPanel({
     setBusy(version);
     const res = await apiFetch(
       `${base}/${version}/restore`,
-      row
-        ? { method: 'POST', body: JSON.stringify({ fields: [row.key] }) }
-        : { method: 'POST' },
+      row ? { method: 'POST', body: JSON.stringify({ fields: [row.key] }) } : { method: 'POST' },
     );
     setBusy(null);
     if (!res.ok) {
@@ -171,21 +169,32 @@ export function AssetVersionHistoryPanel({
   }
 
   const fieldName = (id: string): string =>
-    id === 'name' ? 'name' : id === 'externalId' ? 'external ID' : id === 'externalSource' ? 'external source' : (fields.find((f) => f.id === id)?.name ?? 'a field');
+    id === 'name'
+      ? 'name'
+      : id === 'externalId'
+        ? 'external ID'
+        : id === 'externalSource'
+          ? 'external source'
+          : (fields.find((f) => f.id === id)?.name ?? 'a field');
 
   return (
     <Panel
       title="Version history"
-      actions={<TextAction onClick={toggleOpen}>{open ? 'Hide' : 'Show version history'}</TextAction>}
+      actions={
+        <TextAction onClick={toggleOpen}>{open ? 'Hide' : 'Show version history'}</TextAction>
+      }
     >
       {!open ? (
         <div style={{ color: 'var(--muted)', fontSize: 12.5 }}>
-          Every change to this asset is kept. Open to see who changed what and restore earlier values.
+          Every change to this asset is kept. Open to see who changed what and restore earlier
+          values.
         </div>
       ) : error ? (
         <div role="alert" style={{ color: 'var(--danger)', fontSize: 12.5 }}>
           {error}{' '}
-          <TextAction onClick={() => void loadPage(items.length > 0 ? nextCursor : null)}>Retry</TextAction>
+          <TextAction onClick={() => void loadPage(items.length > 0 ? nextCursor : null)}>
+            Retry
+          </TextAction>
         </div>
       ) : items.length === 0 ? (
         <div style={{ color: 'var(--muted)', fontSize: 12.5 }}>
@@ -283,7 +292,9 @@ function VersionItem({
           <span style={{ fontSize: 12, color: 'var(--muted)', overflowWrap: 'anywhere' }}>
             {author}
           </span>
-          {summary.redacted && <span style={{ fontSize: 10.5, color: 'var(--warn)' }}>redacted</span>}
+          {summary.redacted && (
+            <span style={{ fontSize: 10.5, color: 'var(--warn)' }}>redacted</span>
+          )}
         </div>
         <span
           style={{
@@ -302,9 +313,12 @@ function VersionItem({
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', columnGap: 12, rowGap: 0 }}>
         <TextAction onClick={onToggle}>
-          {expanded ? `Hide changes in version ${summary.version}` : `Show changes in version ${summary.version}`}
+          {expanded
+            ? `Hide changes in version ${summary.version}`
+            : `Show changes in version ${summary.version}`}
         </TextAction>
-        {canManage && (
+        {/* A fully redacted version has nothing left to restore (the API refuses it too). */}
+        {canManage && !(loaded?.redacted && loaded.redactedFields.length === 0) && (
           <TextAction disabled={busy} onClick={() => onRestore()}>
             {`Restore version ${summary.version}`}
           </TextAction>
@@ -323,11 +337,13 @@ function VersionItem({
           style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}
           aria-label={`Values captured in version ${summary.version}`}
         >
-          {loaded.redacted && loaded.redactedFields.length === 0 && Object.keys(loaded.values).length === 0 && (
-            <div style={{ color: 'var(--muted)', fontSize: 11.5 }}>
-              The captured values were removed from this version.
-            </div>
-          )}
+          {loaded.redacted &&
+            loaded.redactedFields.length === 0 &&
+            Object.keys(loaded.values).length === 0 && (
+              <div style={{ color: 'var(--muted)', fontSize: 11.5 }}>
+                The captured values were removed from this version.
+              </div>
+            )}
           {visible.map((row) => (
             <ValueRow
               key={row.key}
@@ -409,43 +425,14 @@ function ValueRow({
         </span>
       )}
       {canManage && (
-        <TextAction disabled={busy} onClick={onRestore} label={`Restore this ${row.label} from version ${version}`}>
+        <TextAction
+          disabled={busy}
+          onClick={onRestore}
+          label={`Restore this ${row.label} from version ${version}`}
+        >
           {`Restore this ${row.label}`}
         </TextAction>
       )}
     </div>
-  );
-}
-
-function TextAction({
-  children,
-  disabled,
-  onClick,
-  label,
-}: {
-  children: React.ReactNode;
-  disabled?: boolean;
-  onClick: () => void;
-  label?: string;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      aria-label={label}
-      style={{
-        border: 0,
-        background: 'transparent',
-        // Touch-friendly hit area without changing the text size.
-        padding: '6px 0',
-        minHeight: 32,
-        color: disabled ? 'var(--muted)' : 'var(--accent)',
-        fontSize: 11.5,
-        cursor: disabled ? 'default' : 'pointer',
-      }}
-    >
-      {children}
-    </button>
   );
 }
