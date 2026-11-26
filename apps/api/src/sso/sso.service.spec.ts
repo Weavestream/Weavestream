@@ -4,7 +4,12 @@ import type { EnvService } from '../config/env.service.js';
 import { IdTokenError, type VerifiedIdToken } from './id-token.js';
 import { fakeSsoConfig } from './sso-config.fake.js';
 import { SsoProviderError } from './sso-oidc.service.js';
-import { SsoService, STEP_UP_MAX_AUTH_AGE_SEC, type SsoCallbackOutcome } from './sso.service.js';
+import {
+  SsoService,
+  STEP_UP_MAX_AUTH_AGE_SEC,
+  STEP_UP_START_SKEW_SEC,
+  type SsoCallbackOutcome,
+} from './sso.service.js';
 
 const ISSUER = 'https://login.microsoftonline.com/tenant-1/v2.0';
 const OTHER_ISSUER = 'https://idp.example.test/realms/main';
@@ -792,22 +797,58 @@ describe('SsoService', () => {
       expect(await callback(other, {}, who, '/admin')).toEqual({ ok: true, kind: 'stepup' });
     });
 
+    /** Start the step-up `ago` seconds in the past, then finish it now. */
+    async function callbackStartedAgo(m: Made, ago: number): Promise<SsoCallbackOutcome> {
+      const real = Date.now();
+      const spy = jest.spyOn(Date, 'now').mockReturnValue(real - ago * 1000);
+      const { flowCookie, flow } = await start(m, who);
+      spy.mockRestore();
+      return m.svc.complete({
+        flowCookie,
+        code: CODE,
+        state: flow.s,
+        idpError: undefined,
+        meta: META,
+      });
+    }
+
     it('accepts auth_time right at the limit and refuses just past it', async () => {
       const edge = make({
         claims: { authTime: nowSec() - STEP_UP_MAX_AUTH_AGE_SEC + 2 },
         stepUpIdentity: { userId: 'u-1' },
       });
-      expect((await callback(edge, {}, who)).ok).toBe(true);
+      expect((await callbackStartedAgo(edge, STEP_UP_MAX_AUTH_AGE_SEC)).ok).toBe(true);
 
       const stale = make({
         claims: { authTime: nowSec() - STEP_UP_MAX_AUTH_AGE_SEC - 5 },
         stepUpIdentity: { userId: 'u-1' },
       });
-      expect(await callback(stale, {}, who)).toEqual({ ok: false, code: 'failed' });
+      expect(await callbackStartedAgo(stale, STEP_UP_MAX_AUTH_AGE_SEC + 10)).toEqual({
+        ok: false,
+        code: 'failed',
+      });
       expect(stale.stepUp.markVerified).not.toHaveBeenCalled();
       expect(failureAudit(stale)).toMatchObject({
         after: { reason: 'stepup_stale_auth', purpose: 'stepup' },
       });
+    });
+
+    it('refuses a provider sign-in from before the step-up began, even when recent', async () => {
+      const m = make({
+        claims: { authTime: nowSec() - STEP_UP_START_SKEW_SEC - 20 },
+        stepUpIdentity: { userId: 'u-1' },
+      });
+      expect(await callback(m, {}, who)).toEqual({ ok: false, code: 'failed' });
+      expect(m.stepUp.markVerified).not.toHaveBeenCalled();
+      expect(failureAudit(m)).toMatchObject({ after: { reason: 'stepup_stale_auth' } });
+    });
+
+    it('allows a small clock skew before the step-up began', async () => {
+      const m = make({
+        claims: { authTime: nowSec() - STEP_UP_START_SKEW_SEC + 5 },
+        stepUpIdentity: { userId: 'u-1' },
+      });
+      expect((await callback(m, {}, who)).ok).toBe(true);
     });
 
     it('refuses a token with no auth_time (the user may not have re-entered credentials)', async () => {
@@ -981,7 +1022,14 @@ describe('SsoService', () => {
     const linkFlow = async (m: Made, over: Partial<Parameters<SsoService['complete']>[0]> = {}) => {
       const { flowCookie } = await m.svc.beginLink({ userId: 'u-1', sessionId: 's-1' });
       const flow = JSON.parse(flowCookie) as { s: string };
-      return m.svc.complete({ flowCookie, code: CODE, state: flow.s, idpError: undefined, meta: META, ...over });
+      return m.svc.complete({
+        flowCookie,
+        code: CODE,
+        state: flow.s,
+        idpError: undefined,
+        meta: META,
+        ...over,
+      });
     };
 
     it.each(['link', 'stepup'] as const)(

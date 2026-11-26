@@ -139,7 +139,7 @@ Weavestream can sign people in through an OpenID Connect identity provider, with
 3. The provider returns the browser to `GET /api/v1/auth/sso/callback`. The API compares `state` in constant time, exchanges the code over the back channel (with a timeout), and verifies the ID token before reading any claim from it.
 4. On success the person gets the **same session** as a password sign-in (same refresh-token rotation, access cookie, CSRF cookie and appearance cookie) and is redirected to `/`. On any failure the browser goes to `/login?sso_error=<code>` with one of four fixed codes: `no_account`, `not_allowed`, `failed`, `expired`. The redirect target is always the configured `APP_URL`, never a value from the request, and the detail stays in the server log and the audit trail.
 
-The sign-in start and callback routes use the same rate limit as password sign-in (`AUTH_RATE_LIMIT_PER_MIN`).
+The sign-in start and callback routes each allow 60 requests per minute per IP address. They do not use the per-email password sign-in limit (`AUTH_RATE_LIMIT_PER_MIN`), because no email is known before the provider answers.
 
 ### ID token checks
 
@@ -147,7 +147,7 @@ The sign-in start and callback routes use the same rate limit as password sign-i
 |---|---|
 | Signature | Verified against the issuer's published keys (discovery document, cached). Only `RS256`, `ES256` and `PS256` are accepted; `none` and the HMAC algorithms are refused. |
 | `iss` | Must equal `SSO_OIDC_ISSUER` exactly. The discovery document must also describe that issuer. |
-| `aud` | Must contain the client ID (and, with several audiences, `azp` must be the client ID). |
+| `aud` | Must be exactly the client ID: a token with several audiences is refused. When `azp` is present, it must also be the client ID. |
 | `exp`, `iat`, `sub` | Required; 60 seconds of clock skew allowed. |
 | `nonce` | Must equal the nonce from the flow cookie (constant time). |
 | `tid` | When `SSO_ALLOWED_TENANT_ID` is set, must equal it. |
@@ -176,7 +176,7 @@ Sensitive actions ask for a recent re-authentication (the window is `STEP_UP_TTL
 | SSO session, no TOTP | `sso`: the browser is sent to `GET /api/v1/auth/sso/step-up`, which re-authenticates at the provider with `prompt=login` and `max_age=0`, then returns to the start page (`/`, or `/m` from the mobile app) |
 | Password session, no TOTP | `password`, as before |
 
-Re-authenticating at the provider never stands in for TOTP: an account with TOTP enabled is refused at `GET /api/v1/auth/sso/step-up`, and the callback checks the factor again. For the `sso` factor the callback accepts the result only when the ID token carries an `auth_time` within the last 120 seconds, belongs to the account that owns the session, and the session is still live. The provider must therefore include `auth_time` in the ID token: in Entra, add it as an optional claim on the application. A token without it is refused.
+Re-authenticating at the provider never stands in for TOTP: an account with TOTP enabled is refused at `GET /api/v1/auth/sso/step-up`, and the callback checks the factor again. For the `sso` factor the callback accepts the result only when the ID token carries an `auth_time` within the last 120 seconds and no earlier than the start of this step-up (30 seconds of clock skew allowed), belongs to the account that owns the session, and the session is still live. The provider must therefore include `auth_time` in the ID token: in Entra, add it as an optional claim on the application. A token without it is refused.
 
 ### Turning off password sign-in
 
@@ -306,9 +306,10 @@ Other recovery commands:
 docker compose exec api node dist/cli.js list-users
 docker compose exec api node dist/cli.js reset-password user@example.com
 docker compose exec api node dist/cli.js reset-mfa user@example.com
+docker compose exec api node dist/cli.js sso-unlink user@example.com
 ```
 
-`reset-password <email>` is CLI-only. It sets a new password directly and revokes that user's sessions. `reset-mfa <email>` clears MFA, removes backup codes, and revokes sessions, matching the web UI reset-MFA behavior.
+`reset-password <email>` is CLI-only. It sets a new password directly and revokes that user's sessions. `reset-mfa <email>` clears MFA, removes backup codes, and revokes sessions, matching the web UI reset-MFA behavior. `sso-unlink <email>` removes the user's single sign-on links and revokes their sessions, API keys and AI connections, all in one transaction, audited as `admin.sso-unlink`. Use it when a provider account is compromised or linked to the wrong person: the next sign-in through the provider follows the first-sign-in rules again. Disable or fix the account at the provider too, or a link-by-email or auto-provision setting can create a new link.
 
 ## "Remember This Device" (Session Persistence)
 

@@ -22,6 +22,8 @@ import { constantTimeEqual, newAuthRequestSecrets } from './sso-pkce.js';
 export const STEP_UP_MAX_AUTH_AGE_SEC = 120;
 /** Tolerated clock skew when the IdP's `auth_time` is slightly in the future. */
 const AUTH_TIME_SKEW_SEC = 60;
+/** Clock skew allowed between the provider and this server for "after the step-up began". */
+export const STEP_UP_START_SKEW_SEC = 30;
 
 /**
  * Fixed strings inside the signed flow payload, verified on read. A signed
@@ -675,10 +677,15 @@ export class SsoService {
     if (!flow.u || !flow.sid) throw new SsoRefusal('stepup_session_invalid');
 
     // A fresh authentication, not just a fresh token: `auth_time` is when the
-    // user last typed their credentials at the provider.
+    // user last typed their credentials at the provider. It must fall after
+    // this step-up began (the signed flow time, less a small clock skew):
+    // `prompt=login` and `max_age=0` travel through the browser unsigned, so
+    // a recent provider session from before the challenge must not count.
     const nowSec = Math.floor(Date.now() / 1000);
+    const flowStartSec = Math.floor(flow.t / 1000);
     if (
       claims.authTime === undefined ||
+      claims.authTime < flowStartSec - STEP_UP_START_SKEW_SEC ||
       nowSec - claims.authTime > STEP_UP_MAX_AUTH_AGE_SEC ||
       claims.authTime - nowSec > AUTH_TIME_SKEW_SEC
     ) {
