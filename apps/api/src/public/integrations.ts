@@ -17,3 +17,7 @@ export {
   domainSyncWarning,
   hasDomainFeed,
 } from '../integrations/domain-feeds/integration-domain-sync.service.js';
+export {
+  IntegrationCompanyProfileService,
+  profileFillWarning,
+} from '../integrations/company-profile-fill.service.js';

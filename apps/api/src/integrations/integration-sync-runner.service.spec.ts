@@ -1,11 +1,13 @@
 import {
   INCOMPLETE_TRAVERSAL_WARNING,
   IntegrationSyncRunnerService,
+  SAME_IDENTITY_SUGGESTION,
   SOURCE_FIELD_KEYS_CAP,
   collectSourceFieldKeys,
   redactionWarningMessage,
   storedSourceFields,
   validateDriverFetchPage,
+  withFieldOrders,
 } from './integration-sync-runner.service.js';
 import type {
   ReconstructionInput,
@@ -751,6 +753,7 @@ describe('IntegrationSyncRunnerService writer dispatch', () => {
 
     function arrange(section: unknown, matchSuggestions = false, standardFields = false, extra: Record<string, unknown> = {}) {
       const ctx = setup();
+      Object.assign(ctx.tx, { $queryRaw: jest.fn(async () => []), $executeRaw: jest.fn(async () => 1) });
       ctx.prisma.integrationResource.findFirst.mockResolvedValueOnce({
         id: 'resource', integrationId: 'integration', resourceKey: 'users', enabled: true,
         targetKind: 'asset', targetConfig: {}, dependsOnResourceKeys: [],
@@ -940,6 +943,107 @@ describe('IntegrationSyncRunnerService writer dispatch', () => {
       // Drivers without standardFields (legacy) are never co-bound.
       expect(ctx.coBindSources).toEqual(['typed']);
       expect(ctx.integrationPriority).toEqual({ driver: 'typed', order: ['typed', 'legacy-rmm'] });
+    });
+
+    it('passes the mapped identity field to the writer, and only when it is mapped', async () => {
+      const unmapped = arrange(validSection, true, true);
+      (unmapped.driver.descriptor as Record<string, unknown>).resources = [{ key: 'users', matchFirst: true, identityGuardField: 'entra_object_id' }];
+      await run(unmapped.service);
+      expect(unmapped.writer.write.mock.calls[0]![0].identityGuard).not.toHaveProperty('fieldId');
+
+      const mapped = arrange(validSection, true, true);
+      (mapped.driver.descriptor as Record<string, unknown>).resources = [{ key: 'users', matchFirst: true, identityGuardField: 'email' }];
+      await run(mapped.service);
+      expect(mapped.writer.write.mock.calls[0]![0].identityGuard?.fieldId).toBe(fieldId);
+    });
+
+    it('does not warn about an unmapped identity field when the resource only detects conflicts', async () => {
+      const { service, driver, writer } = arrange(validSection, true, true);
+      (driver.descriptor as Record<string, unknown>).resources = [{ key: 'users', matchFirst: true, identityGuardField: 'entra_object_id' }];
+      await expect(run(service)).resolves.toMatchObject({ status: 'succeeded', conflicts: [] });
+      expect(writer.write.mock.calls[0]![0].identityGuard).toEqual({ unverifiedFillsBlanksOnly: false });
+    });
+
+    it('hands fill-blanks-only to the writer; an unmapped identity field is no run warning', async () => {
+      const { service, driver, writer } = arrange(validSection, true, true);
+      (driver.descriptor as Record<string, unknown>).resources = [{ key: 'users', matchFirst: true, identityGuardField: 'entra_object_id', unverifiedFillsBlanksOnly: true }];
+      const outcome = await run(service);
+      expect(writer.write.mock.calls[0]![0].identityGuard).toEqual({ unverifiedFillsBlanksOnly: true });
+      expect(outcome).toMatchObject({ status: 'succeeded', conflicts: [], totals: { errors: 0, blocked: 0, missingDependency: 0 } });
+    });
+
+    it('takes the identity locks of the whole page, in one sorted order, after the scope lock and before the first write', async () => {
+      const { service, driver, writer, tx, order } = arrange(validSection, true, true);
+      (driver.descriptor as Record<string, unknown>).resources = [{ key: 'users', matchFirst: true, identityGuardField: 'email' }];
+      const locked: string[][] = [];
+      Object.assign(tx, {
+        // Bound and email-matched assets, in no particular order.
+        $queryRaw: jest.fn(async () => [{ id: 'asset-c' }, { id: 'asset-a' }, { id: 'asset-b' }]),
+        $executeRaw: jest.fn(async (_sql: unknown, keys: string[]) => {
+          expect(order).not.toContain('target+audit');
+          expect(writer.write).not.toHaveBeenCalled();
+          locked.push(keys);
+          return 1;
+        }),
+      });
+      const { lockScope } = (service as unknown as { provenance: { lockScope: jest.Mock } }).provenance;
+      await run(service);
+      expect(locked).toEqual([['identity:asset-a', 'identity:asset-b', 'identity:asset-c']]);
+      expect(lockScope.mock.invocationCallOrder[0]!).toBeLessThan((tx as unknown as { $executeRaw: jest.Mock }).$executeRaw.mock.invocationCallOrder[0]!);
+      // Company-scoped, by this page's records and their match keys.
+      const args = (tx as unknown as { $queryRaw: jest.Mock }).$queryRaw.mock.calls[0]!.slice(1);
+      expect(args).toEqual(['company', 'mapping', 'resource', ['org-1:users:user-1', 'user-1'], 'company', fieldId, ['user1@example.com']]);
+    });
+
+    it('takes no identity lock for other resources or on a dry run', async () => {
+      const raw = () => ({ $queryRaw: jest.fn(async () => []), $executeRaw: jest.fn(async () => 1) });
+      const other = arrange(validSection, true, true);
+      Object.assign(other.tx, raw());
+      await run(other.service);
+      const dry = arrange(validSection, true, true);
+      (dry.driver.descriptor as Record<string, unknown>).resources = [{ key: 'users', matchFirst: true, identityGuardField: 'email' }];
+      Object.assign(dry.tx, raw());
+      await dry.service.runMapping({ syncRunId: 'r', integrationCompanyMappingId: 'mapping', resourceId: 'resource', dryRun: true, actorId: 'actor', mode: 'incremental' });
+      for (const { tx } of [other, dry]) {
+        expect((tx as unknown as ReturnType<typeof raw>).$queryRaw).not.toHaveBeenCalled();
+        expect((tx as unknown as ReturnType<typeof raw>).$executeRaw).not.toHaveBeenCalled();
+      }
+    });
+
+    it('labels an identity conflict as its own kind on the run', async () => {
+      const { service, writer } = arrange(validSection, true, true);
+      const base = writer.write.getMockImplementation()!;
+      writer.write.mockImplementation(async (c, r) => ({
+        ...(await base(c, r)), change: 'blocked',
+        gaps: [{ kind: 'ambiguous', message: 'Different account.', details: { reasonCode: 'identity_conflict' } }],
+      }) as never);
+      const outcome = await run(service);
+      expect(outcome.conflicts).toEqual([expect.objectContaining({ kind: 'identity_conflict' })]);
+    });
+
+    it('reports a same-identity candidate as a conflict on the run, with the record still written', async () => {
+      const { service, writer, tx } = arrange(validSection, true, true);
+      const base = writer.write.getMockImplementation()!;
+      writer.write.mockImplementation(async (c, r) => ({ ...(await base(c, r)), sameIdentityCandidates: ['candidate-1'] }));
+      const outcome = await run(service);
+      expect(outcome.totals).toMatchObject({ created: 1, errors: 0 });
+      expect(outcome.conflicts).toEqual([expect.objectContaining({
+        kind: 'ambiguous_match', message: SAME_IDENTITY_SUGGESTION, candidateAssetIds: ['candidate-1'],
+      })]);
+      expect(tx.integrationSyncRecord.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('moves a preferred driver ahead only on the field its fact is mapped to', () => {
+      const order = ['rmm', 'directory', 'psa'];
+      const descriptors = [{ key: 'psa', resources: [{ preferredFields: ['phone'] }] }, { key: 'directory', resources: [{}] }];
+      const maps = [
+        { sourceField: 'phone', targetField: { id: 'f-phone' } },
+        { sourceField: 'name', targetField: { id: 'f-name' } },
+      ];
+      expect(withFieldOrders({ driver: 'directory', order }, maps, descriptors)).toEqual({
+        driver: 'directory', order, fieldOrders: { 'f-phone': ['psa', 'rmm', 'directory'] },
+      });
+      expect(withFieldOrders({ driver: 'directory', order }, [maps[1]!], descriptors)).toEqual({ driver: 'directory', order });
     });
 
     it('never clears adopted and passes it back to the writer on later syncs', async () => {

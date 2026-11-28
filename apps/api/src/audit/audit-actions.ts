@@ -223,6 +223,14 @@ export const AUDIT_ACTIONS = {
     companyMappingCreate: 'integration.company_mapping.create',
     companyMappingUpdate: 'integration.company_mapping.update',
     companyMappingDelete: 'integration.company_mapping.delete',
+    // Accepted match suggestions, in bulk: counts and ids only (each mapping
+    // also writes its own companyMappingCreate row).
+    companyMappingBulkCreate: 'integration.company_mapping.bulk_create',
+    // A company created from a source org after the operator confirmed it.
+    companyCreatedFromSource: 'integration.company.created_from_source',
+    // Opt-in profile fill wrote company fields (phone, address, website):
+    // the changed fields with their before and after values.
+    companyProfileFill: 'integration.company.profile_fill',
     fieldMappingsReplace: 'integration.field_mappings.replace',
     resourceCreate: 'integration.resource.create',
     resourceUpdate: 'integration.resource.update',

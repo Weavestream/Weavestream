@@ -333,6 +333,21 @@ export interface TicketContext extends IntegrationContext {
   readonly externalOrgId: string | null;
 }
 
+/**
+ * Company profile facts a source can report for one org (the opt-in
+ * per-mapping profile fill). Plain strings; absent = the source has none.
+ */
+export interface CompanyProfileFacts {
+  phone?: string;
+  website?: string;
+  addressLine1?: string;
+  addressLine2?: string;
+  city?: string;
+  region?: string;
+  postalCode?: string;
+  country?: string;
+}
+
 export interface IntegrationDriver {
   /** Stable id (matches `Integration.driver`). */
   readonly key: string;
@@ -353,6 +368,21 @@ export interface IntegrationDriver {
     config: Record<string, unknown> | null | undefined,
     secret: Record<string, unknown> | null | undefined,
   ): void;
+
+  /**
+   * Optional: the config as it is stored, applied before validation on
+   * create and update (a bare host completed to its https URL). Must leave
+   * a value it cannot use as it is, for `validateConfiguration` to refuse.
+   */
+  normalizeConfig?(config: Record<string, unknown>): Record<string, unknown>;
+
+  /**
+   * Optional: where this config sends the saved secret, as one comparable
+   * string; null when the config is unusable (counts as a change). Replaces
+   * the generic origin comparison of `secretBoundConfigKeys` for drivers
+   * whose bound values are not plain URLs (Halo's tenant name).
+   */
+  secretDestination?(config: Record<string, unknown>): string | null;
 
   /**
    * Whether this config needs a stored secret to run. Absent means true.
@@ -391,6 +421,20 @@ export interface IntegrationDriver {
 
   /** Walk paginated records for a single org. */
   fetchRecords(ctx: FetchRecordsContext, cursor: string | null): Promise<DriverFetchPage>;
+
+  /**
+   * Optional (descriptor `capabilities.companyProfile`): the company
+   * profile of one source org, after checking the org belongs to the
+   * connected account. Read-only. Null when the source has none.
+   */
+  fetchCompanyProfile?(ctx: IntegrationContext, externalOrgId: string): Promise<CompanyProfileFacts | null>;
+
+  /**
+   * Optional: email domains seen per source org (external org id ->
+   * lowercased domains), for company match suggestions only. Read-only and
+   * bounded: null when the source has more users than the driver will read.
+   */
+  listSourceOrgDomains?(ctx: IntegrationContext): Promise<Map<string, string[]> | null>;
 
   /**
    * Phase 12 — optional read-only ticket browse surface. Only

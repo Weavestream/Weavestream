@@ -133,6 +133,28 @@ describe('FieldMappingsTab target-aware configuration', () => {
     });
   });
 
+  it.each([
+    ['notes an unmapped identity field where unverified records only fill blanks', { identityGuardField: 'entra_object_id', unverifiedFillsBlanksOnly: true }, 'hostname', true],
+    ['says nothing once it is mapped', { identityGuardField: 'entra_object_id', unverifiedFillsBlanksOnly: true }, 'entra_object_id', false],
+    ['says nothing for a resource that only detects conflicts', { identityGuardField: 'entra_object_id' }, 'hostname', false],
+    ['says nothing for a resource without an identity rule', {}, 'hostname', false],
+  ])('%s', async (_label, over, sourceField, shown) => {
+    const row = resourceRow({ resourceKey: 'users', resourceLabel: 'Users', targetKind: 'asset', targetConfig: {}, assetLayoutId: '00000000-0000-4000-8000-000000000010' });
+    apiFetch.mockImplementation(async (url: string) => {
+      if (url === '/layouts') return { ok: true, data: { items: [{ id: row.assetLayoutId, name: 'People', isActive: true, archivedAt: null }] } };
+      if (url.startsWith('/layouts/')) return { ok: true, data: { layout: { fields: [{ id: '00000000-0000-4000-8000-000000000011', name: 'Field', fieldType: 'TEXT', archivedAt: null }] } } };
+      if (url.endsWith('/field-mappings')) return { ok: true, data: [{ id: 'm', sourceField, targetFieldId: '00000000-0000-4000-8000-000000000011', targetPath: null, syncDirection: 'source_wins', transform: null }] };
+      if (url.endsWith('/source-fields')) return { ok: true, data: { fields: [{ key: 'hostname', label: 'Hostname' }, { key: 'entra_object_id', label: 'Entra object ID' }] } };
+      return { ok: true, data: row };
+    });
+    render(<FieldMappingsTab
+      integration={{ id: 'integration-1', resources: [row] } as never} mappings={[{}] as never} driver={{} as never}
+      resource={{ key: 'users', label: 'Users', targetKind: 'asset', targetConfig: {}, dependsOnResourceKeys: [], ...over } as never}
+    />);
+    await waitFor(() => expect(screen.getByLabelText('Source field')).toHaveValue(sourceField));
+    expect(screen.queryAllByText(/Entra object ID is not mapped/)).toHaveLength(shown ? 1 : 0);
+  });
+
   it('flags a mapped source field the last sync did not receive, until the source field changes', async () => {
     const assetResource = resourceRow({
       resourceKey: 'records', resourceLabel: 'Agent devices', targetKind: 'asset', targetConfig: {},

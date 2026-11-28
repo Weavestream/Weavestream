@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import type {
+  DriverDescriptor,
   IntegrationCompanyMappingDto,
   IntegrationDto,
 } from '@weavestream/shared';
@@ -10,6 +11,7 @@ import { apiFetch } from '../../../../../lib/api';
 import { FormattedDateTime } from '../../../../../lib/timezone-context';
 import {
   Btn,
+  CheckboxOption,
   Dialog,
   Field,
   Icon,
@@ -25,6 +27,7 @@ import {
  * controls properties that are genuinely scoped to a single
  * `IntegrationCompanyMapping`:
  *   - enabled / paused
+ *   - fill the company profile (drivers that can read one)
  *   - delete (releases linked assets, never deletes)
  *
  * Layout, match keys, and field projections live globally on the
@@ -33,16 +36,23 @@ import {
 export function MappingDetailDialog({
   integration,
   mapping,
+  driver = null,
+  canManageCompanies = false,
   closeAction,
   changedAction,
 }: {
   integration: IntegrationDto;
   mapping: IntegrationCompanyMappingDto;
+  driver?: DriverDescriptor | null;
+  /** The profile fill edits the company, so it takes the right to do that (the API checks it). */
+  canManageCompanies?: boolean;
   closeAction: () => void;
   changedAction: () => void;
 }) {
   const toast = useToast();
   const [enabled, setEnabled] = useState(mapping.enabled);
+  const [profileFill, setProfileFill] = useState(mapping.profileFillEnabled);
+  const canFillProfile = canManageCompanies && driver?.capabilities.companyProfile === true;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,7 +61,7 @@ export function MappingDetailDialog({
     setPending(true);
     const res = await apiFetch(
       `/admin/integrations/${integration.id}/mappings/${mapping.id}`,
-      { method: 'PATCH', body: JSON.stringify({ enabled }) },
+      { method: 'PATCH', body: JSON.stringify({ enabled, ...(canFillProfile ? { profileFillEnabled: profileFill } : {}) }) },
     );
     setPending(false);
     if (!res.ok) {
@@ -125,6 +135,17 @@ export function MappingDetailDialog({
             <option value="off">Paused — skipped until re-enabled</option>
           </Select>
         </Field>
+
+        {canFillProfile && driver && (
+          <CheckboxOption
+            dense
+            checked={profileFill}
+            onChange={setProfileFill}
+            disabled={pending}
+            label={`Fill company details from ${driver.label}`}
+            hint="On each sync, fills this company's phone, address and website. Details someone edited in Weavestream are never overwritten."
+          />
+        )}
 
         <div
           style={{

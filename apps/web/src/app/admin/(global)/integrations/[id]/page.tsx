@@ -132,6 +132,7 @@ export default async function IntegrationDetailPage({
               runs={runs}
               driver={driver}
               canManageLayouts={hasCapability(me, 'LAYOUT_MANAGE')}
+              canManageCompanies={hasCapability(me, 'COMPANY_MANAGE')}
               differenceCount={differencesRes?.data?.total ?? null}
               syncHoldCount={holds.length}
             />

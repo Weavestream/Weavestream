@@ -160,6 +160,7 @@ export function IntegrationTabs({
   runs,
   driver,
   canManageLayouts = true,
+  canManageCompanies = false,
   differenceCount = null,
   syncHoldCount = 0,
 }: {
@@ -169,6 +170,7 @@ export function IntegrationTabs({
   runs: IntegrationSyncRunDto[];
   driver: DriverDescriptor | null;
   canManageLayouts?: boolean;
+  canManageCompanies?: boolean;
   /** Open differences, for the tab badge; null when unknown. */
   differenceCount?: number | null;
   /** Open sync holds; the Run sync control offers to accept them. */
@@ -325,6 +327,7 @@ export function IntegrationTabs({
             integration={integration}
             mappings={mappings}
             driver={driver}
+            canManageCompanies={canManageCompanies}
           />
         )}
         {tab === 'layouts' && <MapLayoutsTab integration={integration} driver={driver} canManageLayouts={canManageLayouts} />}

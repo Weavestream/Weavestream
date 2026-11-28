@@ -11,6 +11,9 @@ jest.mock('../../../../../lib/api', () => ({ apiFetch: (...args: unknown[]) => a
 jest.mock('../../../../../lib/timezone-context', () => ({ FormattedDateTime: ({ value }: { value: string }) => <span>{value}</span> }));
 jest.mock('../../../../../components/ui', () => ({
   Btn: ({ children, loading: _loading, icon: _icon, kind: _kind, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & Record<string, unknown>) => <button {...props}>{children}</button>,
+  CheckboxOption: ({ label, checked, onChange }: { label: string; checked: boolean; onChange: (next: boolean) => void }) => (
+    <label><input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />{label}</label>
+  ),
   Dialog: ({ title, children, footer }: { title: string; children: React.ReactNode; footer: React.ReactNode }) => <section aria-label={title}>{children}{footer}</section>,
   Field: ({ label, children }: { label: string; children: React.ReactNode }) => <label>{label}{children}</label>,
   Icon: { trash: null },
@@ -52,5 +55,33 @@ describe('MappingDetailDialog', () => {
 
     await waitFor(() => expect(toast.push).toHaveBeenCalledWith('Could not update', 'danger'));
     expect(changedAction).not.toHaveBeenCalled();
+  });
+
+  const fillable = { ...(mapping as object), profileFillEnabled: false } as never;
+
+  it('offers the profile fill only for a driver that can read one, and saves the choice', async () => {
+    apiFetch.mockResolvedValue({ ok: true, data: {} });
+    const { unmount } = render(<MappingDetailDialog integration={integration} mapping={fillable} driver={{ label: 'Other', capabilities: {} } as never} closeAction={jest.fn()} changedAction={changedAction} />);
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    unmount();
+
+    render(<MappingDetailDialog integration={integration} mapping={fillable} driver={{ label: 'HaloPSA', capabilities: { companyProfile: true } } as never} canManageCompanies closeAction={jest.fn()} changedAction={changedAction} />);
+    const box = screen.getByRole('checkbox', { name: 'Fill company details from HaloPSA' });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/admin/integrations/integration-1/mappings/mapping-1', {
+      method: 'PATCH', body: JSON.stringify({ enabled: true, profileFillEnabled: true }),
+    }));
+  });
+
+  it('hides the profile fill from someone who may not manage companies, and never sends it', async () => {
+    apiFetch.mockResolvedValue({ ok: true, data: {} });
+    render(<MappingDetailDialog integration={integration} mapping={fillable} driver={{ label: 'HaloPSA', capabilities: { companyProfile: true } } as never} closeAction={jest.fn()} changedAction={changedAction} />);
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/admin/integrations/integration-1/mappings/mapping-1', {
+      method: 'PATCH', body: JSON.stringify({ enabled: true }),
+    }));
   });
 });

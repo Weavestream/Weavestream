@@ -9,7 +9,7 @@ import {
   copyBackupCodesToClipboard,
 } from '../../../components/auth/backup-code-list';
 import { Btn, Field, Input, useToast } from '../../../components/ui';
-import { problemMessage, safeNextPath } from '@weavestream/shared';
+import { leaveAuthPage, problemMessage } from '@weavestream/shared';
 
 /**
  * `qr` is an SVG path in module units, not a `data:` PNG.
@@ -32,7 +32,6 @@ interface VerifyResponse {
 
 /** `next`: an already-validated return path (see `safeNextPath`), or null. */
 export default function MfaSetupClient({ next = null }: { next?: string | null }) {
-  const done = safeNextPath(next) ?? '/';
   const router = useRouter();
   const toast = useToast();
   const [secret, setSecret] = useState<string | null>(null);
@@ -78,7 +77,7 @@ export default function MfaSetupClient({ next = null }: { next?: string | null }
       setBackupCodes(res.data.backupCodes);
       return;
     }
-    router.push(done);
+    leaveAuthPage(next, router.push);
   }
 
   // Both copy paths go through the shared clipboard helper rather than
@@ -146,7 +145,7 @@ export default function MfaSetupClient({ next = null }: { next?: string | null }
             kind="primary"
             size="md"
             disabled={!acknowledged}
-            onClick={() => router.push(done)}
+            onClick={() => leaveAuthPage(next, router.push)}
           >
             Continue
           </Btn>

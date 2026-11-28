@@ -5,6 +5,7 @@ import { IntegrationSyncService } from './integration-sync.service.js';
 import { IntegrationSyncRunnerService } from './integration-sync-runner.service.js';
 import { IntegrationSourceVersionService } from './integration-source-version.service.js';
 import { MatchResolverService } from './match-resolver.service.js';
+import { IntegrationCompanyProfileService } from './company-profile-fill.service.js';
 import { IntegrationDriverRegistry } from './drivers/integration-driver.registry.js';
 import { IntegrationSyncSchedulerService } from './integration-sync-scheduler.service.js';
 import { CloudflareListsService } from './cloudflare/cloudflare-lists.service.js';
@@ -123,6 +124,7 @@ import { RelationsService } from '../relations/relations.service.js';
     CloudflareListsService,
     CloudflareRegistrarSyncService,
     IntegrationDomainSyncService,
+    IntegrationCompanyProfileService,
     TicketsService,
     IntegrationOAuthAppService,
     // Here, not in IntegrationsModule: IntegrationsService revokes OAuth
@@ -145,6 +147,7 @@ import { RelationsService } from '../relations/relations.service.js';
     CloudflareListsService,
     CloudflareRegistrarSyncService,
     IntegrationDomainSyncService,
+    IntegrationCompanyProfileService,
     TicketsService,
     IntegrationOAuthAppService,
     IntegrationOAuthService,

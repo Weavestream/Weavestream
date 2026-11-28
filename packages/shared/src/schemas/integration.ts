@@ -231,6 +231,29 @@ const resourceDescriptorBaseShape = {
    * difference-tracking write policy (see AssetsService.writeFromIntegration).
    */
   standardFields: z.array(driverStandardFieldSchema).max(32).optional(),
+  /**
+   * A standard fact that names one directory identity (the Entra object id).
+   * Conflict detection only: a record is never merged into, or written to,
+   * an asset for which another integration (or, when joining, the asset
+   * itself) holds a different value. When nothing matches by key but an
+   * asset carries the same value, the run reports a suggestion and never
+   * merges. Who wins a field is not affected.
+   */
+  identityGuardField: z.string().min(1).max(60).optional(),
+  /**
+   * For a source whose records often cannot prove who they are. A record
+   * that shares an asset is verified only while both sides hold the same
+   * `identityGuardField` value; without that proof (or with the fact not
+   * mapped) it only fills empty fields and updates its own values, and
+   * `preferredFields` does not apply. Off: the usual precedence.
+   */
+  unverifiedFillsBlanksOnly: z.boolean().optional(),
+  /**
+   * Standard facts this resource owns on a shared asset by default: for
+   * these, it ranks ahead of the integration priority order (Halo for a
+   * person's phone). Others keep the priority order.
+   */
+  preferredFields: z.array(z.string().min(1).max(60)).max(16).optional(),
 } as const;
 
 const assetTargetConfigSchema = z
@@ -611,6 +634,16 @@ export const driverDescriptorSchema = z
      * this flag and never checks a driver key. Absent means false.
      */
     apiDefinition: z.boolean().optional(),
+    /**
+     * The driver can read a source org's company profile (phone, address,
+     * website) for the opt-in per-mapping profile fill. Absent means false.
+     */
+    companyProfile: z.boolean().optional(),
+    /**
+     * The Organizations tab offers "Suggest matches" (company match
+     * suggestions, bulk accept, create companies). Absent means false.
+     */
+    matchSuggestions: z.boolean().optional(),
   }),
   })
   .superRefine((driver, ctx) => {
@@ -815,6 +848,11 @@ export const sourceOrgSchema = z.object({
   name: z.string().min(1),
   /** Optional driver-rendered hint shown next to the row. */
   hint: z.string().nullable().optional(),
+  /**
+   * Other names the source knows the org by (a parent or top-level name),
+   * used only to suggest company matches.
+   */
+  aliases: z.array(z.string().min(1).max(200)).max(8).optional(),
 });
 
 export type SourceOrgDto = z.infer<typeof sourceOrgSchema>;
@@ -871,6 +909,7 @@ export const updateIntegrationCompanyMappingSchema = z
     externalOrgName: z.string().nullable().optional(),
     enabled: z.boolean().optional(),
     filter: z.record(z.string(), z.unknown()).optional(),
+    profileFillEnabled: z.boolean().optional(),
   })
   .refine((v) => Object.keys(v).length > 0, {
     message: 'At least one field must be provided',
@@ -892,6 +931,8 @@ export const integrationCompanyMappingDtoSchema = z.object({
   externalOrgName: z.string().nullable(),
   enabled: z.boolean(),
   filter: z.record(z.string(), z.unknown()),
+  /** Opt-in: fill the company's phone, address and website from the source (preserve_manual). */
+  profileFillEnabled: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -1223,6 +1264,8 @@ export const syncRunConflictSchema = z.object({
     // A value that looked like a credential was replaced by `[withheld]`;
     // the rest of the record was synced.
     'secret_redacted',
+    // Same match key, different identity (Entra object id): nothing written.
+    'identity_conflict',
   ]),
   externalId: z.string(),
   /** Free-form summary line for the run viewer. */
@@ -1714,6 +1757,7 @@ export const DEFAULT_INTEGRATION_PRIORITY: readonly string[] = [
   'breeze',
   'microsoft-365',
   'google-workspace',
+  'halopsa',
   'unifi',
   'cloudflare',
 ];

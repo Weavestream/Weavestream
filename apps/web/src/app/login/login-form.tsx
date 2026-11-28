@@ -4,8 +4,8 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   isSsoErrorCode,
+  leaveAuthPage,
   nextQuery,
-  safeNextPath,
   type SsoConfig,
   type SsoErrorCode,
 } from '@weavestream/shared';
@@ -85,7 +85,7 @@ export default function LoginForm({
     }
     if (res.data.mfaSetupRequired) router.push(`/mfa/setup${nextQuery(next)}`);
     else if (res.data.mfaChallengeRequired) router.push(`/mfa/challenge${nextQuery(next)}`);
-    else router.push(safeNextPath(next) ?? '/');
+    else leaveAuthPage(next, router.push);
   }
 
   const ssoPart = (

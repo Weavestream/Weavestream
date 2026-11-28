@@ -2,6 +2,7 @@ import {
   ConflictException,
   Injectable,
   BadRequestException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -14,7 +15,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { AuditLogService } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
-import { allowedCompanyIds } from '../rbac/permission.service.js';
+import { PermissionService, allowedCompanyIds } from '../rbac/permission.service.js';
 import { assertStringIdList } from '../common/safe-id-list.js';
 
 interface AuditMeta {
@@ -43,6 +44,7 @@ export class IntegrationCompanyMappingService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogService,
+    private readonly permissions: PermissionService,
   ) {}
 
   async list(actor: AuthedUser, integrationId: string): Promise<IntegrationCompanyMappingDto[]> {
@@ -139,11 +141,20 @@ export class IntegrationCompanyMappingService {
       );
     }
 
+    if (input.profileFillEnabled !== undefined && input.profileFillEnabled !== existing.profileFillEnabled) {
+      // The fill edits the company itself, so it takes the right to do that.
+      const decision = await this.permissions.can(actor, 'company.manage', { companyId: existing.companyId });
+      if (!decision.allowed) {
+        throw new ForbiddenException('Filling company details requires permission to manage companies.');
+      }
+    }
+
     const before = {
       companyId: existing.companyId,
       externalOrgName: existing.externalOrgName,
       enabled: existing.enabled,
       filter: existing.filter,
+      profileFillEnabled: existing.profileFillEnabled,
     };
 
     // `updateMany` rather than `update` so we can carry `companyId`
@@ -160,6 +171,7 @@ export class IntegrationCompanyMappingService {
         filter: input.filter
           ? (input.filter as Prisma.InputJsonValue)
           : undefined,
+        profileFillEnabled: input.profileFillEnabled ?? undefined,
       },
     });
 
@@ -178,8 +190,9 @@ export class IntegrationCompanyMappingService {
         externalOrgName: fresh.externalOrgName,
         enabled: fresh.enabled,
         filter: fresh.filter,
+        profileFillEnabled: fresh.profileFillEnabled,
       },
-      fields: ['externalOrgName', 'enabled', 'filter'],
+      fields: ['externalOrgName', 'enabled', 'filter', 'profileFillEnabled'],
     });
     return fresh;
   }
@@ -319,6 +332,7 @@ export class IntegrationCompanyMappingService {
     externalOrgName: string | null;
     enabled: boolean;
     filter: unknown;
+    profileFillEnabled: boolean;
     createdAt: Date;
     updatedAt: Date;
     company?: { name: string } | null;
@@ -332,6 +346,7 @@ export class IntegrationCompanyMappingService {
       externalOrgName: row.externalOrgName,
       enabled: row.enabled,
       filter: (row.filter ?? {}) as Record<string, unknown>,
+      profileFillEnabled: row.profileFillEnabled,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };

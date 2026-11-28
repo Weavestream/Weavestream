@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { assertTenantScope } from '../prisma/tenant-scoped-models.js';
 import { IntegrationCompanyMappingService } from './company-mapping.service.js';
@@ -9,12 +9,12 @@ describe('IntegrationCompanyMappingService', () => {
   const meta = { ip: '127.0.0.1', userAgent: 'jest' };
   const existing = {
     id: 'mapping', integrationId: 'integration', companyId: 'company-a',
-    externalOrgId: 'org-1', externalOrgName: 'Acme', enabled: true, filter: {},
+    externalOrgId: 'org-1', externalOrgName: 'Acme', enabled: true, filter: {}, profileFillEnabled: false,
     createdAt: new Date('2026-07-14T00:00:00.000Z'), updatedAt: new Date('2026-07-14T00:00:00.000Z'),
     company: { name: 'Company A' },
   };
 
-  function setup(opts: { memberOf?: string[] } = {}) {
+  function setup(opts: { memberOf?: string[]; companyManage?: boolean } = {}) {
     const prisma = {
       membership: { findMany: jest.fn().mockResolvedValue((opts.memberOf ?? []).map((companyId) => ({ companyId }))) },
       integration: { findUnique: jest.fn().mockResolvedValue({ id: 'integration' }) },
@@ -27,8 +27,10 @@ describe('IntegrationCompanyMappingService', () => {
       },
     };
     const audit = { log: jest.fn(), logChange: jest.fn() };
+    const permissions = { can: jest.fn(async () => ({ allowed: opts.companyManage ?? true })) };
     return {
-      service: new IntegrationCompanyMappingService(prisma as never, audit as never),
+      permissions,
+      service: new IntegrationCompanyMappingService(prisma as never, audit as never, permissions as never),
       prisma,
       audit,
     };
@@ -131,6 +133,28 @@ describe('IntegrationCompanyMappingService', () => {
 
     it('lists nothing for an operator with no company at all', async () => {
       await expect(setup().service.list(limited, 'integration')).resolves.toEqual([]);
+    });
+  });
+
+  describe('profile fill', () => {
+    it('needs company.manage on that company to turn it on', async () => {
+      const { service, prisma, permissions } = setup({ memberOf: ['company-a'], companyManage: false });
+      await expect(service.update(limited, 'integration', 'mapping', { profileFillEnabled: true }, meta)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(permissions.can).toHaveBeenCalledWith(limited, 'company.manage', { companyId: 'company-a' });
+      expect(prisma.integrationCompanyMapping.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('does not ask for it when the setting does not change', async () => {
+      const { service, prisma, permissions } = setup({ memberOf: ['company-a'], companyManage: false });
+      await service.update(limited, 'integration', 'mapping', { enabled: false, profileFillEnabled: false }, meta);
+      expect(permissions.can).not.toHaveBeenCalled();
+      expect(prisma.integrationCompanyMapping.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('turns it on for a holder of company.manage', async () => {
+      const { service, prisma } = setup({ memberOf: ['company-a'] });
+      await service.update(limited, 'integration', 'mapping', { profileFillEnabled: true }, meta);
+      expect(prisma.integrationCompanyMapping.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ profileFillEnabled: true }) }));
     });
   });
 });

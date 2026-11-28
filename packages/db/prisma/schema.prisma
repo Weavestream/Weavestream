@@ -1774,6 +1774,13 @@ model IntegrationCompanyMapping {
   /// Optional driver-specific filter blob (e.g. site/group restrictions).
   /// Validated by the driver's `mappingFilterSchema` if defined.
   filter          Json     @default("{}")
+  /// Opt-in: fill the company's phone, address and website from the source
+  /// org (preserve_manual: blanks and untouched values only; audited).
+  profileFillEnabled   Boolean @default(false) @map("profile_fill_enabled")
+  /// Company column -> checksum of the value this mapping last wrote. A
+  /// column whose current value no longer has that checksum was edited by
+  /// hand and is never overwritten.
+  profileFillChecksums Json    @default("{}") @map("profile_fill_checksums")
   createdBy       String?  @map("created_by") @db.Uuid
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
