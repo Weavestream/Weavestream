@@ -14,6 +14,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { AuditLogService } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
+import { allowedCompanyIds } from '../rbac/permission.service.js';
 import { assertStringIdList } from '../common/safe-id-list.js';
 
 interface AuditMeta {
@@ -31,12 +32,11 @@ interface AuditMeta {
  * `Integration` and are applied uniformly across every per-company
  * mapping during sync.
  *
- * Mappings are TENANT-scoped (the row carries `companyId`), but every
- * mutation runs under a SUPER_ADMIN actor — the global integration
- * manager is the only role allowed by the controller. We still set
- * `companyId` correctly on every write so the tenant middleware
- * enforces consistency and the per-tenant audit log shows the change
- * to the affected company's operators.
+ * Mappings are TENANT-scoped (the row carries `companyId`). The actor holds
+ * `integration.manage`, which is global but does not widen which companies
+ * they may reach: every read and write here is limited to companies the
+ * actor can see (`allowedCompanyIds`), and a mapping or company outside
+ * that scope answers exactly like one that does not exist.
  */
 @Injectable()
 export class IntegrationCompanyMappingService {
@@ -45,9 +45,12 @@ export class IntegrationCompanyMappingService {
     private readonly audit: AuditLogService,
   ) {}
 
-  async list(integrationId: string): Promise<IntegrationCompanyMappingDto[]> {
+  async list(actor: AuthedUser, integrationId: string): Promise<IntegrationCompanyMappingDto[]> {
+    const scope = await this.companyScope(actor);
+    // An empty list would reach the tenant guard as "no company filter".
+    if (scope.companyId?.in.length === 0) return [];
     const rows = await this.prisma.integrationCompanyMapping.findMany({
-      where: { integrationId },
+      where: { integrationId, ...scope },
       orderBy: [{ externalOrgName: 'asc' }, { externalOrgId: 'asc' }],
       include: {
         company: { select: { name: true } },
@@ -57,10 +60,11 @@ export class IntegrationCompanyMappingService {
   }
 
   async get(
+    actor: AuthedUser,
     integrationId: string,
     mappingId: string,
   ): Promise<IntegrationCompanyMappingDto> {
-    return this.toDto(await this.loadMapping(integrationId, mappingId));
+    return this.toDto(await this.loadMapping(actor, integrationId, mappingId));
   }
 
   async create(
@@ -76,7 +80,7 @@ export class IntegrationCompanyMappingService {
       throw new NotFoundException(`Integration ${integrationId} not found`);
     }
 
-    await this.assertCompany(input.companyId);
+    await this.assertCompany(actor, input.companyId);
 
     try {
       const row = await this.prisma.integrationCompanyMapping.create({
@@ -106,7 +110,7 @@ export class IntegrationCompanyMappingService {
           enabled: row.enabled,
         },
       });
-      return this.get(integrationId, row.id);
+      return this.get(actor, integrationId, row.id);
     } catch (e) {
       if (
         e instanceof Prisma.PrismaClientKnownRequestError &&
@@ -127,7 +131,7 @@ export class IntegrationCompanyMappingService {
     input: UpdateIntegrationCompanyMappingInput,
     meta: AuditMeta,
   ): Promise<IntegrationCompanyMappingDto> {
-    const existing = await this.loadMapping(integrationId, mappingId);
+    const existing = await this.loadMapping(actor, integrationId, mappingId);
 
     if (input.companyId && input.companyId !== existing.companyId) {
       throw new BadRequestException(
@@ -159,7 +163,7 @@ export class IntegrationCompanyMappingService {
       },
     });
 
-    const fresh = await this.get(integrationId, mappingId);
+    const fresh = await this.get(actor, integrationId, mappingId);
     await this.audit.logChange({
       actorId: actor.id,
       action: AUDIT_ACTIONS.integration.companyMappingUpdate,
@@ -192,10 +196,10 @@ export class IntegrationCompanyMappingService {
     mappingId: string,
     meta: AuditMeta,
   ): Promise<void> {
-    const existing = await this.loadMapping(integrationId, mappingId);
+    const existing = await this.loadMapping(actor, integrationId, mappingId);
 
     const records = await this.prisma.integrationSyncRecord.findMany({
-      where: { integrationCompanyMappingId: mappingId },
+      where: { integrationCompanyMappingId: mappingId, companyId: existing.companyId },
       select: { assetId: true, companyId: true },
     });
     const releasedAssetIds = records.map((r) => r.assetId);
@@ -217,7 +221,7 @@ export class IntegrationCompanyMappingService {
         // that no longer have any sync records get their denormalised
         // externalId / externalSource cleared.
         const stillLinked = await tx.integrationSyncRecord.findMany({
-          where: { assetId: { in: safeAssetIds } },
+          where: { assetId: { in: safeAssetIds }, companyId: existing.companyId },
           select: { assetId: true },
         });
         const stillLinkedIds = new Set(stillLinked.map((r) => r.assetId));
@@ -271,9 +275,16 @@ export class IntegrationCompanyMappingService {
   // Helpers
   // -------------------------------------------------------------------
 
-  private async loadMapping(integrationId: string, mappingId: string) {
-    const row = await this.prisma.integrationCompanyMapping.findFirst({
-      where: { id: mappingId, integrationId },
+  /** The query filter of the actor's companies; empty for an actor who sees all. */
+  private async companyScope(actor: AuthedUser): Promise<{ companyId?: { in: string[] } }> {
+    const allowed = await allowedCompanyIds(this.prisma, actor);
+    return allowed ? { companyId: { in: [...allowed] } } : {};
+  }
+
+  private async loadMapping(actor: AuthedUser, integrationId: string, mappingId: string) {
+    const scope = await this.companyScope(actor);
+    const row = scope.companyId?.in.length === 0 ? null : await this.prisma.integrationCompanyMapping.findFirst({
+      where: { id: mappingId, integrationId, ...scope },
       include: {
         company: { select: { name: true } },
       },
@@ -286,8 +297,9 @@ export class IntegrationCompanyMappingService {
     return row;
   }
 
-  private async assertCompany(companyId: string): Promise<void> {
-    const c = await this.prisma.company.findUnique({
+  private async assertCompany(actor: AuthedUser, companyId: string): Promise<void> {
+    const allowed = await allowedCompanyIds(this.prisma, actor);
+    const c = allowed && !allowed.has(companyId) ? null : await this.prisma.company.findUnique({
       where: { id: companyId },
       select: { id: true, archivedAt: true },
     });

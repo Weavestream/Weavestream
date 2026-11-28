@@ -1,9 +1,11 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { assertTenantScope } from '../prisma/tenant-scoped-models.js';
 import { IntegrationCompanyMappingService } from './company-mapping.service.js';
 
 describe('IntegrationCompanyMappingService', () => {
-  const actor = { id: 'actor' } as never;
+  const actor = { id: 'actor', role: 'SUPER_ADMIN', globalAccess: null } as never;
+  const limited = { id: 'op', role: 'OPERATOR', globalAccess: 'NONE' } as never;
   const meta = { ip: '127.0.0.1', userAgent: 'jest' };
   const existing = {
     id: 'mapping', integrationId: 'integration', companyId: 'company-a',
@@ -12,13 +14,14 @@ describe('IntegrationCompanyMappingService', () => {
     company: { name: 'Company A' },
   };
 
-  function setup() {
+  function setup(opts: { memberOf?: string[] } = {}) {
     const prisma = {
+      membership: { findMany: jest.fn().mockResolvedValue((opts.memberOf ?? []).map((companyId) => ({ companyId }))) },
       integration: { findUnique: jest.fn().mockResolvedValue({ id: 'integration' }) },
       company: { findUnique: jest.fn().mockResolvedValue({ id: 'company-a', archivedAt: null }) },
       integrationCompanyMapping: {
-        findMany: jest.fn().mockResolvedValue([existing]),
-        findFirst: jest.fn().mockResolvedValue(existing),
+        findMany: jest.fn(async ({ where }: any) => [existing].filter((m) => !where.companyId || where.companyId.in.includes(m.companyId))),
+        findFirst: jest.fn(async ({ where }: any) => (!where.companyId || where.companyId.in.includes(existing.companyId) ? existing : null)),
         create: jest.fn().mockResolvedValue(existing),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -33,7 +36,7 @@ describe('IntegrationCompanyMappingService', () => {
 
   it('lists persisted mappings only and does not infer companies from source names', async () => {
     const { service, prisma } = setup();
-    await expect(service.list('integration')).resolves.toHaveLength(1);
+    await expect(service.list(actor, 'integration')).resolves.toHaveLength(1);
     expect(prisma.integrationCompanyMapping.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { integrationId: 'integration' } }),
     );
@@ -86,5 +89,48 @@ describe('IntegrationCompanyMappingService', () => {
     expect(prisma.integrationCompanyMapping.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'mapping', companyId: 'company-a' } }),
     );
+  });
+
+  describe('company scope', () => {
+    it('refuses to map a company outside the actor\'s scope, with the answer for one that does not exist', async () => {
+      const { service, prisma } = setup({ memberOf: ['company-b'] });
+      const body = { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} };
+      const outside = await service.create(limited, 'integration', body, meta).catch((e: Error) => e);
+      prisma.company.findUnique.mockResolvedValue(null);
+      const missing = await service.create(actor, 'integration', body, meta).catch((e: Error) => e);
+      expect(outside).toBeInstanceOf(BadRequestException);
+      expect((outside as Error).message).toBe((missing as Error).message);
+      expect(prisma.integrationCompanyMapping.create).not.toHaveBeenCalled();
+    });
+
+    it('lets a member map a company in scope', async () => {
+      const { service, prisma } = setup({ memberOf: ['company-a'] });
+      await service.create(limited, 'integration', { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} }, meta);
+      expect(prisma.integrationCompanyMapping.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('hides, and refuses to change or delete, a mapping of a company outside the scope', async () => {
+      const { service, prisma } = setup({ memberOf: ['company-b'] });
+      await expect(service.update(limited, 'integration', 'mapping', { enabled: false }, meta)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.get(limited, 'integration', 'mapping')).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.delete(limited, 'integration', 'mapping', meta)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.list(limited, 'integration')).resolves.toEqual([]);
+      expect(prisma.integrationCompanyMapping.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('list and get carry the company scope a limited operator needs, so the tenant guard does not throw', async () => {
+      const { service, prisma } = setup({ memberOf: ['company-a'] });
+      await expect(service.list(limited, 'integration')).resolves.toHaveLength(1);
+      await service.get(limited, 'integration', 'mapping');
+      const ctx = { userId: 'op', allowedCompanyIds: ['company-a'], isSuperAdmin: false, globalAccess: 'NONE' } as never;
+      for (const [action, fn] of [['findMany', prisma.integrationCompanyMapping.findMany], ['findFirst', prisma.integrationCompanyMapping.findFirst]] as const) {
+        const args = (fn as jest.Mock).mock.calls[0]![0];
+        expect(() => assertTenantScope({ model: 'IntegrationCompanyMapping', action, args }, ctx)).not.toThrow();
+      }
+    });
+
+    it('lists nothing for an operator with no company at all', async () => {
+      await expect(setup().service.list(limited, 'integration')).resolves.toEqual([]);
+    });
   });
 });

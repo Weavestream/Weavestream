@@ -396,8 +396,8 @@ export class IntegrationsController {
 
   @Get(':id/mappings')
   @RequirePermission('integration.manage')
-  listMappings(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.mappings.list(id);
+  listMappings(@CurrentUser() user: AuthedUser, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.mappings.list(user, id);
   }
 
   @Post(':id/mappings')
@@ -415,10 +415,11 @@ export class IntegrationsController {
   @Get(':id/mappings/:mappingId')
   @RequirePermission('integration.manage')
   getMapping(
+    @CurrentUser() user: AuthedUser,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('mappingId', new ParseUUIDPipe()) mappingId: string,
   ) {
-    return this.mappings.get(id, mappingId);
+    return this.mappings.get(user, id, mappingId);
   }
 
   @Patch(':id/mappings/:mappingId')
@@ -506,6 +507,7 @@ export class IntegrationsController {
   @Get(':id/resources/:resourceKey/source-fields')
   @RequirePermission('integration.manage')
   async listResourceSourceFields(
+    @CurrentUser() user: AuthedUser,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('resourceKey') resourceKey: string,
     @Query('externalOrgId') externalOrgId?: string,
@@ -516,7 +518,7 @@ export class IntegrationsController {
     // pre-pick one.
     let resolvedOrgId = externalOrgId;
     if (!resolvedOrgId) {
-      const firstMapping = await this.mappings.list(id);
+      const firstMapping = await this.mappings.list(user, id);
       resolvedOrgId = firstMapping[0]?.externalOrgId;
     }
     if (!resolvedOrgId) {
