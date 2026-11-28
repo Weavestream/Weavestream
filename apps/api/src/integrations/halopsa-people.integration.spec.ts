@@ -140,34 +140,57 @@ describeIfDb('HaloPSA people, companies and profile fill (PostgreSQL)', () => {
     expect([w.value(person!, 'name'), w.value(person!, 'job_title'), w.value(person!, 'phone')]).toEqual(['Alex M365', 'Engineer', '+442079460001']);
   });
 
-  it('a matching object id gives the phone to Halo; a different one is a conflict that writes nothing', async () => {
+  it('a matching object id gives the phone to Halo; a second Halo user with that email is another person', async () => {
     const w = await seed();
     await w.sync('microsoft-365', 'm1', M365);
     await w.sync('halopsa', '501', { ...HALO, entra_object_id: OID_1 });
     const [joined] = await w.people();
     expect(w.value(joined!, 'phone')).toBe('+442079460002');
 
-    const outcome = await w.sync('halopsa', '502', { ...HALO, name: 'Someone Else', entra_object_id: OID_2 });
+    // Halo already holds that person: 502 becomes its own asset and touches nothing else.
+    await w.sync('halopsa', '502', { ...HALO, name: 'Someone Else', phone: '+442079460009', entra_object_id: OID_2 });
+    const people = await w.people();
+    expect(people).toHaveLength(2);
+    const first = people.find((p) => p.id === joined!.id)!;
+    expect(['name', 'job_title', 'phone', 'entra_object_id'].map((f) => w.value(first, f as (typeof FACTS)[number]))).toEqual(['Alex M365', 'Engineer', '+442079460002', OID_1]);
+    const second = people.find((p) => p.id !== joined!.id)!;
+    expect(second.integrationSyncRecords).toHaveLength(1);
+    expect(w.value(second, 'entra_object_id')).toBe(OID_2);
+  });
+
+  it('a different object id is a conflict that writes nothing', async () => {
+    const w = await seed();
+    await w.sync('microsoft-365', 'm1', M365);
+    const [before] = await w.people();
+    const outcome = await w.sync('halopsa', '501', { ...HALO, entra_object_id: OID_2 });
     expect(outcome.conflicts).toEqual([expect.objectContaining({ kind: 'identity_conflict' })]);
     const [person, ...more] = await w.people();
     expect(more).toEqual([]);
-    expect(w.value(person!, 'name')).toBe('Alex M365');
+    expect(person!.updatedAt).toEqual(before!.updatedAt);
+    expect(FACTS.map((fact) => w.value(person!, fact))).toEqual(FACTS.map((fact) => w.value(before!, fact)));
+    expect(person!.integrationSyncRecords).toHaveLength(1);
   });
 
   it('two integrations that send different object ids at once never both write to the asset', async () => {
-    for (let round = 0; round < 5; round += 1) {
+    for (let round = 0; round < 10; round += 1) {
       const w = await seed();
       await w.sync('microsoft-365', 'm1', { name: 'Alex M365', email: 'alex@example.com' });
       await w.sync('halopsa', '501', HALO);
-      const outcomes = await Promise.all([
-        w.sync('microsoft-365', 'm1', { ...M365, entra_object_id: OID_1 }),
-        w.sync('halopsa', '501', { ...HALO, entra_object_id: OID_2 }),
-      ]);
+      const m365 = { ...M365, entra_object_id: OID_1 };
+      const halo = { ...HALO, entra_object_id: OID_2 };
+      const outcomes = await Promise.all([w.sync('microsoft-365', 'm1', m365), w.sync('halopsa', '501', halo)]);
       const [person, ...more] = await w.people();
       expect(more).toEqual([]);
-      // Whoever came second saw the other's id and wrote nothing.
-      expect(outcomes.flatMap((o) => o.conflicts).filter((c) => c.kind === 'identity_conflict')).toHaveLength(1);
-      expect(person!.integrationSyncRecords.filter((r) => r.state === 'active')).toHaveLength(1);
+      // Microsoft 365 second: Halo's id was unproven and left nothing. Halo second: a conflict.
+      expect(w.value(person!, 'entra_object_id')).toBe(OID_1);
+      expect(outcomes[0]!.conflicts.filter((c) => c.kind === 'identity_conflict')).toEqual([]);
+      // Whichever came first, the next Halo run reports it and writes nothing.
+      const next = await w.sync('halopsa', '501', { ...halo, name: 'Not Alex', phone: '+442079460009' });
+      expect(next.conflicts.filter((c) => c.kind === 'identity_conflict')).toHaveLength(1);
+      const [after] = await w.people();
+      expect([w.value(after!, 'name'), w.value(after!, 'entra_object_id')]).toEqual(['Alex M365', OID_1]);
+      expect(w.value(after!, 'phone')).not.toBe('+442079460009');
+      expect(after!.integrationSyncRecords.filter((r) => r.state === 'active')).toHaveLength(1);
     }
   });
 

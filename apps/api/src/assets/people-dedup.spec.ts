@@ -78,6 +78,30 @@ describe('identity guard', () => {
     expect(w.value([...w.assets.keys()][0]!, F.oid)).toBe(OID_1);
   });
 
+  it('ids that appear later and differ: whichever comes first, the Microsoft 365 id is stored and Halo conflicts', async () => {
+    for (const haloFirst of [true, false]) {
+      const w = world();
+      await w.sync('microsoft-365', 'co-a', 'm1', { name: 'One', email: 'shared@example.com' });
+      const { targetId } = await w.sync('halopsa', 'co-a', '501', { name: 'Two', email: 'shared@example.com' });
+      const m365 = () => w.sync('microsoft-365', 'co-a', 'm1', { name: 'One', email: 'shared@example.com', entra_object_id: OID_1 });
+      const halo = () => w.sync('halopsa', 'co-a', '501', { name: 'Two', email: 'shared@example.com', entra_object_id: OID_2 });
+      if (haloFirst) await halo();
+      await m365();
+      expect(await halo()).toMatchObject({ change: 'blocked', gap: { details: { reasonCode: 'identity_conflict' } } });
+      expect(w.assets.size).toBe(1);
+      expect([w.value(targetId, F.name), w.value(targetId, F.oid)]).toEqual(['One', OID_1]);
+    }
+  });
+
+  it('a second Halo user with the email of a joined person is its own asset', async () => {
+    const w = world();
+    const { targetId } = await w.sync('microsoft-365', 'co-a', 'm1', { name: 'One', email: 'shared@example.com', entra_object_id: OID_1 });
+    await w.sync('halopsa', 'co-a', '501', { name: 'One', email: 'shared@example.com', entra_object_id: OID_1 });
+    const other = await w.sync('halopsa', 'co-a', '502', { name: 'Two', email: 'shared@example.com', entra_object_id: OID_2 });
+    expect(other.targetId).not.toBe(targetId);
+    expect([w.value(targetId, F.name), w.value(targetId, F.oid)]).toEqual(['One', OID_1]);
+  });
+
   it('a missing object id on either side is not a conflict', async () => {
     const w = world();
     await w.sync('microsoft-365', 'co-a', 'm1', M365_ALEX);
