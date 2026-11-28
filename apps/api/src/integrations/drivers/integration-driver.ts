@@ -201,6 +201,15 @@ export interface DriverBlockedInput {
   details?: ReconstructionGapDetails;
 }
 
+/** A count worth showing on the run that changes nothing about it (records left out on purpose). */
+export interface DriverNote {
+  /** Stable key: counts of one code are added up over the run's pages. */
+  code: string;
+  count: number;
+  /** Fixed operator text after the count, never source data. */
+  message: string;
+}
+
 /**
  * Yielded by `fetchRecords`. Implementations should page large
  * result sets — the worker awaits one page, processes it, and pulls
@@ -214,6 +223,8 @@ export interface DriverFetchPage {
   schemaVersion?: string;
   snapshotAt?: string | null;
   blockedInputs?: DriverBlockedInput[];
+  /** Informational only: never affects the run status or what goes stale. */
+  notes?: DriverNote[];
   sourceHighWater?: string | null;
   terminal?: boolean;
   /**

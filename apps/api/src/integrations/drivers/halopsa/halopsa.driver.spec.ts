@@ -11,6 +11,7 @@ import {
   HALOPSA_RECOMMENDED_DESTINATIONS,
   HaloPsaDriver,
   __resetHaloTokenCacheForTests,
+  __haloTokenCacheSizeForTests,
   __setHaloRequestIntervalForTests,
   decodeCursor,
   encodeCursor,
@@ -244,6 +245,21 @@ describe('token exchange', () => {
     await driver.testConnection(makeCtx({ integrationId: id }));
     await driver.testConnection(makeCtx({ integrationId: id, secret: { clientId: 'client-id-example', clientSecret: 'rotated-secret-example' } }));
     expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2);
+  });
+
+  it('drops expired tokens instead of keeping them for integrations that are gone', async () => {
+    installFetchTable(table());
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask', 'setTimeout', 'clearTimeout'], now: new Date('2026-11-20T12:00:00Z') });
+    try {
+      await driver.testConnection(makeCtx({ integrationId: '00000000-0000-4000-8000-0000000000a1' }));
+      await driver.testConnection(makeCtx({ integrationId: '00000000-0000-4000-8000-0000000000a2' }));
+      expect(__haloTokenCacheSizeForTests()).toBe(2);
+      jest.setSystemTime(new Date('2026-11-20T13:30:00Z'));
+      await driver.testConnection(makeCtx({ integrationId: '00000000-0000-4000-8000-0000000000a3' }));
+      expect(__haloTokenCacheSizeForTests()).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('omits the tenant parameter when none is configured', async () => {
@@ -503,7 +519,6 @@ describe('a page that cannot be trusted never ends the walk as complete', () => 
   it.each([
     ['rows missing', { record_count: 3 }],
     ['rows not a list', { record_count: 3, users: 'x' }],
-    ['no rows although more are counted', { record_count: 3, users: [] }],
   ])('%s: fails instead of reporting an empty terminal page', async (_name, body) => {
     installFetchTable(table({ [`${API}/Users?`]: { body } }));
     await expect(driver.fetchRecords(fetchCtx(makeCtx(), 'users'), null)).rejects.toThrow(/Halo/);
@@ -514,8 +529,69 @@ describe('a page that cannot be trusted never ends the walk as complete', () => 
     await expect(driver.fetchRecords(fetchCtx(makeCtx(), 'users'), null)).resolves.toMatchObject({ records: [], hasMore: false });
   });
 
+  const listed = (n: number, from = 1) => Array.from({ length: n }, (_, i) => ({ id: from + i, name: `U ${from + i}`, client_id: 101, emailaddress: `u${from + i}@example.com`, lastupdate: '2026-11-01T00:00:00' }));
+  async function walkAll(resource: 'users' | 'sites', pages: unknown[][], record_count: unknown) {
+    const key = resource === 'users' ? 'users' : 'sites';
+    const calls = installFetchTable(table({
+      [`${API}/${resource === 'users' ? 'Users' : 'Site'}?`]: (url) => ({ body: { record_count, [key]: pages[Number(new URL(url).searchParams.get('page_no')) - 1] ?? [] } }),
+    }));
+    const ctx = makeCtx();
+    const out = [];
+    let cursor: string | null = null;
+    do {
+      const page = await driver.fetchRecords(fetchCtx(ctx, resource), cursor);
+      out.push(page);
+      cursor = page.cursor;
+    } while (cursor);
+    return { out, records: out.flatMap((p) => p.records).length, notices: out.flatMap((p) => p.blockedInputs ?? []), calls };
+  }
+  const incomplete = expect.objectContaining({ kind: 'missing_dependency', details: expect.objectContaining({ reasonCode: 'halo_count_mismatch' }) });
+
+  it.each([
+    ['inflated, last page short', [listed(100), listed(40, 101)], 500, 140],
+    ['inflated, last page full', [listed(100)], 500, 100],
+    ['inflated, no rows at all', [[]], 3, 0],
+    ['deflated: pages on until a short page', [listed(100), listed(100, 101), listed(7, 201)], 100, 207],
+    ['deflated to zero', [listed(100), listed(1, 101)], 0, 101],
+  ])('a wrong count (%s) reads everything, never fails, and nothing goes stale', async (_label, pages, count, want) => {
+    for (const resource of ['users', 'sites'] as const) {
+      const r = await walkAll(resource, pages, count);
+      expect(r.records).toBe(want);
+      expect(r.notices).toEqual([incomplete]);
+      // Said on the last page, where the walk would otherwise count as complete.
+      expect(r.out.at(-1)!.blockedInputs).toEqual([incomplete]);
+    }
+  });
+
+  it.each([
+    ['one short page', [listed(3)], 3],
+    ['a full last page', [listed(100), listed(100, 101)], 200],
+    ['no count sent', [listed(100), listed(2, 101)], undefined],
+  ])('a right or absent count (%s) is complete', async (_label, pages, count) => {
+    expect((await walkAll('users', pages, count)).notices).toEqual([]);
+  });
+
+  it('the client list is never cut short by a wrong count', async () => {
+    for (const count of [1, 100, 5_000]) {
+      installFetchTable(table({ [`${API}/Client?`]: (url) => {
+        const clients = [Array.from({ length: 100 }, (_, i) => ({ id: 1000 + i, name: `C ${i}` })), [{ id: 2000, name: 'Last' }]][Number(new URL(url).searchParams.get('page_no')) - 1] ?? [];
+        return { body: { record_count: count, clients } };
+      } }));
+      await expect(driver.listSourceOrgs(makeCtx())).resolves.toHaveLength(101);
+    }
+  });
+
+  it('notes how many inactive users were skipped, on the users resource only', async () => {
+    installFetchTable(table());
+    const users = await driver.fetchRecords(fetchCtx(makeCtx(), 'users'), null);
+    expect(users.notes).toEqual([{ code: 'halo_inactive_users', count: 1, message: 'inactive users were skipped.' }]);
+    const links = await driver.fetchRecords(fetchCtx(makeCtx(), 'user_sites'), null);
+    expect(links.notes).toBeUndefined();
+  });
+
   it('fails at the page limit instead of stopping early', async () => {
-    installFetchTable(table({ [`${API}/Users?`]: { body: { record_count: 10_000_000, users: USERS } } }));
+    const users = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, client_id: 101, emailaddress: 'a@example.com' }));
+    installFetchTable(table({ [`${API}/Users?`]: { body: { record_count: 10_000_000, users } } }));
     await expect(driver.fetchRecords(fetchCtx(makeCtx(), 'users'), encodeCursor(1_000, null))).rejects.toThrow(/limit/);
   });
 

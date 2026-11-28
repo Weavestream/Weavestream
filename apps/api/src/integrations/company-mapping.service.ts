@@ -24,6 +24,17 @@ interface AuditMeta {
 }
 
 /**
+ * Binding an external organization is cross-tenant by nature: every one of
+ * them is another customer's data until it is mapped. So seeing the ones the
+ * source lists, or mapping one, takes an actor who may see every company.
+ */
+export async function assertEveryCompany(prisma: PrismaService, actor: AuthedUser): Promise<void> {
+  if ((await allowedCompanyIds(prisma, actor)) !== null) {
+    throw new ForbiddenException('Mapping organizations requires access to every company.');
+  }
+}
+
+/**
  * Phase 11 — `IntegrationCompanyMapping` CRUD.
  *
  * After the global field-mapping refactor (D-021) this service ONLY
@@ -35,9 +46,10 @@ interface AuditMeta {
  *
  * Mappings are TENANT-scoped (the row carries `companyId`). The actor holds
  * `integration.manage`, which is global but does not widen which companies
- * they may reach: every read and write here is limited to companies the
- * actor can see (`allowedCompanyIds`), and a mapping or company outside
- * that scope answers exactly like one that does not exist.
+ * they may reach: every read, update and delete here is limited to
+ * companies the actor can see (`allowedCompanyIds`), and a mapping outside
+ * that scope answers exactly like one that does not exist. Creating one
+ * takes access to every company (`assertEveryCompany`).
  */
 @Injectable()
 export class IntegrationCompanyMappingService {
@@ -75,6 +87,7 @@ export class IntegrationCompanyMappingService {
     input: CreateIntegrationCompanyMappingInput,
     meta: AuditMeta,
   ): Promise<IntegrationCompanyMappingDto> {
+    await assertEveryCompany(this.prisma, actor);
     const integration = await this.prisma.integration.findUnique({
       where: { id: integrationId },
     });
@@ -82,7 +95,7 @@ export class IntegrationCompanyMappingService {
       throw new NotFoundException(`Integration ${integrationId} not found`);
     }
 
-    await this.assertCompany(actor, input.companyId);
+    await this.assertCompany(input.companyId);
 
     try {
       const row = await this.prisma.integrationCompanyMapping.create({
@@ -310,9 +323,8 @@ export class IntegrationCompanyMappingService {
     return row;
   }
 
-  private async assertCompany(actor: AuthedUser, companyId: string): Promise<void> {
-    const allowed = await allowedCompanyIds(this.prisma, actor);
-    const c = allowed && !allowed.has(companyId) ? null : await this.prisma.company.findUnique({
+  private async assertCompany(companyId: string): Promise<void> {
+    const c = await this.prisma.company.findUnique({
       where: { id: companyId },
       select: { id: true, archivedAt: true },
     });

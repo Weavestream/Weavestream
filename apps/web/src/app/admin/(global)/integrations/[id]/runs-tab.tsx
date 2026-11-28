@@ -492,6 +492,7 @@ function conflictTone(
     case 'ambiguous_match':
       return 'warn';
     case 'manual_skip':
+    case 'note':
       return 'info';
     case 'secret_blocked':
     case 'secret_redacted':

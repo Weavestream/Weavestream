@@ -1,10 +1,11 @@
 import { IntegrationsController } from './integrations.controller.js';
+import { IntegrationCompanyMatchingController } from './integration-company-matching.controller.js';
 import { IntegrationsService } from './integrations.service.js';
 import { OAUTH_CALLBACK_HOST_WARNING } from './oauth/integration-oauth-app.service.js';
 import { REQUIRE_PERMISSION_KEY } from '../rbac/require-permission.decorator.js';
 import { REQUIRE_STEP_UP_KEY } from '../auth/step-up/require-step-up.decorator.js';
 import { integrationSecretAad } from '../crypto/integration-secret-encryption.service.js';
-import { BadRequestException, ForbiddenException, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Logger, NotFoundException } from '@nestjs/common';
 import { DriverAuthError, DriverRateLimitError } from './drivers/integration-driver.js';
 
 describe('IntegrationsController security contract', () => {
@@ -61,7 +62,7 @@ describe('IntegrationsController security contract', () => {
       {} as never,
     );
 
-    await expect(controller.listSourceOrgs('00000000-0000-4000-8000-000000000001')).resolves.toEqual({ orgs });
+    await expect(controller.listSourceOrgs({ role: 'SUPER_ADMIN' } as never, '00000000-0000-4000-8000-000000000001')).resolves.toEqual({ orgs });
   });
 
   it('lists OAuth organizations from connections without calling the provider', async () => {
@@ -71,8 +72,44 @@ describe('IntegrationsController security contract', () => {
       { listConnectedOrgs: jest.fn().mockResolvedValue(connected), loadDriverContext } as never,
       {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
     );
-    await expect(controller.listSourceOrgs('00000000-0000-4000-8000-000000000001')).resolves.toEqual({ orgs: connected });
+    await expect(controller.listSourceOrgs({ role: 'SUPER_ADMIN' } as never, '00000000-0000-4000-8000-000000000001')).resolves.toEqual({ orgs: connected });
     expect(loadDriverContext).not.toHaveBeenCalled();
+  });
+
+  it('refuses the organization list to an actor limited to some companies, before any source call', async () => {
+    const listConnectedOrgs = jest.fn();
+    const loadDriverContext = jest.fn();
+    const controller = new IntegrationsController(
+      { listConnectedOrgs, loadDriverContext } as never, {} as never, {} as never, {} as never, {} as never, {} as never,
+      { membership: { findMany: async () => [{ companyId: 'company-a' }] } } as never, {} as never,
+    );
+    await expect(controller.listSourceOrgs({ id: 'op', role: 'OPERATOR', globalAccess: 'NONE' } as never, '00000000-0000-4000-8000-000000000001')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(listConnectedOrgs).not.toHaveBeenCalled();
+    expect(loadDriverContext).not.toHaveBeenCalled();
+  });
+
+  it('reads source fields only for an organization mapped to a company the actor can reach', async () => {
+    const actor = { id: 'op' } as never;
+    const loadDriverContext = jest.fn().mockResolvedValue({ driver: 'action1', config: {}, secret: {} });
+    const listSourceFields = jest.fn().mockResolvedValue([]);
+    const list = jest.fn().mockResolvedValue([{ externalOrgId: 'org-1' }, { externalOrgId: 'org-2' }]);
+    const controller = new IntegrationsController(
+      { loadDriverContext } as never, { list } as never, {} as never, { get: () => ({ listSourceFields }) } as never,
+      { values: { INTEGRATION_HTTP_TIMEOUT_MS: 1, INTEGRATION_HTTP_MAX_RETRIES: 0, INTEGRATION_HTTP_BACKOFF_MS: 1 } } as never,
+      {} as never, {} as never, {} as never,
+    );
+    const id = '00000000-0000-4000-8000-000000000001';
+    await expect(controller.listResourceSourceFields(actor, id, 'endpoints', 'org-9')).rejects.toBeInstanceOf(NotFoundException);
+    expect(loadDriverContext).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledWith(actor, id);
+    await controller.listResourceSourceFields(actor, id, 'endpoints', 'org-2');
+    await controller.listResourceSourceFields(actor, id, 'endpoints');
+    expect(listSourceFields.mock.calls.map(([ctx]) => ctx.externalOrgId)).toEqual(['org-2', 'org-1']);
+  });
+
+  it.each(['bulkCreate', 'createFromSource'] as const)('%s is throttled', (handler) => {
+    expect(Reflect.getMetadata('THROTTLER:LIMITglobal', IntegrationCompanyMatchingController.prototype[handler])).toBe(30);
+    expect(Reflect.getMetadata('THROTTLER:TTLglobal', IntegrationCompanyMatchingController.prototype[handler])).toBe(60_000);
   });
 
   function checkSetupController(env: { API_URL: string; APP_URL: string }) {

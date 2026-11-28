@@ -22,7 +22,7 @@ import type {
   UserRole,
 } from '@weavestream/shared';
 import { ASSET_EXPORT_MAX_ROWS } from '@weavestream/shared';
-import { tryLockIdentityAsset } from './identity-lock.js';
+import { foldMatchValue, lockableMatchValue, tryLockIdentityAsset, tryLockIdentityKey } from './identity-lock.js';
 import { toCsv } from '../common/csv.js';
 import type { FieldType, IntegrationTargetProvenance } from '@weavestream/shared';
 import { readTargetProvenance } from '../integrations/reconstruction/integration-provenance.service.js';
@@ -245,10 +245,6 @@ function priorityRank(priority: IntegrationAssetWriteInput['priority'], driver: 
 
 function providesValue(checksum: string | undefined): boolean {
   return checksum !== undefined && !EMPTY_FIELD_CHECKSUMS.has(checksum);
-}
-
-function foldMatchValue(value: string): string {
-  return value.trim().toLowerCase();
 }
 
 /** The record's identity-fact value (folded), or null when it has none. */
@@ -1964,6 +1960,30 @@ export class AssetsService {
       input.tx ? callback(input.tx) : this.prisma.$transaction(callback);
     const readClient = input.tx ?? this.prisma;
     const { layout, fieldById, directionByFieldId, writableBySlug, normalizedForMatch } = prepared;
+    const guardTx = input.identityGuard && !input.dryRun ? input.tx : undefined;
+    const lockBusy = (targetId = '') =>
+      // Rolls the page back: a binding must not be marked blocked for this,
+      // because only an active one proves its object id to the others.
+      integrationAssetBlocked(
+        input.companyId,
+        'synchronization_error',
+        'Another integration is writing one of these assets right now. Nothing was written; the next sync reads this page again.',
+        'identity_lock_busy',
+        targetId,
+      );
+    if (guardTx) {
+      // Before matching: whoever creates or joins an asset for this match
+      // value holds its lock, so the match below sees what they committed.
+      const keys = input.matchKeyFieldIds.flatMap((fieldId) => {
+        const value = lockableMatchValue(normalizedForMatch[fieldById.get(fieldId)!.slug]);
+        return value === null ? [] : [{ fieldId, value }];
+      });
+      for (const { fieldId, value } of keys) {
+        const lock = await tryLockIdentityKey(guardTx, input.companyId, fieldId, value);
+        if (lock === 'busy') return lockBusy(input.existingTargetId ?? '');
+        if (lock === 'acquired') input.matchFirstIndexes?.clear();
+      }
+    }
     const resolution = await this.resolveIntegrationAssetTarget(
       input,
       layout,
@@ -2007,20 +2027,10 @@ export class AssetsService {
     if (target && target.assetLayoutId !== input.assetLayoutId) {
       return integrationAssetBlocked(input.companyId, 'validation', 'The bound asset uses a different layout.', 'target_layout_mismatch', target.id);
     }
-    if (target && input.identityGuard && input.tx && !input.dryRun) {
+    if (target && guardTx) {
       // Everything below compares identities: only under the asset's identity
       // lock, and only from what is committed once it is held.
-      if (!(await tryLockIdentityAsset(input.tx, target.id))) {
-        // Rolls the page back: a binding must not be marked blocked for this,
-        // because only an active one proves its object id to the others.
-        return integrationAssetBlocked(
-          input.companyId,
-          'synchronization_error',
-          'Another integration is writing one of these assets right now. Nothing was written; the next sync reads this page again.',
-          'identity_lock_busy',
-          target.id,
-        );
-      }
+      if ((await tryLockIdentityAsset(guardTx, target.id)) === 'busy') return lockBusy(target.id);
       const fresh = await readClient.asset.findUnique({ where: { id: target.id }, select: { updatedAt: true } });
       if (fresh?.updatedAt.getTime() !== target.updatedAt.getTime()) return 'revision_conflict';
     }
@@ -2085,10 +2095,10 @@ export class AssetsService {
         else fieldDiffs[fieldId] = { sourceValue, sourceFingerprint, localFingerprint: storedChecksum };
       };
       if (fillsBlanksOnly && fieldId === guardFieldId && target) {
-        // Not the source's to write: on a shared asset an unverified record
-        // must not plant the id it would later be checked against, and an id
+        // Not the source's to write: on an asset it joined, an unverified record
+        // must not plant the id others would later be checked against, and an id
         // a person typed stays theirs, so it keeps proving the match.
-        if (identity.restricted ? others.length > 0 : claimedByPerson(stored, sourceValue, previousChecksum, storedChecksum, others.length)) continue;
+        if (identity.restricted || claimedByPerson(stored, sourceValue, previousChecksum, storedChecksum, others.length)) continue;
       }
       if (identity.restricted) {
         const ownValue =
@@ -2177,9 +2187,9 @@ export class AssetsService {
         fieldChecksums[fieldId] = checksum;
       }
     }
-    // A shared asset: a record that no longer proves its id must not keep
-    // counting as proof for the other integrations.
-    if (guardFieldId && others.length > 0 && (identity.restricted || !identityValue(input, layout, normalizedForMatch))) {
+    // A joined or shared asset: a record that does not prove its id must not
+    // count as proof for the other integrations, now or later.
+    if (guardFieldId && (identity.restricted || (others.length > 0 && !identityValue(input, layout, normalizedForMatch)))) {
       delete fieldChecksums[guardFieldId];
     }
     await this.assertUniqueValues(

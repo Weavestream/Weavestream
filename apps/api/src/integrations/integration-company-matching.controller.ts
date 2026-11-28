@@ -39,6 +39,7 @@ export class IntegrationCompanyMatchingController {
 
   @Post(':id/mappings/bulk')
   @RequirePermission('integration.manage')
+  @Throttle({ global: { limit: 30, ttl: 60_000 } })
   @HttpCode(200)
   bulkCreate(
     @CurrentUser() user: AuthedUser,
@@ -52,6 +53,7 @@ export class IntegrationCompanyMatchingController {
   @Post(':id/companies-from-source')
   @RequirePermission('integration.manage')
   @RequireStepUp()
+  @Throttle({ global: { limit: 30, ttl: 60_000 } })
   @HttpCode(200)
   async createFromSource(
     @CurrentUser() user: AuthedUser,

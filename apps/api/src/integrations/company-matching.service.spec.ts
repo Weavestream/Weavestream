@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DriverAuthError, DriverRateLimitError, DriverResourceUnavailableError } from './drivers/integration-driver.js';
 import { IntegrationCompanyMatchingService, buildSuggestions } from './company-matching.service.js';
@@ -85,27 +85,34 @@ describe('IntegrationCompanyMatchingService', () => {
   const limited = { id: 'u', role: 'OPERATOR', globalAccess: 'NONE' } as never;
   const meta = { ip: '0.0.0.0', userAgent: 'test' };
 
-  it('suggests only companies the actor can see', async () => {
-    const { service } = setup({ memberOf: ['a'] });
-    const r = await service.suggest(limited, 'int');
-    expect(r.suggestions.map((s) => s.companyId)).toEqual(['a']);
-    expect(JSON.stringify(r.suggestions)).not.toContain('"b"');
+  it('refuses an actor limited to some companies before reading the source', async () => {
+    const { service, reads, mappings, created } = setup({ memberOf: ['a'] });
+    await expect(service.suggest(limited, 'int')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.bulkCreate(limited, 'int', { mappings: [{ externalOrgId: '1', companyId: 'a' }] }, meta)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.createFromSource(limited, 'int', { externalOrgIds: ['3'], confirm: true }, meta)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(reads.orgs).toBe(0);
+    expect(mappings.create).not.toHaveBeenCalled();
+    expect(created).toEqual([]);
+  });
+
+  it('suggests every company to an actor who sees them all', async () => {
     expect((await setup().service.suggest(admin, 'int')).suggestions.map((s) => s.companyId)).toEqual(['a', 'b']);
+    const readonly = { id: 'u', role: 'OPERATOR', globalAccess: 'READONLY' } as never;
+    expect((await setup().service.suggest(readonly, 'int')).suggestions.map((s) => s.companyId)).toEqual(['a', 'b']);
   });
 
   it('leaves out organizations that are already mapped', async () => {
     expect((await setup({ mapped: ['1'] }).service.suggest(admin, 'int')).suggestions.map((s) => s.externalOrgId)).toEqual(['2']);
   });
 
-  it('bulk accept refuses companies outside the scope, unknown organizations and mapped ones', async () => {
-    const { service, mappings } = setup({ memberOf: ['a'], mapped: ['3'] });
-    const r = await service.bulkCreate(limited, 'int', { mappings: [
-      { externalOrgId: '1', companyId: 'a' }, { externalOrgId: '2', companyId: 'b' }, { externalOrgId: '99', companyId: 'a' }, { externalOrgId: '3', companyId: 'a' },
+  it('bulk accept refuses unknown companies, unknown organizations and mapped ones', async () => {
+    const { service, mappings } = setup({ mapped: ['3'] });
+    const r = await service.bulkCreate(admin, 'int', { mappings: [
+      { externalOrgId: '1', companyId: 'a' }, { externalOrgId: '2', companyId: 'gone' }, { externalOrgId: '99', companyId: 'a' }, { externalOrgId: '3', companyId: 'a' },
     ] }, meta);
     expect(r.created).toBe(1);
     expect(r.skipped.map((s) => s.externalOrgId)).toEqual(['2', '99', '3']);
     expect(mappings.create).toHaveBeenCalledTimes(1);
-    // One reason for all: it must not tell 'exists elsewhere' from 'does not exist'.
     expect(new Set(r.skipped.map((s) => s.reason)).size).toBe(1);
   });
 
@@ -191,12 +198,12 @@ describe('IntegrationCompanyMatchingService', () => {
   describe('source reads for suggestions', () => {
     it('one read at a time per integration, reused for a short while, for every actor', async () => {
       const { service, reads } = setup({ memberOf: ['a'], domains: new Map() });
-      const [all, some] = await Promise.all([service.suggest(admin, 'int'), service.suggest(limited, 'int')]);
+      const [all] = await Promise.all([service.suggest(admin, 'int'), service.suggest(admin, 'int')]);
       await service.suggest(admin, 'int');
       expect(reads).toEqual({ orgs: 1, domains: 1 });
-      // The shared read never widens what an actor sees.
       expect(all.suggestions.map((s) => s.companyId)).toEqual(['a', 'b']);
-      expect(some.suggestions.map((s) => s.companyId)).toEqual(['a']);
+      // A warm cache opens nothing to an actor who may not see it.
+      await expect(service.suggest(limited, 'int')).rejects.toBeInstanceOf(ForbiddenException);
     });
 
     it('reads again after the cache expires, for another integration, and after a credential change', async () => {

@@ -47,7 +47,7 @@ import { RequirePermission } from '../rbac/require-permission.decorator.js';
 import { RequireStepUp } from '../auth/step-up/require-step-up.decorator.js';
 import { IntegrationsService } from './integrations.service.js';
 import { requestMetaOf as meta } from '../common/request-meta.js';
-import { IntegrationCompanyMappingService } from './company-mapping.service.js';
+import { IntegrationCompanyMappingService, assertEveryCompany } from './company-mapping.service.js';
 import { IntegrationSyncService } from './integration-sync.service.js';
 import { IntegrationDriverRegistry } from './drivers/integration-driver.registry.js';
 import {
@@ -59,7 +59,7 @@ import { EnvService } from '../config/env.service.js';
 import { AuditLogService } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, ForbiddenException, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PermissionService } from '../rbac/permission.service.js';
 import { assertCanManageLayouts } from './integration-match-field.controller.js';
@@ -372,7 +372,8 @@ export class IntegrationsController {
 
   @Get(':id/source-orgs')
   @RequirePermission('integration.manage')
-  async listSourceOrgs(@Param('id', new ParseUUIDPipe()) id: string) {
+  async listSourceOrgs(@CurrentUser() user: AuthedUser, @Param('id', new ParseUUIDPipe()) id: string) {
+    await assertEveryCompany(this.prisma, user);
     // OAuth drivers: the organizations are the connected client tenants (no provider call).
     const connected = await this.integrations.listConnectedOrgs(id);
     if (connected) return { orgs: connected };
@@ -516,11 +517,11 @@ export class IntegrationsController {
     // need an `externalOrgId` to probe a real tenant. Fall back to the
     // first existing per-company mapping so the UI doesn't have to
     // pre-pick one.
-    let resolvedOrgId = externalOrgId;
-    if (!resolvedOrgId) {
-      const firstMapping = await this.mappings.list(user, id);
-      resolvedOrgId = firstMapping[0]?.externalOrgId;
-    }
+    const reachable = await this.mappings.list(user, id);
+    const resolvedOrgId = externalOrgId ? reachable.find((m) => m.externalOrgId === externalOrgId)?.externalOrgId : reachable[0]?.externalOrgId;
+    // Some drivers probe the organization live (a sample of its records), so
+    // one not mapped to a company this actor can reach answers as if missing.
+    if (externalOrgId && !resolvedOrgId) throw new NotFoundException('Organization mapping not found');
     if (!resolvedOrgId) {
       throw new BadRequestException(
         'No organization mappings exist yet. Map at least one upstream organization to load its source fields.',

@@ -32,13 +32,15 @@ export interface PeopleWorldOptions {
   /** Drivers whose Entra object id field is not mapped. */
   oidUnmapped?: Driver[];
   writeOptions: (driver: Driver, oidMapped: boolean) => object;
-  /** Runs while a write waits for an asset's identity lock: what another transaction commits meanwhile. */
-  onIdentityLock?: (assetId: string) => void;
+  /** Runs while a write takes an identity lock: what another transaction commits meanwhile. */
+  onIdentityLock?: (key: string) => void | Promise<void>;
+  /** The per-run index the runner keeps, when a test needs one that is already filled. */
+  matchFirstIndexes?: Map<string, Map<string, string[]> | 'overflow'>;
   /** Answers the identity lock attempt; false = another transaction holds it. */
-  identityLockFree?: () => boolean;
+  identityLockFree?: (key: string) => boolean;
 }
 
-export function peopleWorld({ Service, coBindSources, oidUnmapped = [], writeOptions, onIdentityLock, identityLockFree = () => true }: PeopleWorldOptions) {
+export function peopleWorld({ Service, coBindSources, oidUnmapped = [], writeOptions, onIdentityLock, identityLockFree = () => true, matchFirstIndexes }: PeopleWorldOptions) {
   const assets = new Map<string, any>();
   const values: any[] = [];
   const records: any[] = [];
@@ -92,8 +94,8 @@ export function peopleWorld({ Service, coBindSources, oidUnmapped = [], writeOpt
     $executeRaw: async () => 1,
     $queryRaw: async (_sql: unknown, key: string) => {
       lockKeys.push(key);
-      onIdentityLock?.(key.replace(/^identity:/, ''));
-      return [{ locked: identityLockFree() }];
+      await onIdentityLock?.(key);
+      return [{ locked: identityLockFree(key) }];
     },
   };
   client.$transaction = (cb: (tx: unknown) => unknown) => cb(client);
@@ -108,7 +110,8 @@ export function peopleWorld({ Service, coBindSources, oidUnmapped = [], writeOpt
     const mapped = Object.entries(fields).filter(([k]) => FIELD_BY_SOURCE[k] && (oidMapped || k !== 'entra_object_id'));
     const existing = records.find((r) => r.integrationCompanyMappingId === mappingId && r.externalId === externalId);
     const result = await service.writeFromIntegration({
-      tx: client, companyId: company, integrationId: d.integrationId, integrationCompanyMappingId: mappingId, resourceId: d.resourceId,
+      // One transaction per sync: locks end with it.
+      tx: { ...client }, ...(matchFirstIndexes ? { matchFirstIndexes } : {}), companyId: company, integrationId: d.integrationId, integrationCompanyMappingId: mappingId, resourceId: d.resourceId,
       auditActorId: 'actor', dryRun: false, externalId, externalSource: driver, existingTargetId: existing?.assetId ?? null, ...(existing?.adopted ? { keepTargetName: true } : {}),
       name: String(fields['name']), assetLayoutId: LAYOUT, matchKeyFieldIds: [F.email], claimUnboundMatch: true, coBindSources,
       recordFieldDiffs: true, ...writeOptions(driver, oidMapped),

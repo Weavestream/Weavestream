@@ -94,21 +94,26 @@ describe('IntegrationCompanyMappingService', () => {
   });
 
   describe('company scope', () => {
-    it('refuses to map a company outside the actor\'s scope, with the answer for one that does not exist', async () => {
-      const { service, prisma } = setup({ memberOf: ['company-b'] });
-      const body = { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} };
-      const outside = await service.create(limited, 'integration', body, meta).catch((e: Error) => e);
-      prisma.company.findUnique.mockResolvedValue(null);
-      const missing = await service.create(actor, 'integration', body, meta).catch((e: Error) => e);
-      expect(outside).toBeInstanceOf(BadRequestException);
-      expect((outside as Error).message).toBe((missing as Error).message);
-      expect(prisma.integrationCompanyMapping.create).not.toHaveBeenCalled();
+    it('refuses every new mapping to an actor limited to some companies, their own company included', async () => {
+      for (const memberOf of [['company-a'], ['company-b'], []]) {
+        const { service, prisma } = setup({ memberOf });
+        for (const role of ['OPERATOR', 'CONTRACTOR'] as const) {
+          await expect(service.create({ id: 'op', role, globalAccess: role === 'OPERATOR' ? 'NONE' : null } as never, 'integration', { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} }, meta)).rejects.toBeInstanceOf(ForbiddenException);
+        }
+        expect(prisma.integrationCompanyMapping.create).not.toHaveBeenCalled();
+      }
     });
 
-    it('lets a member map a company in scope', async () => {
-      const { service, prisma } = setup({ memberOf: ['company-a'] });
-      await service.create(limited, 'integration', { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} }, meta);
+    it.each([['FULL'], ['READONLY']])('lets an operator with %s access to every company map one', async (globalAccess) => {
+      const { service, prisma } = setup();
+      await service.create({ id: 'op', role: 'OPERATOR', globalAccess } as never, 'integration', { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} }, meta);
       expect(prisma.integrationCompanyMapping.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('still lets a limited actor change and delete the mapping of their own company', async () => {
+      const { service, prisma } = setup({ memberOf: ['company-a'] });
+      await service.update(limited, 'integration', 'mapping', { enabled: false }, meta);
+      expect(prisma.integrationCompanyMapping.updateMany).toHaveBeenCalledTimes(1);
     });
 
     it('hides, and refuses to change or delete, a mapping of a company outside the scope', async () => {

@@ -171,6 +171,16 @@ describeIfDb('HaloPSA people, companies and profile fill (PostgreSQL)', () => {
     }
   });
 
+  it('two integrations that create the same new person at once end as one asset with two bindings', async () => {
+    for (let round = 0; round < 10; round += 1) {
+      const w = await seed();
+      await Promise.all([w.sync('microsoft-365', 'm1', M365), w.sync('halopsa', '501', { ...HALO, email: 'ALEX@example.com' })]);
+      const [person, ...more] = await w.people();
+      expect(more).toEqual([]);
+      expect(person!.integrationSyncRecords.filter((r) => r.state === 'active')).toHaveLength(2);
+    }
+  });
+
   it('identity locks: pages wait in one sorted order, and a late lock never waits', async () => {
     const w = await seed();
     for (const n of [1, 2, 3]) await w.sync('microsoft-365', `m${n}`, { name: `Person ${n}`, email: `p${n}@example.com` });
@@ -179,7 +189,7 @@ describeIfDb('HaloPSA people, companies and profile fill (PostgreSQL)', () => {
     const externalIds = records.map((r) => r.externalId);
     const page = (ids: string[]) => ({
       companyId: w.company.id, integrationCompanyMappingId: side.mappingId, resourceId: side.resourceId,
-      externalIds: ids, matchFieldId: null, matchValues: [],
+      externalIds: ids, matchKeys: [],
     });
     // Opposite record order, many times over, at the same time: no deadlock.
     await Promise.all(Array.from({ length: 20 }, (_, i) => prisma.$transaction(
@@ -189,10 +199,10 @@ describeIfDb('HaloPSA people, companies and profile fill (PostgreSQL)', () => {
     await prisma.$transaction(async (holder) => {
       await lockIdentityAssets(holder, page(externalIds));
       // Held by this transaction: at once. Held by another: refused, not awaited.
-      await expect(tryLockIdentityAsset(holder, assetId)).resolves.toBe(true);
-      await expect(prisma.$transaction((tx) => tryLockIdentityAsset(tx, assetId))).resolves.toBe(false);
+      await expect(tryLockIdentityAsset(holder, assetId)).resolves.toBe('held');
+      await expect(prisma.$transaction((tx) => tryLockIdentityAsset(tx, assetId))).resolves.toBe('busy');
     }, { timeout: 30_000 });
-    await expect(prisma.$transaction((tx) => tryLockIdentityAsset(tx, assetId))).resolves.toBe(true);
+    await expect(prisma.$transaction((tx) => tryLockIdentityAsset(tx, assetId))).resolves.toBe('acquired');
   });
 
   it('a concurrent double submit creates each company once, with its mapping, and leaves no orphan', async () => {

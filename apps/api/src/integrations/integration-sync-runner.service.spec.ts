@@ -753,7 +753,8 @@ describe('IntegrationSyncRunnerService writer dispatch', () => {
 
     function arrange(section: unknown, matchSuggestions = false, standardFields = false, extra: Record<string, unknown> = {}) {
       const ctx = setup();
-      Object.assign(ctx.tx, { $queryRaw: jest.fn(async () => []), $executeRaw: jest.fn(async () => 1) });
+      Object.assign(ctx.tx, { assetFieldValue: { findMany: jest.fn(async () => []) }, $executeRaw: jest.fn(async () => 1) });
+      Object.assign(ctx.tx.integrationSyncRecord, { findMany: jest.fn(async () => []) });
       ctx.prisma.integrationResource.findFirst.mockResolvedValueOnce({
         id: 'resource', integrationId: 'integration', resourceKey: 'users', enabled: true,
         targetKind: 'asset', targetConfig: {}, dependsOnResourceKeys: [],
@@ -976,27 +977,72 @@ describe('IntegrationSyncRunnerService writer dispatch', () => {
       const { service, driver, writer, tx, order } = arrange(validSection, true, true);
       (driver.descriptor as Record<string, unknown>).resources = [{ key: 'users', matchFirst: true, identityGuardField: 'email' }];
       const locked: string[][] = [];
+      const calls: string[] = [];
+      const records = jest.fn(async () => { calls.push('read'); return [{ assetId: 'asset-c' }, { assetId: null }]; });
+      const values = jest.fn(async () => [
+        { assetId: 'asset-a', assetFieldId: fieldId, value: ' User1@Example.com\u00a0' },
+        { assetId: 'asset-x', assetFieldId: fieldId, value: 'other@example.com' },
+      ]);
+      Object.assign(tx.integrationSyncRecord, { findMany: records });
       Object.assign(tx, {
-        // Bound and email-matched assets, in no particular order.
-        $queryRaw: jest.fn(async () => [{ id: 'asset-c' }, { id: 'asset-a' }, { id: 'asset-b' }]),
+        assetFieldValue: { findMany: values },
         $executeRaw: jest.fn(async (_sql: unknown, keys: string[]) => {
           expect(order).not.toContain('target+audit');
           expect(writer.write).not.toHaveBeenCalled();
+          calls.push('lock');
           locked.push(keys);
           return 1;
         }),
       });
       const { lockScope } = (service as unknown as { provenance: { lockScope: jest.Mock } }).provenance;
       await run(service);
-      expect(locked).toEqual([['identity:asset-a', 'identity:asset-b', 'identity:asset-c']]);
-      expect(lockScope.mock.invocationCallOrder[0]!).toBeLessThan((tx as unknown as { $executeRaw: jest.Mock }).$executeRaw.mock.invocationCallOrder[0]!);
-      // Company-scoped, by this page's records and their match keys.
-      const args = (tx as unknown as { $queryRaw: jest.Mock }).$queryRaw.mock.calls[0]!.slice(1);
-      expect(args).toEqual(['company', 'mapping', 'resource', ['org-1:users:user-1', 'user-1'], 'company', fieldId, ['user1@example.com']]);
+      // One list for both kinds of key, sorted once.
+      expect(locked).toEqual([[`identity-key:company:${fieldId}:user1@example.com`, 'identity:asset-a', 'identity:asset-c']]);
+      expect(calls).toEqual(['read', 'lock']);
+      expect(lockScope.mock.invocationCallOrder[0]!).toBeLessThan(records.mock.invocationCallOrder[0]!);
+      expect(records).toHaveBeenCalledWith(expect.objectContaining({ where: {
+        companyId: 'company', integrationCompanyMappingId: 'mapping', resourceId: 'resource', externalId: { in: ['org-1:users:user-1', 'user-1'] },
+      } }));
+      expect(values).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'company', assetFieldId: { in: [fieldId] } } }));
+    });
+
+    it('locks the match value even when no asset exists yet, and drops the per-run match index on every page', async () => {
+      const { service, driver, writer, tx } = arrange(validSection, true, true);
+      (driver.descriptor as Record<string, unknown>).resources = [{ key: 'users', matchFirst: true, identityGuardField: 'email' }];
+      const locked: string[][] = [];
+      Object.assign(tx, { $executeRaw: jest.fn(async (_sql: unknown, keys: string[]) => { locked.push(keys); return 1; }) });
+      const page = (n: number) => ({
+        records: [{ externalId: `user-${n}`, displayName: `User ${n}`, fields: { email: `user${n}@example.com` }, updatedAt: null }],
+        hasMore: n === 1, cursor: n === 1 ? 'next' : null, terminal: n !== 1, snapshotAt: '2026-07-14T10:00:00.000Z',
+      });
+      driver.fetchRecords.mockReset();
+      driver.fetchRecords.mockResolvedValueOnce(page(1) as never).mockResolvedValueOnce(page(2) as never);
+      const base = writer.write.getMockImplementation()!;
+      const sizes: number[] = [];
+      writer.write.mockImplementation(async (c, r) => {
+        sizes.push(c.matchFirstIndexes!.size);
+        c.matchFirstIndexes!.set('stale', new Map());
+        return base(c, r);
+      });
+      await expect(run(service)).resolves.toMatchObject({ status: 'succeeded' });
+      expect(locked).toEqual([1, 2].map((n) => [`identity-key:company:${fieldId}:user${n}@example.com`]));
+      expect(sizes).toEqual([0, 0]);
+    });
+
+    it('a driver note is one informational line per run with the summed count, and changes nothing else', async () => {
+      const { service, driver } = arrange(validSection, true, true);
+      const note = (count: number) => [{ code: 'skipped', count, message: 'inactive users were skipped.' }];
+      const page = (n: number) => ({ records: [], hasMore: n === 1, cursor: n === 1 ? 'next' : null, terminal: n !== 1, snapshotAt: '2026-07-14T10:00:00.000Z', notes: note(n + 1) });
+      driver.fetchRecords.mockReset();
+      driver.fetchRecords.mockResolvedValueOnce(page(1) as never).mockResolvedValueOnce(page(2) as never);
+      await expect(run(service)).resolves.toMatchObject({
+        status: 'succeeded', totals: { blocked: 0, errors: 0, missingDependency: 0, skippedAmbiguous: 0 },
+        conflicts: [{ kind: 'note', externalId: '', message: '5 inactive users were skipped.' }],
+      });
     });
 
     it('takes no identity lock for other resources or on a dry run', async () => {
-      const raw = () => ({ $queryRaw: jest.fn(async () => []), $executeRaw: jest.fn(async () => 1) });
+      const raw = () => ({ $executeRaw: jest.fn(async () => 1) });
       const other = arrange(validSection, true, true);
       Object.assign(other.tx, raw());
       await run(other.service);
@@ -1005,7 +1051,6 @@ describe('IntegrationSyncRunnerService writer dispatch', () => {
       Object.assign(dry.tx, raw());
       await dry.service.runMapping({ syncRunId: 'r', integrationCompanyMappingId: 'mapping', resourceId: 'resource', dryRun: true, actorId: 'actor', mode: 'incremental' });
       for (const { tx } of [other, dry]) {
-        expect((tx as unknown as ReturnType<typeof raw>).$queryRaw).not.toHaveBeenCalled();
         expect((tx as unknown as ReturnType<typeof raw>).$executeRaw).not.toHaveBeenCalled();
       }
     });

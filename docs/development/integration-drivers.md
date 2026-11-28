@@ -25,13 +25,14 @@ Describe each asset resource as a `StandardResourceSpec` in one `RESOURCES` reco
 - **Layout hints.** Use `LAYOUT_HINTS` for computers, phones, people and distribution lists. Hint order decides the pre-selected layout, so drivers that see the same kind of record must use the same list.
 - **Standard facts.** Take every fact from `STANDARD_FIELDS`. If a fact is missing, add it to the catalog, not to the driver. Override only the label when the source is narrower than the fact (`MAC address (Wi-Fi)`).
 
-- **Identity guard.** `identityGuardField` names a source field that identifies the record for certain (a person's `entra_object_id`). It only detects conflicts: when the two sides hold different values, the run reports an `identity_conflict` and nothing is written. Precedence does not change. Pages of such a resource take one lock per asset, shared by all integrations, in the order described in `assets/identity-lock.ts`.
+- **Identity guard.** `identityGuardField` names a source field that identifies the record for certain (a person's `entra_object_id`). It only detects conflicts: when the two sides hold different values, the run reports an `identity_conflict` and nothing is written. Precedence does not change. Pages of such a resource take one lock per match value and per asset, shared by all integrations, in the order described in `assets/identity-lock.ts`.
 - **Fill blanks only.** `unverifiedFillsBlanksOnly` is for a source whose records often cannot prove who they are (HaloPSA users). Unless both sides hold the same identity value, its records only fill empty fields and update their own values. Decided on every write, so no state is stored. The field mapping screen says so while the operator has not mapped the identity field; a run is not affected.
 - **Owned facts.** `preferredFields` lists the standard facts this driver should win over the operator's priority order, between verified records only (HaloPSA: a person's phone). Use it only where the source is the place people keep that fact current.
 
 ## Company matching and profile
 
 - Set `capabilities.matchSuggestions` to offer **Suggest matches** (name matching over `listSourceOrgs()`, bulk accept, create companies). Off by default.
+- A page may carry `notes`: counts of records left out on purpose. They are shown on the run and change nothing else.
 - `listSourceOrgs()` may return `aliases` (other names of the organization). They are used for match suggestions only, and always need review.
 - `listSourceOrgDomains()` is optional: it adds the email-domain tier of match suggestions. Bound it, and return null past the bound.
 - `fetchCompanyProfile()` with `capabilities.companyProfile` enables the opt-in profile fill on a mapping. Return facts only; the framework validates them, keeps hand-edited values and writes the audit record.

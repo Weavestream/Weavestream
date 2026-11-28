@@ -1266,6 +1266,8 @@ export const syncRunConflictSchema = z.object({
     'secret_redacted',
     // Same match key, different identity (Entra object id): nothing written.
     'identity_conflict',
+    // Information only (records left out on purpose): no effect on the run status.
+    'note',
   ]),
   externalId: z.string(),
   /** Free-form summary line for the run viewer. */

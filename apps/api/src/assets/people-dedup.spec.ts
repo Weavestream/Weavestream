@@ -19,7 +19,7 @@ const registry = new IntegrationDriverRegistry();
 const coBindSources = registry.list().filter((d) => d.resources.some((r) => (r.standardFields?.length ?? 0) > 0)).map((d) => d.key);
 const usersOf = (driver: Driver) => registry.list().find((d) => d.key === driver)!.resources.find((r) => r.key === 'users')!;
 
-function world(reverseOrder = false, oidUnmapped: Driver[] = [], lock: Pick<PeopleWorldOptions, 'onIdentityLock' | 'identityLockFree'> = {}) {
+function world(reverseOrder = false, oidUnmapped: Driver[] = [], lock: Pick<PeopleWorldOptions, 'onIdentityLock' | 'identityLockFree' | 'matchFirstIndexes'> = {}) {
   const order = resolveIntegrationPriority(reverseOrder ? ['halopsa', 'microsoft-365'] : null, registry.list().map((d) => d.key));
   return peopleWorld({
     Service: AssetsService, coBindSources, oidUnmapped, ...lock,
@@ -190,13 +190,13 @@ describe('unverified joins (same email, no proof it is the same account)', () =>
     if (unmapped.includes('microsoft-365')) expect(w.value(id, F.oid)).toBeUndefined();
   });
 
-  it('an id the record filled in itself never makes it verified', async () => {
+  it('an id the record brings itself never makes it verified, and is not written to a person it joined', async () => {
     const w = world();
     w.assets.set('manual', { id: 'manual', companyId: 'co-a', assetLayoutId: LAYOUT, name: 'Typed Name', archivedAt: null, updatedAt: new Date(0), externalId: null, externalSource: null });
     w.setValue('manual', F.email, 'alex@example.com');
     w.setValue('manual', F.phone, '+442079468888');
     for (let i = 0; i < 3; i += 1) await w.sync('halopsa', 'co-a', '501', H({ azureoid: OID_1 }));
-    expect(w.value('manual', F.oid)).toBe(OID_1);
+    expect(w.value('manual', F.oid)).toBeUndefined();
     expect(w.value('manual', F.phone)).toBe('+442079468888');
   });
 
@@ -316,6 +316,42 @@ describe('unverified joins (same email, no proof it is the same account)', () =>
   });
 });
 
+describe('an unverified record never plants an object id', () => {
+  const H = (over: Record<string, unknown> = {}) => halo({ name: 'Alex Halo', emailaddress: 'alex@example.com', azureoid: OID_2, ...over });
+  const M = m365({ id: OID_1, displayName: 'Alex M365', mail: 'alex@example.com' });
+
+  it('not on a person an operator created, even with no other integration there, so the true Microsoft record still joins', async () => {
+    const w = world();
+    const id = 'manual-1';
+    w.assets.set(id, { id, companyId: 'co-a', assetLayoutId: LAYOUT, name: 'Alex', externalSource: null, externalId: null, archivedAt: null, updatedAt: new Date(0) });
+    w.setValue(id, F.email, 'alex@example.com');
+    for (let i = 0; i < 2; i += 1) expect((await w.sync('halopsa', 'co-a', '501', H())).targetId).toBe(id);
+    expect(w.value(id, F.oid)).toBeUndefined();
+    expect(w.records[0].lastSyncedFieldChecksums).not.toHaveProperty(F.oid);
+
+    const joined = await w.sync('microsoft-365', 'co-a', 'm1', M);
+    expect(joined).toMatchObject({ targetId: id });
+    expect(joined.change).not.toBe('blocked');
+    expect(w.value(id, F.oid)).toBe(OID_1);
+    // The wrong id stops Halo, not Microsoft 365.
+    expect((await w.sync('halopsa', 'co-a', '501', H())).change).toBe('blocked');
+    expect((await w.sync('microsoft-365', 'co-a', 'm1', M)).change).not.toBe('blocked');
+    expect(w.value(id, F.oid)).toBe(OID_1);
+  });
+
+  it('but still writes it on an asset it created, where a verified Microsoft record then takes over', async () => {
+    const w = world();
+    const { targetId } = await w.sync('halopsa', 'co-a', '501', H({ azureoid: OID_1 }));
+    expect(w.value(targetId, F.oid)).toBe(OID_1);
+    await w.sync('halopsa', 'co-a', '501', H({ azureoid: OID_1 }));
+    for (let i = 0; i < 2; i += 1) expect((await w.sync('microsoft-365', 'co-a', 'm1', M)).targetId).toBe(targetId);
+    expect(w.assets.size).toBe(1);
+    expect(w.value(targetId, F.name)).toBe('Alex M365');
+    const m = w.records.find((r) => r.companyMapping.integration.driver === 'microsoft-365');
+    expect(m.lastSyncedFieldChecksums[F.oid]).toBe(assetFieldChecksum(OID_1));
+  });
+});
+
 describe('identity lock', () => {
   /** Microsoft 365 commits a different object id on the asset while Halo waits for the lock. */
   const m365Commits = (w: ReturnType<typeof world>, assetId: string) => {
@@ -330,7 +366,7 @@ describe('identity lock', () => {
 
   it('reads the asset and the other bindings again once it holds the lock', async () => {
     let commit = false;
-    const w: ReturnType<typeof world> = world(false, [], { onIdentityLock: (id) => { if (commit) m365Commits(w, id); } });
+    const w: ReturnType<typeof world> = world(false, [], { onIdentityLock: (key) => { if (commit && key.startsWith('identity:')) m365Commits(w, key.slice('identity:'.length)); } });
     const { targetId } = await w.sync('halopsa', 'co-a', '501', HALO_ALEX);
     commit = true;
     const result = await w.sync('halopsa', 'co-a', '501', { ...HALO_ALEX, name: 'Renamed' });
@@ -344,8 +380,9 @@ describe('identity lock', () => {
     const { targetId } = await w.sync('microsoft-365', 'co-a', 'm1', M365_ALEX);
     await w.sync('halopsa', 'co-a', '501', HALO_ALEX);
     await w.sync('microsoft-365', 'co-a', 'm1', M365_ALEX);
-    expect([...new Set(w.lockKeys)]).toEqual([`identity:${targetId}`]);
-    expect(w.lockKeys.length).toBeGreaterThanOrEqual(2);
+    const assetKeys = w.lockKeys.filter((k) => k.startsWith('identity:'));
+    expect([...new Set(assetKeys)]).toEqual([`identity:${targetId}`]);
+    expect(assetKeys).toHaveLength(2);
   });
 
   it('writes nothing while another transaction holds it, and the page is retried, not marked blocked', async () => {
@@ -356,6 +393,42 @@ describe('identity lock', () => {
     const result = await w.sync('halopsa', 'co-a', '501', HALO_ALEX);
     expect(result).toMatchObject({ change: 'blocked', gap: { kind: 'synchronization_error', details: { reasonCode: 'identity_lock_busy' } } });
     expect(w.value(targetId, F.name)).toBe('Alex M365');
+  });
+
+  const KEY = `identity-key:co-a:${F.email}:alex@example.com`;
+
+  it('is taken on the match value before anything is created, and is the same key for every integration and spelling', async () => {
+    const w = world();
+    await w.sync('microsoft-365', 'co-a', 'm1', M365_ALEX);
+    await w.sync('halopsa', 'co-b', '501', HALO_ALEX);
+    await w.sync('halopsa', 'co-a', '501', HALO_ALEX);
+    expect(w.lockKeys.filter((k) => k.startsWith('identity-key:'))).toEqual([KEY, KEY.replace('co-a', 'co-b'), KEY]);
+  });
+
+  it.each([['lower', 'alex@example.com'], ['mixed', 'aLeX@example.com']])('joins the person another integration creates while the key lock is awaited (stored in %s case)', async (_label, stored) => {
+    let raced = false;
+    // The per-run index was built before the other integration committed.
+    const matchFirstIndexes = new Map();
+    const w: ReturnType<typeof world> = world(false, [], {
+      matchFirstIndexes,
+      onIdentityLock: async (key) => {
+        if (raced || !key.startsWith('identity-key:')) return;
+        raced = true;
+        const made = await w.sync('microsoft-365', 'co-a', 'm1', M365_ALEX);
+        w.setValue(made.targetId, F.email, stored);
+        for (const mode of ['manual', 'cobind']) matchFirstIndexes.set([mode, 'co-a', LAYOUT, 'map-halopsa-co-a', 'res-halo', F.email].join('|'), new Map());
+      },
+    });
+    const result = await w.sync('halopsa', 'co-a', '501', HALO_ALEX);
+    expect(w.assets.size).toBe(1);
+    expect(w.records.map((r) => r.assetId)).toEqual([result.targetId, result.targetId]);
+  });
+
+  it('creates nothing while another transaction holds the match value, and the page is retried', async () => {
+    const w = world(false, [], { identityLockFree: (key) => !key.startsWith('identity-key:') });
+    const result = await w.sync('halopsa', 'co-a', '501', HALO_ALEX);
+    expect(result).toMatchObject({ change: 'blocked', gap: { kind: 'synchronization_error', details: { reasonCode: 'identity_lock_busy' } } });
+    expect(w.assets.size).toBe(0);
   });
 
   it('is not taken by a resource without an identity rule', async () => {

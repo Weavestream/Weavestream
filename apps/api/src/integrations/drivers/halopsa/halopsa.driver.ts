@@ -163,6 +163,11 @@ export function __resetHaloTokenCacheForTests(): void {
   tokenCache.clear();
 }
 
+/** @internal only `*.spec.ts` should call this. */
+export function __haloTokenCacheSizeForTests(): number {
+  return tokenCache.size;
+}
+
 function fingerprintOf(conn: HaloConnection): string {
   return createHash('sha256').update(`${conn.base}\0${conn.tenant ?? ''}\0${conn.clientId}\0${conn.clientSecret}`).digest('hex');
 }
@@ -215,6 +220,8 @@ async function accessToken(ctx: IntegrationContext, conn: HaloConnection): Promi
     throw new HaloAuthError('Halo did not return an access token. Check the API application allows Client ID and Secret (Services).', res.status);
   }
   const expiresInMs = typeof body.expires_in === 'number' && body.expires_in > 0 ? body.expires_in * 1_000 : TOKEN_MAX_TTL_MS;
+  // Expired tokens of integrations that are gone must not stay in memory.
+  for (const [k, entry] of tokenCache) if (entry.expiresAt <= Date.now()) tokenCache.delete(k);
   tokenCache.set(key, {
     token: body.access_token,
     expiresAt: Date.now() + Math.max(60_000, Math.min(TOKEN_MAX_TTL_MS, expiresInMs - TOKEN_EARLY_EXPIRY_MS)),
@@ -278,12 +285,12 @@ async function listPage(
   const rows: unknown = body?.[key];
   if (!Array.isArray(rows)) throw new HaloRequestError('Halo returned a list Weavestream could not read.', 502);
   const total = typeof body.record_count === 'number' ? body.record_count : null;
-  if (rows.length === 0 && total !== null && (pageNo - 1) * PAGE_SIZE < total) {
-    throw new HaloRequestError('Halo returned an empty page while saying more records follow.', 502);
-  }
-  // More pages: the count says so, or (no count) the page was full.
-  const hasMore = rows.length > 0 && (total !== null ? pageNo * PAGE_SIZE < total : rows.length >= PAGE_SIZE);
-  return { rows: rows as unknown[], hasMore, total };
+  // A short or empty page ends the list, whatever the count says: a wrong
+  // count must neither cut the list short nor fail it for ever.
+  const hasMore = rows.length >= PAGE_SIZE;
+  // Every page before this one was full.
+  const countMismatch = !hasMore && total !== null && total !== (pageNo - 1) * PAGE_SIZE + rows.length;
+  return { rows: rows as unknown[], hasMore, total, countMismatch };
 }
 
 const UNREADABLE_RECORD = 'Halo returned a record Weavestream could not read (no id or no client). Nothing was written from this page.';
@@ -583,7 +590,7 @@ export class HaloPsaDriver implements IntegrationDriver {
     const { page, hw } = at;
     const path = resourceKey === 'sites' ? '/Site' : '/Users';
     const listKey = resourceKey === 'sites' ? 'sites' : 'users';
-    const { rows, hasMore } = await listPage(ctx, path, listKey, page, { client_id: org });
+    const { rows, hasMore, countMismatch } = await listPage(ctx, path, listKey, page, { client_id: org });
     if (hasMore && page >= MAX_PAGES) throw new HaloRequestError('Halo kept returning pages past the limit of one sync.', 502);
     // Isolation backstop: only rows of the mapped client. A row that names no
     // client (or is no record at all) means the page cannot be trusted; one
@@ -591,7 +598,9 @@ export class HaloPsaDriver implements IntegrationDriver {
     const readable = rows.map(clientRow);
     let foreign = readable.filter((r) => haloId(r.client_id) !== org).length;
     // Inactive rows go unseen on purpose, so they turn stale, then archive.
-    const own = readable.filter((r) => haloId(r.client_id) === org && r.inactive !== true);
+    const mine = readable.filter((r) => haloId(r.client_id) === org);
+    const own = mine.filter((r) => r.inactive !== true);
+    const inactive = mine.length - own.length;
 
     let records: DriverRecord[];
     let highWater = hw;
@@ -643,6 +652,12 @@ export class HaloPsaDriver implements IntegrationDriver {
         `Halo does not list email addresses, so each user is read on its own, and the limit of ${DETAIL_BUDGET} reads per sync was reached. The remaining users were not updated and nothing was marked stale.`,
       ));
     }
+    if (countMismatch) {
+      notices.push(dependencyNotice(
+        'halo_count_mismatch', 1,
+        'Halo counted a different number of records than it listed. What it listed was synced, and nothing was marked stale.',
+      ));
+    }
     if (foreign > 0) {
       notices.push(dependencyNotice(
         'halo_foreign_client', foreign,
@@ -657,6 +672,7 @@ export class HaloPsaDriver implements IntegrationDriver {
       ...(resourceKey !== 'sites' && highWater ? { sourceHighWater: highWater } : {}),
       // A dependency notice keeps the run from marking unseen records stale.
       ...(notices.length > 0 ? { blockedInputs: notices } : {}),
+      ...(resourceKey === 'users' && inactive > 0 ? { notes: [{ code: 'halo_inactive_users', count: inactive, message: 'inactive users were skipped.' }] } : {}),
     };
   }
 

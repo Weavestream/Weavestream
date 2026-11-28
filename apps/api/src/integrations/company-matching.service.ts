@@ -16,7 +16,6 @@ import { AuditLogService } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import { EnvService } from '../config/env.service.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
-import { allowedCompanyIds } from '../rbac/permission.service.js';
 import { runInCompanyScope } from '../prisma/company-scope.js';
 import { IntegrationsService } from './integrations.service.js';
 import { IntegrationDriverRegistry } from './drivers/integration-driver.registry.js';
@@ -28,7 +27,7 @@ import {
   type IntegrationContext,
   type IntegrationDriver,
 } from './drivers/integration-driver.js';
-import { IntegrationCompanyMappingService } from './company-mapping.service.js';
+import { IntegrationCompanyMappingService, assertEveryCompany } from './company-mapping.service.js';
 import {
   IntegrationCompanyProfileService,
   PROFILE_FILL_COLUMNS,
@@ -108,11 +107,10 @@ interface SourceFacts {
  * (`capabilities.matchSuggestions`) gets the name tier; one that also reports email
  * domains (`listSourceOrgDomains`) gets the domain tier.
  *
- * Every candidate company is one the acting user can see
- * (`allowedCompanyIds`, the list-surface scope), and every accepted row is
- * checked against that scope again, so a suggestion never reaches a
- * company outside it. A source org id is accepted only when the driver
- * lists it for this integration: knowing an id is not access.
+ * Only for an actor who may see every company (`assertEveryCompany`): the
+ * source's organizations are other customers until they are mapped. A source
+ * org id is accepted only when the driver lists it for this integration:
+ * knowing an id is not access.
  *
  * No `exact` tier: Weavestream stores no external id on a company, so
  * there is no recorded id to match on.
@@ -135,11 +133,12 @@ export class IntegrationCompanyMatchingService {
   ) {}
 
   async suggest(actor: AuthedUser, integrationId: string): Promise<CompanyMatchSuggestionsDto> {
+    await assertEveryCompany(this.prisma, actor);
     const { driver, ctx } = await this.context(integrationId);
     const { orgs, domains } = await this.sourceFacts(integrationId, driver, ctx);
-    // Never cached: what is mapped, and which companies this actor may see.
+    // Never cached: what is mapped, and which companies exist.
     const mapped = await this.mappedOrgIds(integrationId);
-    const companies = await this.candidateCompanies(actor);
+    const companies = await this.candidateCompanies();
     return buildSuggestions(orgs.filter((o) => !mapped.has(o.externalId)), companies, domains);
   }
 
@@ -179,10 +178,11 @@ export class IntegrationCompanyMatchingService {
   }
 
   async bulkCreate(actor: AuthedUser, integrationId: string, input: BulkCreateMappingsInput, meta: AuditMeta): Promise<BulkMappingResultDto> {
+    await assertEveryCompany(this.prisma, actor);
     const { driver, ctx } = await this.context(integrationId);
     const orgs = new Map((await this.sourceOrgs(integrationId, driver, ctx, WRITE_MAX_AGE_MS)).map((o) => [o.externalId, o]));
     const mapped = await this.mappedOrgIds(integrationId);
-    const allowed = await this.allowedActiveCompanies(actor, input.mappings.map((m) => m.companyId));
+    const allowed = await this.activeCompanies(input.mappings.map((m) => m.companyId));
     const result: BulkMappingResultDto = { created: 0, createdOrgIds: [], skipped: [] };
     for (const row of input.mappings) {
       const org = orgs.get(row.externalOrgId);
@@ -224,6 +224,7 @@ export class IntegrationCompanyMatchingService {
    * off until the operator turns it on.
    */
   async createFromSource(actor: AuthedUser, integrationId: string, input: CreateCompaniesFromSourceInput, meta: AuditMeta): Promise<BulkMappingResultDto> {
+    await assertEveryCompany(this.prisma, actor);
     const { driver, ctx } = await this.context(integrationId);
     const orgs = new Map((await this.sourceOrgs(integrationId, driver, ctx, WRITE_MAX_AGE_MS)).map((o) => [o.externalId, o]));
     const mapped = await this.mappedOrgIds(integrationId);
@@ -366,21 +367,17 @@ export class IntegrationCompanyMatchingService {
     return new Set(rows.map((r) => r.externalOrgId));
   }
 
-  /** Active companies the actor can see (the query is scoped, not filtered after). */
-  private async candidateCompanies(actor: AuthedUser): Promise<CandidateCompany[]> {
-    const allowed = await allowedCompanyIds(this.prisma, actor);
+  /** Active companies; the caller sees every company (`assertEveryCompany`). */
+  private candidateCompanies(): Promise<CandidateCompany[]> {
     return this.prisma.company.findMany({
-      where: { archivedAt: null, ...(allowed ? { id: { in: [...allowed] } } : {}) },
+      where: { archivedAt: null },
       select: { id: true, name: true, website: true, monitoredDomains: { where: { archivedAt: null }, select: { hostname: true } } },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
     });
   }
 
-  private async allowedActiveCompanies(actor: AuthedUser, ids: string[]): Promise<Set<string>> {
-    const allowed = await allowedCompanyIds(this.prisma, actor);
-    const wanted = allowed ? ids.filter((id) => allowed.has(id)) : ids;
-    if (wanted.length === 0) return new Set();
-    const rows = await this.prisma.company.findMany({ where: { id: { in: wanted }, archivedAt: null }, select: { id: true } });
+  private async activeCompanies(ids: string[]): Promise<Set<string>> {
+    const rows = await this.prisma.company.findMany({ where: { id: { in: ids }, archivedAt: null }, select: { id: true } });
     return new Set(rows.map((r) => r.id));
   }
 }

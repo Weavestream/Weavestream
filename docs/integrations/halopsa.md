@@ -23,7 +23,7 @@ The Weavestream HaloPSA driver is **read-only**: apart from asking for its acces
 | **Users** | People | Email | Name, Email, Phone, Entra object ID | Status, client, site, important contact, service account, other email addresses, last updated in Halo, Halo user ID, Open in Halo |
 | **User sites** (off by default) | - | - | - | Links each person to their site |
 
-Inactive clients, sites and users are not synced. One that becomes inactive goes stale like any record that is no longer seen. If Halo ever lists a record of another client, it is dropped with a run warning and nothing goes stale on that run; a record that names no client fails the resource.
+Inactive clients, sites and users are not synced. One that becomes inactive goes stale like any record that is no longer seen. If Halo ever lists a record of another client, it is dropped with a run warning and nothing goes stale on that run; a record that names no client fails the resource. When Halo's count of records disagrees with what it lists, everything listed is synced and nothing goes stale. The run says how many inactive users were skipped.
 
 ## Setup
 
@@ -39,7 +39,7 @@ Changing the base URL or the tenant asks for the credentials again, so a saved s
 
 ## Match clients to companies
 
-**Organizations > Suggest matches** compares unmapped Halo clients with the companies you may see:
+**Organizations > Suggest matches** compares unmapped Halo clients with your companies. Seeing Halo's clients and mapping one takes access to every company, because an unmapped client may be anyone's:
 
 | Match | What is compared | Accepted by **Accept all exact** |
 |---|---|---|
@@ -57,7 +57,7 @@ Clients that match nothing are listed under **No matching company**. Select some
 
 - A Halo user whose email equals that of one person in the **same company** joins that person. Matching ignores case.
 - **Verified** means both sides hold the same Entra object ID. Only then may Halo replace values Microsoft 365 wrote, by the priority order, and only then does Halo go first for phone.
-- **Unverified** (one side has no Entra object ID, or the field is not mapped): still one person, but the Halo user only fills empty fields and updates its own values. It never replaces a value someone typed or another integration wrote; the differences are listed instead. The Users field mapping screen says so while the Entra object ID is not mapped; runs are not affected.
+- **Unverified** (one side has no Entra object ID, or the field is not mapped): still one person, but the Halo user only fills empty fields and updates its own values. It never replaces a value someone typed or another integration wrote, and never adds its Entra object ID to a person it joined; the differences are listed instead. The Users field mapping screen says so while the Entra object ID is not mapped; runs are not affected.
 - **Same email, different Entra object ID**: an **identity conflict**, shown at the top of the run. Nothing is merged and nothing is written, also for a person who was already linked.
 - All of this is decided again every time the record syncs, so a person becomes verified when a matching id appears.
 - **Same Entra object ID, different email**: the Halo user becomes its own asset and the run shows the other one as a suggestion. Nothing is merged.
