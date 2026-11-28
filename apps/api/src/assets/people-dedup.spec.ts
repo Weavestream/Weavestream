@@ -82,14 +82,14 @@ describe('identity guard', () => {
     for (const haloFirst of [true, false]) {
       const w = world();
       await w.sync('microsoft-365', 'co-a', 'm1', { name: 'One', email: 'shared@example.com' });
-      const { targetId } = await w.sync('halopsa', 'co-a', '501', { name: 'Two', email: 'shared@example.com' });
-      const m365 = () => w.sync('microsoft-365', 'co-a', 'm1', { name: 'One', email: 'shared@example.com', entra_object_id: OID_1 });
-      const halo = () => w.sync('halopsa', 'co-a', '501', { name: 'Two', email: 'shared@example.com', entra_object_id: OID_2 });
+      const { targetId } = await w.sync('halopsa', 'co-a', '501', { name: 'Two', email: 'shared@example.com', phone: '+442079460002' });
+      const m365 = () => w.sync('microsoft-365', 'co-a', 'm1', { name: 'One', email: 'shared@example.com', phone: '+442079460001', entra_object_id: OID_1 });
+      const halo = () => w.sync('halopsa', 'co-a', '501', { name: 'Two', email: 'shared@example.com', phone: '+442079460002', entra_object_id: OID_2 });
       if (haloFirst) await halo();
       await m365();
       expect(await halo()).toMatchObject({ change: 'blocked', gap: { details: { reasonCode: 'identity_conflict' } } });
       expect(w.assets.size).toBe(1);
-      expect([w.value(targetId, F.name), w.value(targetId, F.oid)]).toEqual(['One', OID_1]);
+      expect([w.value(targetId, F.name), w.value(targetId, F.oid), w.value(targetId, F.phone)]).toEqual(['One', OID_1, '+442079460001']);
     }
   });
 

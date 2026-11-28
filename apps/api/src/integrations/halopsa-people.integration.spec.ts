@@ -183,13 +183,15 @@ describeIfDb('HaloPSA people, companies and profile fill (PostgreSQL)', () => {
       expect(more).toEqual([]);
       // Microsoft 365 second: Halo's id was unproven and left nothing. Halo second: a conflict.
       expect(w.value(person!, 'entra_object_id')).toBe(OID_1);
+      // Halo filled the empty phone when it joined; Microsoft 365's replaces it in either order.
+      expect(w.value(person!, 'phone')).toBe('+442079460001');
       expect(outcomes[0]!.conflicts.filter((c) => c.kind === 'identity_conflict')).toEqual([]);
       // Whichever came first, the next Halo run reports it and writes nothing.
       const next = await w.sync('halopsa', '501', { ...halo, name: 'Not Alex', phone: '+442079460009' });
       expect(next.conflicts.filter((c) => c.kind === 'identity_conflict')).toHaveLength(1);
       const [after] = await w.people();
       expect([w.value(after!, 'name'), w.value(after!, 'entra_object_id')]).toEqual(['Alex M365', OID_1]);
-      expect(w.value(after!, 'phone')).not.toBe('+442079460009');
+      expect(w.value(after!, 'phone')).toBe('+442079460001');
       expect(after!.integrationSyncRecords.filter((r) => r.state === 'active')).toHaveLength(1);
     }
   });
