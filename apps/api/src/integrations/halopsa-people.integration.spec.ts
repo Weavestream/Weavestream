@@ -68,7 +68,7 @@ describeIfDb('HaloPSA people, companies and profile fill (PostgreSQL)', () => {
     }
     const sides = new Map<DriverKey, { integrationId: string; mappingId: string; resourceId: string }>();
     for (const driver of ['microsoft-365', 'halopsa'] as const) {
-      const integration = await prisma.integration.create({ data: { driver, name: driver, status: 'ACTIVE', config: {}, createdBy: actor.id } });
+      const integration = await prisma.integration.create({ data: { driver, name: `${driver} ${slug}`, status: 'ACTIVE', config: {}, createdBy: actor.id } });
       const resource = await prisma.integrationResource.create({ data: {
         integrationId: integration.id, resourceKey: 'users', targetKind: 'asset', assetLayoutId: layout.id,
         targetConfig: {}, dependsOnResourceKeys: [], matchKeyFieldIds: [fields.get('email')!],
