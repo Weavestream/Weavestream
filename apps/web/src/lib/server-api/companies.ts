@@ -72,6 +72,8 @@ export type CompanyMembership = {
 
 /**
  * `/companies/:id/memberships` — the active roster for one company.
+ * Staff only: the API answers 403 to a client user, who can see the company
+ * but not who else has access to it.
  * Returns the raw `ServerApiResponse` (as `getCompanyDetail` does)
  * because the Members page renders an `ErrorBanner` on a failed read
  * rather than degrading to an empty table.

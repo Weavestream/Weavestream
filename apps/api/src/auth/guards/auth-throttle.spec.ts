@@ -456,6 +456,22 @@ describe('UserThrottlerGuard rejection audit (unit)', () => {
     expect(entry.after).not.toHaveProperty('attemptedEmail');
   });
 
+  it('never records a setup token that travelled in the path', async () => {
+    const ctx = makeGuard();
+    const { requestProps, handleRequest } = requestPropsFor({
+      guard: ctx.guard,
+      storage: ctx.storage,
+      throttlerName: 'global',
+      // Fictional sentinel, deliberately not realistic. Do not "fix" it.
+      req: { ...baseReq(), method: 'GET', path: '/api/v1/auth/invite/SENTINEL-INVITE-TOKEN-NOT-REAL' },
+      detail: {},
+    });
+    await expect(handleRequest(requestProps)).rejects.toThrow(ThrottlerException);
+    await flush();
+    const entry = ctx.auditLog.mock.calls[0]?.[0] as { after: { route: string } };
+    expect(entry.after.route).toBe('/api/v1/auth/invite/[redacted]');
+  });
+
   it('bounds attacker-controlled route and user agent', async () => {
     const ctx = makeGuard();
     const req = {

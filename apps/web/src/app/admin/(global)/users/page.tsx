@@ -31,7 +31,11 @@ export default async function UsersPage({
         ]}
         title="Users"
         description="Every person with an account in Weavestream. Creating a user generates a one-time setup link; the user sets their own password and enables MFA."
-        actions={hasCapability(me, 'USER_MANAGE') ? <CreateUserButton /> : null}
+        actions={
+          hasCapability(me, 'USER_MANAGE') ? (
+            <CreateUserButton canAttach={hasCapability(me, 'MEMBERSHIP_MANAGE')} />
+          ) : null
+        }
       />
       <PageBody>
         <Panel title={`${rows.length} ${rows.length === 1 ? 'user' : 'users'}`} noPad fillHeight>

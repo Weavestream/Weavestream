@@ -63,8 +63,8 @@ Capabilities gate platform-admin tasks. `SUPER_ADMIN` has all capabilities impli
 | `INTEGRATION_MANAGE` | Configure integrations and trigger manual sync runs |
 | `LAYOUT_MANAGE` | Create and edit global asset layouts and fields |
 | `TAG_MANAGE` | Rename and delete global tags |
-| `USER_MANAGE` | Create and edit users; promotion to/from `SUPER_ADMIN` remains `SUPER_ADMIN`-only |
-| `MEMBERSHIP_MANAGE` | Manage tenant memberships across any tenant |
+| `USER_MANAGE` | Create and edit users; promotion to/from `SUPER_ADMIN` remains `SUPER_ADMIN`-only (see [below](#who-can-manage-which-account)) |
+| `MEMBERSHIP_MANAGE` | Manage tenant memberships across any tenant, one at a time, in bulk, or while creating a user |
 | `AUDIT_READ` | View the global audit log |
 | `SETTINGS_MANAGE` | Edit workspace settings, branding, tenant terminology, and email settings |
 | `EXPORT_CREATE` | Trigger company vault-archive PDF exports |
@@ -74,6 +74,20 @@ Capabilities gate platform-admin tasks. `SUPER_ADMIN` has all capabilities impli
 | `BACKUP_MANAGE` | Create, edit, run, and download scheduled PostgreSQL backup exports |
 
 The manager preset grants common operational capabilities (`COMPANY_MANAGE`, `INTEGRATION_MANAGE`, `LAYOUT_MANAGE`, `TAG_MANAGE`, `USER_MANAGE`, `MEMBERSHIP_MANAGE`, `AUDIT_READ`, `SECURITY_READ`, `IP_RULE_MANAGE`). Sensitive capabilities such as `SETTINGS_MANAGE`, `EXPORT_CREATE`, `ALERT_MANAGE`, and `BACKUP_MANAGE` should be granted deliberately.
+
+### Who Can Manage Which Account
+
+Unless you are a `SUPER_ADMIN`, the following are refused for an account with a higher global role, a platform capability you do not hold, or a higher default tenant access than yours:
+
+- editing, deactivating or reactivating the account
+- generating a setup or password reset link, and resetting MFA
+- revoking its sessions, API keys and AI connections
+
+You can manage an account with the same access as yours, and your own. You cannot grant a capability or default access you do not hold. When an account is given more, setup links that someone else issued for it stop working.
+
+Tenant memberships, password allow-lists and password access overrides are **not** compared. A `USER_MANAGE` holder can issue a setup link for a member of a tenant they cannot open themselves, so grant the capability with that in mind.
+
+Adding a tenant membership while creating a user needs `USER_MANAGE` and `MEMBERSHIP_MANAGE`.
 
 ## Assigning Global Roles
 

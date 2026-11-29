@@ -2,6 +2,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { UsersService, hasAuthorityChanged } from './users.service.js';
 import { UsersController } from './users.controller.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
+import { PermissionService } from '../rbac/permission.service.js';
 import { FULL_PASSWORD_ACCESS } from '../passwords/password-access-policy.js';
 
 const ACTOR: AuthedUser = {
@@ -15,6 +16,9 @@ const ACTOR: AuthedUser = {
   mfaPending: false,
   passwordAccess: FULL_PASSWORD_ACCESS,
 };
+
+// `membership.manage` is capability-gated, so neither the database nor the cache is read.
+const permissions = new PermissionService({} as never, {} as never);
 
 const META = { ip: '127.0.0.1', userAgent: 'jest' };
 
@@ -32,6 +36,7 @@ function makePrisma() {
     apiKey: { updateMany: jest.Mock };
     mcpConnection: { findMany: jest.Mock; updateMany: jest.Mock };
     oAuthArtifact: { deleteMany: jest.Mock };
+    userSetupToken: { updateMany: jest.Mock };
     $queryRaw: jest.Mock;
     $transaction: jest.Mock;
   } = {
@@ -51,6 +56,8 @@ function makePrisma() {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     oAuthArtifact: { deleteMany: jest.fn().mockResolvedValue({ count: 3 }) },
+    // Open setup links voided when an edit raises the account.
+    userSetupToken: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     // The user-row lock in update(): one row means the user exists.
     $queryRaw: jest.fn().mockResolvedValue([{ id: 'locked' }]),
     $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
@@ -110,6 +117,7 @@ describe('UsersService.create', () => {
       audit as never,
       cache as never,
       tokens as never,
+      permissions,
     );
     const result = await svc.create(
       ACTOR,
@@ -126,7 +134,7 @@ describe('UsersService.create', () => {
         }),
       }),
     );
-    expect(tokens.issue).toHaveBeenCalledWith('u-1', ACTOR.id);
+    expect(tokens.issue).toHaveBeenCalledWith('u-1', ACTOR.id, prisma);
     expect(result.setupUrl).toBe('https://weavestream/setup/tok');
     expect(result.membership).toBeNull();
     const actions = audit.log.mock.calls.map((c) => c[0].action);
@@ -164,6 +172,7 @@ describe('UsersService.create', () => {
       audit as never,
       cache as never,
       tokens as never,
+      permissions,
     );
     const result = await svc.create(
       ACTOR,
@@ -222,6 +231,7 @@ describe('UsersService.create', () => {
       makeAudit() as never,
       makeCache() as never,
       makeSetupTokens() as never,
+      permissions,
     );
 
     await expect(
@@ -265,6 +275,7 @@ describe('UsersService.create', () => {
       makeAudit() as never,
       makeCache() as never,
       tokens as never,
+      permissions,
     );
 
     await expect(
@@ -316,6 +327,7 @@ describe('UsersService.update role-change auditing', () => {
       audit as never,
       cache as never,
       makeSetupTokens() as never,
+      permissions,
     );
     await svc.update(
       ACTOR,
@@ -356,6 +368,7 @@ describe('UsersService.update authority change revokes delegated access', () => 
       audit as never,
       cache as never,
       makeSetupTokens() as never,
+      permissions,
     );
     await svc.update(ACTOR, 'u-1', input as never, META);
     const updateAudit = audit.log.mock.calls
@@ -387,7 +400,7 @@ describe('UsersService.update authority change revokes delegated access', () => 
   it('locks the user row, then reads it, inside the transaction', async () => {
     const { prisma } = await runUpdate({ globalAccess: 'FULL' }, { globalAccess: 'FULL' });
     const sql = prisma.$queryRaw.mock.calls[0][0] as { strings: string[]; values: unknown[] };
-    expect(sql.strings.join('?')).toMatch(/FROM users WHERE id = \?::uuid FOR UPDATE/);
+    expect(sql.strings.join('?')).toMatch(/FROM users WHERE id = \?::uuid FOR NO KEY UPDATE/);
     expect(sql.values).toEqual(['u-1']);
     // Lock, then read, then write — all after the transaction opened.
     const order = [
@@ -408,6 +421,7 @@ describe('UsersService.update authority change revokes delegated access', () => 
       makeAudit() as never,
       makeCache() as never,
       makeSetupTokens() as never,
+      permissions,
     );
     await expect(svc.update(ACTOR, 'u-1', { role: 'CONTRACTOR' }, META)).rejects.toBeInstanceOf(
       NotFoundException,
@@ -522,6 +536,7 @@ describe('UsersService.update self-deactivation guard', () => {
       makeAudit() as never,
       makeCache() as never,
       makeSetupTokens() as never,
+      permissions,
     );
     await expect(
       svc.update(ACTOR, ACTOR.id, { isActive: false }, META),
@@ -555,6 +570,7 @@ describe('UsersService deactivation consequences', () => {
       audit as never,
       cache as never,
       makeSetupTokens() as never,
+      permissions,
     );
     await svc.update(ACTOR, 'u-1', { isActive: false }, META);
 
@@ -584,6 +600,7 @@ describe('UsersService.resetMfa', () => {
       makeAudit() as never,
       makeCache() as never,
       makeSetupTokens() as never,
+      permissions,
     );
     await svc.resetMfa(
       { id: 'admin', role: 'SUPER_ADMIN' } as never,
@@ -615,6 +632,7 @@ describe('UsersService.resetMfa', () => {
       audit as never,
       cache as never,
       makeSetupTokens() as never,
+      permissions,
     );
     await svc.resetMfa(ACTOR, 'u-1', META);
 
@@ -683,6 +701,7 @@ describe('PATCH/DELETE /users/:id response projection', () => {
       makeAudit() as never,
       makeCache() as never,
       makeSetupTokens() as never,
+      permissions,
     );
     return { prisma, controller: new UsersController(svc) };
   }

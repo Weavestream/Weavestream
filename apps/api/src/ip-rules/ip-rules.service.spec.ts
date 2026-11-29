@@ -67,6 +67,33 @@ describe('IpRulesService.recordBlockedRequest', () => {
     });
   });
 
+  it('never stores a setup token from a web-reported path', async () => {
+    for (const reported of ['/setup/SECRET-TOKEN-1?x=1', '/auth/invite/SECRET-TOKEN-2']) {
+      const { svc, auditLog } = makeService();
+      await svc.recordBlockedRequest(
+        { ip: '203.0.113.5', cidr: '203.0.113.0/24', path: reported },
+        'web',
+      );
+      const entry = auditLog.mock.calls[0]![0] as { after: { path: string } };
+      expect(JSON.stringify(entry)).not.toContain('SECRET-TOKEN');
+      expect(entry.after.path).toMatch(/\[redacted\]$/);
+    }
+  });
+
+  it('redacts before clamping, so a long prefix cannot push a token past the cut', async () => {
+    const { svc, auditLog } = makeService();
+    await svc.recordBlockedRequest(
+      {
+        ip: '203.0.113.5',
+        cidr: '203.0.113.0/24',
+        path: `/auth/invite/${'t'.repeat(700)}`,
+      },
+      'web',
+    );
+    const entry = auditLog.mock.calls[0]![0] as { after: { path: string } };
+    expect(entry.after.path).toBe('/auth/invite/[redacted]');
+  });
+
   it('skips the audit write when the window is already claimed', async () => {
     const { svc, auditLog } = makeService({ setResult: null });
     await svc.recordBlockedRequest({ ip: '1.2.3.4', cidr: '1.2.3.0/24' }, 'web');

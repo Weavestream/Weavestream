@@ -21,6 +21,7 @@ import {
 } from '../audit/audit.service.js';
 import { EnvService } from '../config/env.service.js';
 import { QueuesService } from '../queues/queues.service.js';
+import { redactSetupTokenPath } from '../common/redact-setup-token.js';
 
 /**
  * Real-time alert dispatcher for `RECORD_EVENT` and `PASSWORD_EVENT`
@@ -826,7 +827,10 @@ function securityDetailLines(
       if (priority !== null) lines.push(`Rule priority: ${priority}`);
       const source = readStringField(after, 'source');
       lines.push(`Blocked at: ${source === 'web' ? 'web page layer' : 'API'}`);
-      const path = cleanLine(readStringField(after, 'path'), 300);
+      const path = cleanLine(
+        redactSetupTokenPath(readStringField(after, 'path') ?? undefined) ?? null,
+        300,
+      );
       if (path) lines.push(`Path:    ${path}`);
       break;
     }

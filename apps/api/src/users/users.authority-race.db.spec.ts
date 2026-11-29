@@ -3,6 +3,7 @@ import { ApiKeyService } from '../auth/api-key.service.js';
 import { lockUserForAuthorityChange } from '../auth/revoke-api-keys.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
+import { PermissionService } from '../rbac/permission.service.js';
 import { FULL_PASSWORD_ACCESS } from '../passwords/password-access-policy.js';
 
 /**
@@ -49,6 +50,7 @@ describeIfDb('UsersService.update vs. concurrent authority edits (DB)', () => {
     audit as never,
     { invalidate: jest.fn().mockResolvedValue(undefined) } as never,
     {} as never,
+    new PermissionService({} as never, {} as never),
   );
   const apiKeys = new ApiKeyService(prisma, audit as never, {
     apiKeysEnabled: jest.fn().mockResolvedValue(true),

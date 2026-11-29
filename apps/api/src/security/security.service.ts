@@ -20,6 +20,7 @@ import { EnvService } from '../config/env.service.js';
 import { StepUpService } from '../auth/step-up/step-up.service.js';
 import { ipOf, isPrivatePeer, normalizeIp } from '../common/request-meta.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
+import { assertActorMayManageUser } from '../rbac/actor-authority.js';
 import {
   ADMIN_API_KEY_DEFAULT_PAGE_SIZE,
   type AdminApiKeyPage,
@@ -482,6 +483,7 @@ export class SecurityService {
         select: { id: true, userId: true, name: true },
       });
       if (!key) throw new NotFoundException('API key not found');
+      await assertActorMayManageUser(tx, actor, key.userId);
       const { count } = await tx.apiKey.updateMany({
         where: { id: key.id, revokedAt: null },
         data: { revokedAt: new Date() },
@@ -515,6 +517,7 @@ export class SecurityService {
         select: { id: true, userId: true, revokedAt: true },
       });
       if (!session) throw new NotFoundException('Session not found');
+      await assertActorMayManageUser(tx, actor, session.userId);
       if (session.revokedAt) {
         // Already revoked — surface the same response shape so the UI
         // can refresh without showing an error, and emit the audit

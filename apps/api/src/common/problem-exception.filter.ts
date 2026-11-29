@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Logger } from 'nestjs-pino';
+import { redactSetupTokenPath, redactSetupTokenText } from './redact-setup-token.js';
 
 /**
  * RFC 7807 Problem Details body.
@@ -41,6 +42,15 @@ const STATUS_TITLES: Record<number, string> = {
   500: 'Internal Server Error',
 };
 
+/** String members (`title`, `hint`, ...) of the extension payload, redacted. */
+function redactExtensions(ext: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(ext)) {
+    out[k] = typeof v === 'string' ? redactSetupTokenText(v) : v;
+  }
+  return out;
+}
+
 @Catch()
 export class ProblemExceptionFilter implements ExceptionFilter {
   constructor(private readonly logger: Logger) {}
@@ -49,6 +59,8 @@ export class ProblemExceptionFilter implements ExceptionFilter {
     const ctx = host.switchToHttp();
     const res = ctx.getResponse<Response>();
     const req = ctx.getRequest<Request>();
+    // Never log or echo a setup token that travelled in the path.
+    const safePath = redactSetupTokenPath(req.originalUrl);
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let detail: string | undefined;
@@ -80,19 +92,26 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       }
     }
 
+    // Nest's own 404 for an unmatched route reads "Cannot GET <path>", and a
+    // service may quote a path in a message: run every free-text member
+    // through the same redaction as `instance`, so a setup token in a path
+    // cannot come back in the body or the log.
+    detail = redactSetupTokenText(detail);
+    extensions = redactExtensions(extensions);
+
     // For client-sensitive statuses, avoid leaking server internals.
     if (status === 500) {
       detail = undefined;
       extensions = {};
       this.logger.error(
-        { err: exception, path: req.originalUrl, method: req.method, requestId: req.id },
+        { err: exception, path: safePath, method: req.method, requestId: req.id },
         'Unhandled exception',
       );
     } else if (status >= 400) {
       this.logger.warn(
         {
           status,
-          path: req.originalUrl,
+          path: safePath,
           method: req.method,
           requestId: req.id,
           detail,
@@ -107,7 +126,7 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       title: STATUS_TITLES[status] ?? 'Error',
       status,
       ...(detail ? { detail } : {}),
-      instance: req.originalUrl,
+      instance: safePath,
       ...extensions,
     };
 

@@ -225,6 +225,24 @@ describe('AlertEmitterService — security matching', () => {
     expect(second.text).toContain('Retry allowed in: 42s');
   });
 
+  it('never puts an invite/setup token from a web-reported blocked path into the email', async () => {
+    const { svc, queueAdd } = await primed([IPBLOCK_CFG]);
+    await svc.maybeFire(
+      entryOf('security.ip_rule.blocked', {
+        after: {
+          cidr: '203.0.113.0/24',
+          priority: 3,
+          source: 'web',
+          // Fictional sentinel, deliberately not realistic. Do not "fix" it.
+          path: '/setup/SENTINEL-INVITE-TOKEN-NOT-REAL',
+        },
+      }),
+    );
+    const payload = queueAdd.mock.calls[0]?.[1] as { text: string };
+    expect(payload.text).not.toContain('SENTINEL-INVITE-TOKEN-NOT-REAL');
+    expect(payload.text).toContain('Path:    /setup/[redacted]');
+  });
+
   it('partition: an "all record types" CRUD config never fires on security events', async () => {
     const { svc, queueAdd } = await primed([CRUD_ALL_CFG]);
     await svc.maybeFire(

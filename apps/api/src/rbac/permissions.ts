@@ -151,7 +151,7 @@ export const PERMISSIONS: Record<Action, PermissionRule> = {
     scope: 'company',
     allowFull: true,
     allowReadonly: true,
-    note: 'List the roster for a company. Anyone with FULL/READONLY effective access may see who else has access; only `membership.manage` can change it.',
+    note: 'List the roster for a company. Staff with FULL/READONLY effective access may see who else has access. CLIENT_USER passes this rule but is refused by the route itself (MembershipsCompanyController.list), because the roster holds staff emails, roles and MFA state. Only `membership.manage` can change it.',
   },
   'membership.manage': {
     scope: 'company',

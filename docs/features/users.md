@@ -51,7 +51,7 @@ Capabilities gate platform-admin actions:
 | `INTEGRATION_MANAGE` | Configure integrations and trigger manual sync runs |
 | `LAYOUT_MANAGE` | Create and edit global asset layouts and fields |
 | `TAG_MANAGE` | Rename and delete global tags |
-| `USER_MANAGE` | Create and edit users |
+| `USER_MANAGE` | Create and edit users whose capabilities and default access do not go beyond your own ([details](/guides/permissions/#who-can-manage-which-account)) |
 | `MEMBERSHIP_MANAGE` | Manage tenant memberships |
 | `AUDIT_READ` | View the global audit log |
 | `SETTINGS_MANAGE` | Edit workspace settings, branding, tenant terminology, and email settings |

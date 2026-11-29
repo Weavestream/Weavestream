@@ -258,6 +258,7 @@ export function MembersTable({
           }}
         >
           <CreateUserButton
+            canAttach={canManage}
             defaultCompany={{
               id: companyId,
               name: companyName,
