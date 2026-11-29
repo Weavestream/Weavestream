@@ -148,11 +148,12 @@ describe('environment-managed (read-only) mode', () => {
 });
 
 describe('client secret is write-only', () => {
-  it('shows "Secret set" with Replace and Clear, and no value anywhere', () => {
+  it('shows "Secret set" with Replace, and no value anywhere', () => {
     renderForm(CONFIGURED);
     expect(screen.getByText('Secret set')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Replace' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Clear' })).toBeInTheDocument();
+    // SSO that is on always needs a secret: removing it is offered only while off.
+    expect(screen.queryByRole('button', { name: 'Remove saved secret' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Client secret value')).not.toBeInTheDocument();
   });
 
@@ -174,19 +175,16 @@ describe('client secret is write-only', () => {
     expect(screen.getByText('Secret set')).toBeInTheDocument();
   });
 
-  it('sends an explicit clear, and Undo cancels it', async () => {
+  it('removes the saved secret while SSO is off, and Undo cancels it', async () => {
     renderForm({ ...CONFIGURED, enabled: false });
-    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
-    await click('Clear');
-    expect(screen.getByText('Secret will be removed when you save')).toBeInTheDocument();
+    expect(screen.getByText('A client secret is still saved for this setup.')).toBeInTheDocument();
+    await click('Remove saved secret');
+    expect(screen.getByText('The saved client secret will be removed when you save')).toBeInTheDocument();
     await click('Undo');
-    expect(screen.getByText('Secret set')).toBeInTheDocument();
-    await click('Clear');
-    // Hiding the fields keeps the pending clear.
-    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    expect(screen.queryByRole('button', { name: 'Save single sign-on settings' })).not.toBeInTheDocument();
+    await click('Remove saved secret');
     await click('Save single sign-on settings');
-    expect(lastBody()).toMatchObject({ enabled: false, clearClientSecret: true });
-    expect(lastBody()).not.toHaveProperty('clientSecret');
+    expect(lastBody()).toEqual({ enabled: false, clearClientSecret: true, expectedUpdatedAt: null });
   });
 
   it('uses a password input for entering the secret', () => {
@@ -310,7 +308,6 @@ describe('save', () => {
     apiFetch.mockImplementationOnce(() => new Promise((r) => (answer = r)));
     fireEvent.click(screen.getByRole('button', { name: 'Save single sign-on settings' }));
     expect(screen.getByRole('button', { name: 'Replace' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled();
     await act(async () => {
       answer({ ok: true, data: { ...CONFIGURED, providerName: 'Fabrikam' } });
     });
@@ -422,21 +419,41 @@ describe('fields hidden until single sign-on is enabled', () => {
     expect(screen.getByLabelText('Provider name')).toHaveValue('Contoso');
   });
 
-  it('says how to reach a hidden field that a save with SSO off refuses', async () => {
+  it('does not offer to save hidden edits while SSO stays off', () => {
     renderForm();
     fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
     type('Directory (tenant) ID', 'contoso');
     fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
-    await click('Save single sign-on settings');
-    expect(screen.getByRole('alert')).toHaveTextContent('Turn on single sign-on to see and fix these fields.');
-    expect(apiFetch).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Save single sign-on settings' })).not.toBeInTheDocument();
   });
 
-  it('saves with SSO off and keeps the saved values', async () => {
+  it('turning SSO off saves only the switch, so hidden edits cannot erase the saved provider', async () => {
     renderForm(CONFIGURED);
+    // A provider switch empties the provider fields; then SSO is turned off.
+    fireEvent.click(screen.getByLabelText(/Other OpenID Connect provider/));
+    type('Provider name', 'Fabrikam');
     fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
     await click('Save single sign-on settings');
-    expect(lastBody()).toMatchObject({ enabled: false, issuer: ENTRA_ISSUER, clientId: 'client-id' });
+    expect(lastBody()).toEqual({ enabled: false, expectedUpdatedAt: null });
+    // The hidden drafts are dropped: turning it on shows the saved setup.
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    expect(screen.getByRole('radio', { name: /^Microsoft Entra ID/ })).toBeChecked();
+    expect(screen.getByLabelText('Directory (tenant) ID')).toHaveValue(TENANT);
+    expect(screen.getByLabelText('Provider name')).toHaveValue('Contoso');
+  });
+
+  it('locks the enable switch while turning SSO off is saved, so its answer cannot undo a change', async () => {
+    renderForm(CONFIGURED);
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    let answer: (v: unknown) => void = () => undefined;
+    apiFetch.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    fireEvent.click(screen.getByRole('button', { name: 'Save single sign-on settings' }));
+    expect(screen.getByLabelText(/Enable single sign-on/)).toBeDisabled();
+    await act(async () => {
+      answer({ ok: true, data: { ...CONFIGURED, enabled: false } });
+    });
+    expect(screen.getByLabelText(/Enable single sign-on/)).toBeEnabled();
+    expect(screen.getByLabelText(/Enable single sign-on/)).not.toBeChecked();
   });
 });
 
@@ -489,6 +506,28 @@ describe('provider type', () => {
     expect(screen.getByRole('button', { name: 'Save single sign-on settings' })).toBeDisabled();
   });
 
+  it('drops the client ID and a typed secret when the provider type changes', () => {
+    renderForm(ENABLED);
+    type('Directory (tenant) ID', TENANT);
+    type('Client ID', 'entra-app');
+    type('Client secret value', NEW_SECRET);
+    fireEvent.click(screen.getByLabelText(/Other OpenID Connect provider/));
+    expect(screen.getByLabelText('Client ID')).toHaveValue('');
+    expect(screen.getByLabelText('Client secret value')).toHaveValue('');
+    fireEvent.click(screen.getByRole('radio', { name: /^Microsoft Entra ID/ }));
+    expect(screen.getByLabelText('Client secret value')).toHaveValue('');
+  });
+
+  it('offers an allowed tenant ID for other providers under Advanced settings', async () => {
+    renderForm(OIDC);
+    expect(screen.queryByLabelText('Allowed tenant ID')).not.toBeInTheDocument();
+    await click('Advanced settings');
+    type('Allowed tenant ID', TENANT);
+    expect(screen.getByLabelText('Allowed tenant ID')).toHaveValue(TENANT);
+    await click('Save single sign-on settings');
+    expect(lastBody()).toMatchObject({ issuer: OIDC.issuer, allowedTenantId: TENANT });
+  });
+
   it('is not offered in environment-managed mode', () => {
     renderForm({ ...CONFIGURED, source: 'env', envKeysSet: ['SSO_OIDC_ISSUER'] });
     expect(screen.queryByRole('radio', { name: /^Microsoft Entra ID/ })).not.toBeInTheDocument();
@@ -528,6 +567,17 @@ describe('account switches and local-login warning', () => {
     expect(apiFetch).not.toHaveBeenCalled();
   });
 
+  it('shows the secret input, not "Secret set", when the client id changes', () => {
+    renderForm(CONFIGURED);
+    type(/Client ID/, 'other-client');
+    expect(screen.queryByText('Secret set')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Client secret value')).toHaveValue('');
+    expect(screen.getByText(/or client ID changed/)).toBeInTheDocument();
+    // Back to the saved value: the saved secret applies again.
+    type(/Client ID/, 'client-id');
+    expect(screen.getByText('Secret set')).toBeInTheDocument();
+  });
+
   describe('a newer saved revision arriving after mount', () => {
     const OLD = { ...CONFIGURED, updatedAt: '2026-11-01T10:00:00.000Z' };
     const NEWER = { ...CONFIGURED, providerName: 'Northwind', updatedAt: '2026-11-01T10:05:00.000Z' };
@@ -559,5 +609,56 @@ describe('account switches and local-login warning', () => {
       rerender(view(OLD));
       expect(screen.getByLabelText('Provider name')).toHaveValue('Northwind');
     });
+  });
+});
+
+describe('a typed client secret belongs to the issuer and client ID it was typed for', () => {
+  it('is dropped when the issuer changes, and the form asks for it again', async () => {
+    renderForm({ ...OIDC, clientSecretSet: false });
+    type('Client secret value', NEW_SECRET);
+    type('Issuer URL', 'https://other-idp.example.test');
+    expect(screen.getByLabelText('Client secret value')).toHaveValue('');
+    expect(screen.getByText(/The issuer URL or client ID changed/)).toBeInTheDocument();
+    await click('Save single sign-on settings');
+    expect(screen.getByText(/Client secret is required/)).toBeInTheDocument();
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it('is dropped when the Entra tenant ID changes', () => {
+    renderForm({ ...CONFIGURED, clientSecretSet: false });
+    type('Client secret value', NEW_SECRET);
+    type('Directory (tenant) ID', '99999999-2222-3333-4444-555555555555');
+    expect(screen.getByLabelText('Client secret value')).toHaveValue('');
+    expect(screen.getByText(/The directory \(tenant\) ID or client ID changed/)).toBeInTheDocument();
+  });
+
+  it('is dropped when the client ID changes', () => {
+    renderForm(CONFIGURED);
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    type('Client secret value', NEW_SECRET);
+    type(/Client ID/, 'other-client');
+    expect(screen.getByLabelText('Client secret value')).toHaveValue('');
+  });
+
+  it('is kept and sent when it is typed after the issuer and client ID', async () => {
+    renderForm({ ...OIDC, clientSecretSet: false });
+    type('Issuer URL', 'https://other-idp.example.test');
+    type(/Client ID/, 'other-client');
+    type('Client secret value', NEW_SECRET);
+    expect(screen.queryByText(/or client ID changed/)).not.toBeInTheDocument();
+    await click('Save single sign-on settings');
+    expect(lastBody()).toMatchObject({
+      issuer: 'https://other-idp.example.test',
+      clientId: 'other-client',
+      clientSecret: NEW_SECRET,
+    });
+  });
+
+  it('is kept while the provider name or scopes change', () => {
+    renderForm({ ...OIDC, clientSecretSet: false });
+    type('Client secret value', NEW_SECRET);
+    type('Provider name', 'Fabrikam');
+    type('Scopes', 'openid profile email offline_access');
+    expect(screen.getByLabelText('Client secret value')).toHaveValue(NEW_SECRET);
   });
 });

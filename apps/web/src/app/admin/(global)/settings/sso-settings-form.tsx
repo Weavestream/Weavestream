@@ -20,6 +20,7 @@ import {
   Input,
   Panel,
   RadioOption,
+  ShowMore,
   Tag,
   useToast,
 } from '../../../../components/ui';
@@ -50,7 +51,7 @@ const PROVIDER_OPTIONS: { id: ProviderKind; label: string; hint: string }[] = [
   {
     id: 'oidc',
     label: 'Other OpenID Connect provider',
-    hint: 'Any provider with an OpenID Connect issuer URL, such as Okta, Google or Authentik. Tested with Microsoft Entra ID only.',
+    hint: 'Any provider with an OpenID Connect issuer URL, such as Okta, Google or Authentik.',
   },
 ];
 
@@ -63,6 +64,16 @@ function entraTenantOf(issuer: string | null): string | null {
   if (!issuer) return null;
   const segment = issuer.split('/')[3] ?? '';
   return isEntraTenantId(segment) && entraIssuerForTenant(segment) === issuer ? segment : null;
+}
+
+/** The issuer the Entra option builds from a tenant ID, or '' while the ID is not valid. */
+function issuerForTenant(tenant: string): string {
+  return isEntraTenantId(tenant.trim()) ? entraIssuerForTenant(tenant) : '';
+}
+
+/** The provider a client secret belongs to: its issuer and client ID. */
+function providerKey(issuer: string, clientId: string): string {
+  return `${clean(issuer) ?? ''}\n${clean(clientId) ?? ''}`;
 }
 
 /**
@@ -84,8 +95,8 @@ function providerKindOf(r: SsoSettings): ProviderKind {
  * Admin > Settings > Single sign-on. The fields show only while "Enable
  * single sign-on" is ticked; unticking hides them but keeps their values.
  * The client secret is write-only: the API only says whether one is set, so
- * this form shows "Secret set" with Replace and Clear and never holds the
- * stored value. When the environment configures SSO (`source: 'env'`)
+ * this form shows "Secret set" with Replace and never holds the stored
+ * value (removing it is offered while SSO is off). When the environment configures SSO (`source: 'env'`)
  * everything is read-only. Saving goes through the shared `apiFetch`, which
  * raises the step-up prompt the API demands.
  */
@@ -104,6 +115,8 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
   const [replacing, setReplacing] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [secret, setSecret] = useState('');
+  // A typed secret was dropped because the issuer or client ID changed.
+  const [secretDropped, setSecretDropped] = useState(false);
   const [scopes, setScopes] = useState(initial.scopes);
   const [allowedTenantId, setAllowedTenantId] = useState(initial.allowedTenantId ?? '');
   const [linkByEmail, setLinkByEmail] = useState(initial.linkByEmail);
@@ -121,12 +134,18 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
   const entra = kind === 'entra';
   const tenantValid = isEntraTenantId(tenant.trim());
   // With Entra the issuer is built from the tenant ID; there is no issuer field.
-  const effectiveIssuer = entra ? (tenantValid ? entraIssuerForTenant(tenant) : '') : issuer;
-  // Shown for OpenID Connect only when it holds a value, so a saved tenant
-  // pin is never hidden; Entra keeps it equal to the tenant ID.
-  const showAllowedTenant = !entra && (b.allowedTenantId !== null || allowedTenantId.trim() !== '');
-  const dirty =
-    enabled !== b.enabled ||
+  const effectiveIssuer = entra ? issuerForTenant(tenant) : issuer;
+  // OpenID Connect only (Entra keeps it equal to the tenant ID). A saved
+  // OpenID Connect pin is shown in the open; otherwise the optional field
+  // sits behind "Advanced". Decided from the saved values only, so the
+  // input does not move while someone types in it.
+  const allowedTenantInOpen = providerKindOf(b) === 'oidc' && b.allowedTenantId !== null;
+  // While SSO is off its fields are hidden and a save sends only the switch
+  // (and a requested secret removal): hidden edits are never saved.
+  const dirtyWhileOff = enabled !== b.enabled || clearing;
+  const dirty = !enabled
+    ? dirtyWhileOff
+    : enabled !== b.enabled ||
     providerName.trim() !== b.providerName ||
     clean(effectiveIssuer) !== b.issuer ||
     clean(clientId) !== b.clientId ||
@@ -154,7 +173,29 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     setResult(null);
   }
 
+  // A typed client secret belongs to the issuer and client ID on screen when
+  // it was typed. An edit to either drops it, so it can never be saved
+  // against another provider; the form says so and asks for it again.
+  function bindSecret(nextIssuer: string, nextClientId: string) {
+    if (secret && providerKey(nextIssuer, nextClientId) !== providerKey(effectiveIssuer, clientId)) {
+      setSecret('');
+      setSecretDropped(true);
+    }
+  }
+
+  function changeIssuer(value: string) {
+    bindSecret(value, clientId);
+    setIssuer(value);
+    dropTestResult();
+  }
+
+  function changeClientId(value: string) {
+    bindSecret(effectiveIssuer, value);
+    setClientId(value);
+  }
+
   function changeTenant(value: string) {
+    bindSecret(issuerForTenant(value), clientId);
     setTenant(value);
     // The tid pin follows the tenant, so the two can never disagree.
     setAllowedTenantId(value.trim());
@@ -162,7 +203,9 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
   }
 
   // Another provider type starts its provider fields empty, or with the
-  // saved values when the saved setup is of that type.
+  // saved values when the saved setup is of that type. A client secret
+  // typed for one provider is dropped, so it can never be saved against
+  // another provider's issuer.
   function chooseKind(next: ProviderKind) {
     if (next === kind) return;
     const saved = providerKindOf(b) === next;
@@ -170,16 +213,52 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     setIssuer(saved ? (b.issuer ?? '') : '');
     setTenant(saved ? (entraTenantOf(b.issuer) ?? '') : '');
     setAllowedTenantId(saved ? (b.allowedTenantId ?? '') : '');
+    setClientId(saved ? (b.clientId ?? '') : '');
+    setSecret('');
+    setSecretDropped(false);
+    setReplacing(false);
     dropTestResult();
   }
 
+  function fill(r: SsoSettings) {
+    setEnabled(r.enabled);
+    setKind(providerKindOf(r));
+    setTenant(entraTenantOf(r.issuer) ?? '');
+    setProviderName(r.providerName);
+    setIssuer(r.issuer ?? '');
+    setClientId(r.clientId ?? '');
+    setSecretSet(r.clientSecretSet);
+    setReplacing(false);
+    setClearing(false);
+    setSecret('');
+    setSecretDropped(false);
+    setScopes(r.scopes);
+    setAllowedTenantId(r.allowedTenantId ?? '');
+    setLinkByEmail(r.linkByEmail);
+    setAutoProvision(r.autoProvision);
+    setTrustIdpMfa(r.trustIdpMfa);
+    setLocalLoginEnabled(r.localLoginEnabled);
+    setProblems([]);
+    setError(null);
+    dropTestResult();
+  }
   async function save() {
     setError(null);
+    if (!enabled) {
+      // Only what is on screen: the switch, and a secret removal the admin
+      // asked for. Hidden provider edits stay unsaved, so turning SSO off
+      // can never change or erase the saved provider (or its secret).
+      setProblems([]);
+      const payload: Record<string, unknown> = { enabled: false, expectedUpdatedAt: b.updatedAt };
+      if (clearing) payload.clearClientSecret = true;
+      await submit(payload, true);
+      return;
+    }
     const messages: string[] = [];
     const t = tenant.trim();
     if (entra) {
       if (!t) {
-        if (enabled) messages.push(`${TENANT_LABEL} is required`);
+        messages.push(`${TENANT_LABEL} is required`);
       } else if (!isEntraTenantId(t)) {
         messages.push(`${TENANT_LABEL} must be in the form 00000000-0000-0000-0000-000000000000`);
       } else if (isMultiTenantIssuer(entraIssuerForTenant(t))) {
@@ -188,31 +267,18 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
         );
       }
     }
-    const found = (
-      enabled
-        ? validateSsoSettings({
-            issuer: effectiveIssuer,
-            clientId,
-            clientSecretPresent: secretPresent,
-            allowedTenantId,
-            scopes,
-          })
-        : validateSsoSettings({
-            issuer: clean(effectiveIssuer) ?? 'https://placeholder.invalid',
-            clientId: 'x',
-            clientSecretPresent: true,
-            allowedTenantId,
-          }).filter((p) => p.field === 'issuer' || p.field === 'allowedTenantId')
-    )
+    const found = validateSsoSettings({
+      issuer: effectiveIssuer,
+      clientId,
+      clientSecretPresent: secretPresent,
+      allowedTenantId,
+      scopes,
+    })
       // With Entra both come from the tenant ID, which is checked above.
       .filter((p) => !entra || (p.field !== 'issuer' && p.field !== 'allowedTenantId'));
     messages.push(...found.map((p) => `${FIELD_LABEL[p.field]} ${p.message}`));
     if (!providerName.trim()) messages.push('Provider name is required');
     if (!scopes.trim()) messages.push('Scopes are required');
-    // The fields are hidden while single sign-on is off.
-    if (messages.length > 0 && !enabled) {
-      messages.push('Turn on single sign-on to see and fix these fields.');
-    }
     setProblems(messages);
     if (messages.length > 0) return;
 
@@ -232,7 +298,11 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     };
     if (secret) payload.clientSecret = secret;
     if (clearing) payload.clearClientSecret = true;
+    await submit(payload, false);
+  }
 
+  /** `reload`: load every field from the answer, dropping hidden drafts. */
+  async function submit(payload: Record<string, unknown>, reload: boolean) {
     setPending(true);
     let res: Awaited<ReturnType<typeof apiFetch<SsoSettings>>>;
     try {
@@ -252,10 +322,14 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
       return;
     }
     setBaseline(res.data);
-    setSecretSet(res.data.clientSecretSet);
-    setSecret('');
-    setReplacing(false);
-    setClearing(false);
+    if (reload) {
+      fill(res.data);
+    } else {
+      setSecretSet(res.data.clientSecretSet);
+      setSecret('');
+      setReplacing(false);
+      setClearing(false);
+    }
     toast.push('Single sign-on settings saved.', 'ok');
   }
 
@@ -311,27 +385,23 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     fill(baseline);
   }
 
-  function fill(r: SsoSettings) {
-    setEnabled(r.enabled);
-    setKind(providerKindOf(r));
-    setTenant(entraTenantOf(r.issuer) ?? '');
-    setProviderName(r.providerName);
-    setIssuer(r.issuer ?? '');
-    setClientId(r.clientId ?? '');
-    setSecretSet(r.clientSecretSet);
-    setReplacing(false);
-    setClearing(false);
-    setSecret('');
-    setScopes(r.scopes);
-    setAllowedTenantId(r.allowedTenantId ?? '');
-    setLinkByEmail(r.linkByEmail);
-    setAutoProvision(r.autoProvision);
-    setTrustIdpMfa(r.trustIdpMfa);
-    setLocalLoginEnabled(r.localLoginEnabled);
-    setProblems([]);
-    setError(null);
-    dropTestResult();
-  }
+
+  const allowedTenantField = (
+    <Field
+      label="Allowed tenant ID"
+      htmlFor="sso-tenant"
+      help="Optional, Microsoft Entra only (for example a government or China cloud tenant): accept sign-ins from this tenant only. Leave it empty for other providers."
+    >
+      <Input
+        id="sso-tenant"
+        value={allowedTenantId}
+        onChange={(e) => setAllowedTenantId(e.target.value)}
+        placeholder="00000000-0000-0000-0000-000000000000"
+        maxLength={64}
+        disabled={readOnly}
+      />
+    </Field>
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22, maxWidth: 820 }}>
@@ -370,8 +440,34 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
         hint="Shows a sign-in button on the login page. Password sign-in keeps working unless you turn it off below."
         checked={enabled}
         onChange={setEnabled}
-        disabled={readOnly}
+        // Locked while a save runs: a save made while SSO is off reloads
+        // every field from its answer, which would undo a change made meanwhile.
+        disabled={readOnly || pending}
       />
+
+      {/* Single sign-on needs a secret while it is on, so removing the saved
+          one is offered only while it is off. */}
+      {!enabled && !readOnly && secretSet && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {clearing ? (
+            <>
+              <Tag tone="danger">The saved client secret will be removed when you save</Tag>
+              <Btn kind="ghost" onClick={() => setClearing(false)} disabled={pending}>
+                Undo
+              </Btn>
+            </>
+          ) : (
+            <>
+              <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                A client secret is still saved for this setup.
+              </span>
+              <Btn kind="ghost" onClick={() => setClearing(true)} disabled={pending}>
+                Remove saved secret
+              </Btn>
+            </>
+          )}
+        </div>
+      )}
 
       {enabled && (
         <>
@@ -444,10 +540,7 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
               <Input
                 id="sso-issuer"
                 value={issuer}
-                onChange={(e) => {
-                  setIssuer(e.target.value);
-                  dropTestResult();
-                }}
+                onChange={(e) => changeIssuer(e.target.value)}
                 placeholder="https://idp.example.com"
                 maxLength={2048}
                 disabled={readOnly}
@@ -467,7 +560,7 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
             <Input
               id="sso-client-id"
               value={clientId}
-              onChange={(e) => setClientId(e.target.value)}
+              onChange={(e) => changeClientId(e.target.value)}
               autoComplete="off"
               maxLength={255}
               disabled={readOnly}
@@ -476,7 +569,9 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <span style={{ fontSize: 12.5, fontWeight: 600 }}>Client secret</span>
-            {secretSet && !replacing && !clearing ? (
+            {/* The saved secret belongs to the saved issuer and client ID; with
+                either changed, a new one is needed, so the input shows. */}
+            {secretSet && !providerChanged && !replacing && !clearing ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <Tag tone="ok">Secret set</Tag>
                 {!readOnly && (
@@ -484,9 +579,6 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
                     {/* Locked while a save runs: its answer resets these controls. */}
                     <Btn kind="outline" onClick={() => setReplacing(true)} disabled={pending}>
                       Replace
-                    </Btn>
-                    <Btn kind="ghost" onClick={() => setClearing(true)} disabled={pending}>
-                      Clear
                     </Btn>
                   </>
                 )}
@@ -505,7 +597,10 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
                   aria-label="Client secret value"
                   type="password"
                   value={secret}
-                  onChange={(e) => setSecret(e.target.value)}
+                  onChange={(e) => {
+                    setSecret(e.target.value);
+                    setSecretDropped(false);
+                  }}
                   autoComplete="new-password"
                   maxLength={1024}
                   disabled={readOnly || pending}
@@ -524,6 +619,12 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
                 )}
               </div>
             )}
+            {!secret && (secretDropped || (secretSet && providerChanged && !clearing)) && (
+              <Tag tone="warn" style={{ alignSelf: 'flex-start' }}>
+                {entra ? 'The directory (tenant) ID' : 'The issuer URL'} or client ID changed. Enter the
+                client secret for this setup.
+              </Tag>
+            )}
             <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
               Write-only: the saved secret is encrypted and is never shown again.{' '}
               {entra
@@ -532,33 +633,26 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
             </span>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16 }}>
-            <Field label="Scopes" htmlFor="sso-scopes" help="Space separated. The default is right for almost every setup.">
-              <Input
-                id="sso-scopes"
-                value={scopes}
-                onChange={(e) => setScopes(e.target.value)}
-                maxLength={500}
-                disabled={readOnly}
-              />
-            </Field>
-            {showAllowedTenant && (
-              <Field
-                label="Allowed tenant ID"
-                htmlFor="sso-tenant"
-                help="Microsoft Entra only: accept sign-ins from this tenant only. Leave empty for other providers."
-              >
-                <Input
-                  id="sso-tenant"
-                  value={allowedTenantId}
-                  onChange={(e) => setAllowedTenantId(e.target.value)}
-                  placeholder="00000000-0000-0000-0000-000000000000"
-                  maxLength={64}
-                  disabled={readOnly}
-                />
-              </Field>
-            )}
-          </div>
+          <Field label="Scopes" htmlFor="sso-scopes" help="Space separated. The default is right for almost every setup.">
+            <Input
+              id="sso-scopes"
+              value={scopes}
+              onChange={(e) => setScopes(e.target.value)}
+              maxLength={500}
+              disabled={readOnly}
+            />
+          </Field>
+
+          {!entra &&
+            (allowedTenantInOpen ? (
+              allowedTenantField
+            ) : (
+              !readOnly && (
+                <ShowMore moreLabel="Advanced settings" lessLabel="Hide advanced settings">
+                  {allowedTenantField}
+                </ShowMore>
+              )
+            ))}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <CheckboxOption
