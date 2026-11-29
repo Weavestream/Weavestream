@@ -12,7 +12,12 @@ import { StepUpService } from '../auth/step-up/step-up.service.js';
 import { SSO_FLOW_MAX_AGE_MS } from '../auth/cookies.js';
 import type { RequestMeta } from '../common/request-meta.js';
 import { IdTokenError, type VerifiedIdToken } from './id-token.js';
-import { SsoOidcService, SsoProviderError } from './sso-oidc.service.js';
+import {
+  SsoOidcService,
+  SsoProviderError,
+  type OidcSnapshot,
+  type SsoFlowPolicy,
+} from './sso-oidc.service.js';
 import { SsoConfigService } from './sso-config.service.js';
 import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
 import { effectiveSession } from '../auth/session-policy.js';
@@ -44,6 +49,8 @@ const flowSchema = z.object({
   /** PKCE verifier */ v: z.string().min(1),
   /** purpose */ p: z.enum(['login', 'stepup', 'link']),
   /** issued-at, ms */ t: z.number(),
+  /** the configuration revision the flow started under (see `SsoOidcService.snapshot`) */
+  c: z.string().min(1),
   /** step-up and link: the user and session the flow is bound to */ u: z.string().optional(),
   sid: z.string().optional(),
   /** where the browser goes afterwards; re-validated on read (see `returnToOf`) */
@@ -62,6 +69,7 @@ const STEP_UP_RETURN_SET = new Set<string>(Object.values(STEP_UP_RETURN_PATHS));
 export type SsoFailureReason =
   | 'flow_cookie_missing'
   | 'flow_cookie_expired'
+  | 'flow_config_changed'
   | 'state_mismatch'
   | 'idp_error'
   | 'idp_denied'
@@ -137,6 +145,7 @@ export interface SsoCallbackInput {
 const CODE_FOR: Record<SsoFailureReason, SsoErrorCode> = {
   flow_cookie_missing: 'expired',
   flow_cookie_expired: 'expired',
+  flow_config_changed: 'expired',
   state_mismatch: 'failed',
   idp_error: 'failed',
   idp_denied: 'not_allowed',
@@ -186,6 +195,14 @@ const ENTRA_HOSTS = new Set([
   'login.partner.microsoftonline.cn',
   'sts.windows.net',
 ]);
+
+function isEntraIssuer(issuer: string): boolean {
+  try {
+    return ENTRA_HOSTS.has(new URL(issuer).host.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 /** SHA-256 prefix: enough to correlate audit rows, useless to recover the value. */
 const hashPrefix = (v: string): string =>
@@ -263,13 +280,17 @@ export class SsoService {
     returnTo?: string,
   ): Promise<{ url: string; flowCookie: string }> {
     const secrets = newAuthRequestSecrets();
-    const url = await this.oidc.authorizationUrl({
-      state: secrets.state,
-      nonce: secrets.nonce,
-      challenge: secrets.challenge,
-      reauthenticate: purpose === 'stepup',
-      selectAccount: purpose === 'link',
-    });
+    const snap = await this.oidc.snapshot();
+    const url = await this.oidc.authorizationUrl(
+      {
+        state: secrets.state,
+        nonce: secrets.nonce,
+        challenge: secrets.challenge,
+        reauthenticate: purpose === 'stepup',
+        selectAccount: purpose === 'link',
+      },
+      snap,
+    );
     const flow: Flow = {
       s: secrets.state,
       n: secrets.nonce,
@@ -277,6 +298,7 @@ export class SsoService {
       p: purpose,
       k: FLOW_PURPOSE[purpose],
       t: Date.now(),
+      c: snap.revision,
       ...(who ? { u: who.userId, sid: who.sessionId } : {}),
       ...(returnTo ? { r: returnTo } : {}),
     };
@@ -322,14 +344,26 @@ export class SsoService {
         }
       }
 
-      claims = await this.exchangeAndVerify(input.code, flow);
+      // The configuration the flow started under, or none: a settings change
+      // since then (another issuer, client or tenant) ends the flow.
+      const snap = await this.oidc.snapshot();
+      if (snap.revision !== flow.c) throw new SsoRefusal('flow_config_changed', flow.u);
+      claims = await this.exchangeAndVerify(input.code, flow, snap);
+      // Again after the network round trip: a change that landed meanwhile
+      // must not let this token be judged by the new rules, or the new
+      // provider's rules applied to the old provider's token. Read from the
+      // database, not the cache: a save on another instance counts too, and
+      // a match here proves `snap` (and its policy) is the current setup.
+      if ((await this.oidc.snapshot({ fresh: true })).revision !== snap.revision) {
+        throw new SsoRefusal('flow_config_changed', flow.u);
+      }
 
       if (flow.p === 'stepup') {
         const out = await this.completeStepUp(flow, claims, input.meta);
         return returnTo ? { ...out, returnTo } : out;
       }
       if (flow.p === 'link') return await this.completeLink(flow, claims, input.meta);
-      const out = await this.completeLogin(claims, input.meta);
+      const out = await this.completeLogin(claims, input.meta, snap.policy);
       return returnTo ? { ...out, returnTo } : out;
     } catch (err) {
       const failed = await this.fail(err, purpose, input, claims);
@@ -343,14 +377,15 @@ export class SsoService {
   private async completeLogin(
     claims: VerifiedIdToken,
     meta: RequestMeta,
+    policy: SsoFlowPolicy,
   ): Promise<Extract<SsoCallbackOutcome, { kind: 'login' }>> {
-    const { user, identityId } = await this.resolveUser(claims, meta);
+    const { user, identityId } = await this.resolveUser(claims, meta, policy);
 
     // Diagnostics (no secrets): did the provider send `amr` at all, and did we
     // accept it as MFA. Tells an admin whether a missing `mfa` is the
     // provider's doing or ours.
     const amrPresent = claims.amr.length > 0;
-    const idpMfa = (await this.ssoConfig.get()).trustIdpMfa && claims.amr.includes('mfa');
+    const idpMfa = policy.trustIdpMfa && claims.amr.includes('mfa');
     const { result, sessionId, mfaChallengeRequired, mfaSetupRequired } =
       await this.auth.issueSession(user, {
         ip: meta.ip,
@@ -375,7 +410,7 @@ export class SsoService {
         userAgent: meta.userAgent,
         before: null,
         after: {
-          issuerHost: (await this.oidc.issuerHost()),
+          issuerHost: hostOf(claims.issuer),
           idpMfa,
           amrPresent,
           idpMfaAsserted: idpMfa,
@@ -411,8 +446,10 @@ export class SsoService {
   private async resolveUser(
     claims: VerifiedIdToken,
     meta: RequestMeta,
+    policy: SsoFlowPolicy,
   ): Promise<{ user: User; identityId: string }> {
-    const issuer = await this.oidc.issuer();
+    // The issuer the token was verified against, not a re-read of settings.
+    const issuer = claims.issuer;
     const subject = await this.subjectOf(claims);
 
     const linked = await this.prisma.userIdentity.findUnique({
@@ -429,7 +466,7 @@ export class SsoService {
 
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
-      if (!(await this.ssoConfig.get()).linkByEmail) {
+      if (!policy.linkByEmail) {
         throw new SsoRefusal('link_by_email_disabled', existing.id);
       }
       // An email claim proves nothing unless the provider says it verified
@@ -455,7 +492,7 @@ export class SsoService {
       });
       if (other) throw new SsoRefusal('already_linked', existing.id);
 
-      const issuerHost = await this.oidc.issuerHost();
+      const issuerHost = hostOf(claims.issuer);
       const identity = await this.createIdentity(
         { userId: existing.id, issuer, subject, email },
         new SsoRefusal('already_linked', existing.id),
@@ -473,7 +510,7 @@ export class SsoService {
       return { user: existing, identityId: identity.id };
     }
 
-    if (!(await this.ssoConfig.get()).autoProvision) throw new SsoRefusal('no_account');
+    if (!policy.autoProvision) throw new SsoRefusal('no_account');
     // The address becomes the new account's unique email, which an
     // administrator reads to decide whom to grant access and which blocks an
     // invite to that address: only a verified one may claim it.
@@ -484,7 +521,7 @@ export class SsoService {
     // New OPERATOR with no access and no memberships: they land on the
     // "Access pending" screen until an administrator grants some. The audit
     // row commits with the account it describes.
-    const issuerHost = await this.oidc.issuerHost();
+    const issuerHost = hostOf(claims.issuer);
     return this.prisma.$transaction(async (tx) => {
       const u = await tx.user.create({
         data: {
@@ -567,7 +604,8 @@ export class SsoService {
       throw new SsoRefusal('link_stepup_lapsed', userId);
     }
 
-    const issuer = await this.oidc.issuer();
+    // The issuer the token was verified against, not a re-read of settings.
+    const issuer = claims.issuer;
     const subject = await this.subjectOf(claims);
 
     const taken = await this.prisma.userIdentity.findUnique({
@@ -584,7 +622,7 @@ export class SsoService {
     });
     if (mine) throw new SsoRefusal('already_linked_user', userId);
 
-    const issuerHost = await this.oidc.issuerHost();
+    const issuerHost = hostOf(claims.issuer);
     const hashes = await this.identityHashes(claims);
     await this.createIdentity(
       { userId, issuer, subject, email: this.emailOf(claims) ?? null },
@@ -718,7 +756,7 @@ export class SsoService {
     // The account that just re-authenticated at the provider must be the one
     // whose session is being confirmed.
     const identity = await this.prisma.userIdentity.findUnique({
-      where: { issuer_subject: { issuer: await this.oidc.issuer(), subject: await this.subjectOf(claims) } },
+      where: { issuer_subject: { issuer: claims.issuer, subject: await this.subjectOf(claims) } },
       select: { userId: true },
     });
     if (!identity || identity.userId !== flow.u) {
@@ -761,7 +799,7 @@ export class SsoService {
       ip: meta.ip,
       userAgent: meta.userAgent,
       before: null,
-      after: { factor: 'sso', sessionId: session.id, issuerHost: (await this.oidc.issuerHost()) },
+      after: { factor: 'sso', sessionId: session.id, issuerHost: hostOf(claims.issuer) },
     });
     return { ok: true, kind: 'stepup' };
   }
@@ -808,16 +846,16 @@ export class SsoService {
     return parsed;
   }
 
-  private async exchangeAndVerify(code: string, flow: Flow): Promise<VerifiedIdToken> {
+  private async exchangeAndVerify(code: string, flow: Flow, snap: OidcSnapshot): Promise<VerifiedIdToken> {
     let idToken: string;
     try {
-      idToken = await this.oidc.exchangeCode(code, flow.v);
+      idToken = await this.oidc.exchangeCode(code, flow.v, snap);
     } catch (err) {
       if (err instanceof SsoProviderError) throw new SsoRefusal(err.reason);
       throw new SsoRefusal('token_exchange_failed');
     }
     try {
-      return await this.oidc.verifyIdToken(idToken, flow.n);
+      return await this.oidc.verifyIdToken(idToken, flow.n, snap);
     } catch (err) {
       if (err instanceof SsoProviderError) throw new SsoRefusal(err.reason);
       if (err instanceof IdTokenError) {
@@ -841,16 +879,13 @@ export class SsoService {
    * flip between `oid` and `sub` for the same person. Other providers use `sub`.
    */
   async subjectOf(claims: VerifiedIdToken): Promise<string> {
-    if (await this.isEntra()) {
+    if (isEntraIssuer(claims.issuer)) {
       if (!claims.oid) throw new SsoRefusal('missing_oid');
       return claims.oid;
     }
     return claims.sub;
   }
 
-  private async isEntra(): Promise<boolean> {
-    return ENTRA_HOSTS.has((await this.oidc.issuerHost()).toLowerCase());
-  }
 
   /**
    * The address used to find an existing user: the `email` claim only,
@@ -893,7 +928,7 @@ export class SsoService {
         after: {
           reason,
           purpose,
-          issuerHost: (await this.oidc.issuerHost()),
+          issuerHost: (claims ? hostOf(claims.issuer) : await this.oidc.issuerHost()),
           ...(await this.identityHashes(claims)),
         },
       });
@@ -934,4 +969,17 @@ function returnToOf(purpose: Flow['p'], raw: unknown): string | undefined {
   if (purpose === 'login') return safeNextPath(raw) ?? undefined;
   if (purpose === 'stepup' && typeof raw === 'string' && STEP_UP_RETURN_SET.has(raw)) return raw;
   return undefined;
+}
+
+/**
+ * The provider host for an audit row about a verified token: the issuer the
+ * token was verified against, not the current settings, which an
+ * administrator may have switched while the callback ran.
+ */
+function hostOf(issuer: string): string {
+  try {
+    return new URL(issuer).host;
+  } catch {
+    return 'invalid';
+  }
 }

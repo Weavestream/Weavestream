@@ -77,14 +77,19 @@ Generate all signing keys with `./scripts/keygen.sh`. Each key is 32 random byte
 
 ## Single Sign-On (OIDC)
 
-Optional. Sign-in with an OpenID Connect identity provider (Microsoft Entra ID first) is configured with the variables below. With `SSO_OIDC_ISSUER` unset, SSO is off and nothing else here has any effect. The API refuses to start with a half-configured set (https issuer, multi-tenant endpoints refused, client ID and secret required, tenant ID format). See [Single sign-on (OIDC)](../security/authentication.md#single-sign-on-oidc) for the sign-in flow, the account-matching rules and the Entra setup steps.
+Optional. Sign-in with an OpenID Connect identity provider (Microsoft Entra ID first) can be configured in two ways:
+
+- **In the app** (recommended for new setups): **Admin → Settings → Single sign-on**. Nothing needs to be set in the environment. See [Workspace Settings](workspace-settings.md#single-sign-on) and the [Microsoft Entra guide](/guides/sso-microsoft-entra/).
+- **With the variables below.** **If `SSO_OIDC_ISSUER` is set, the environment wins entirely**: every `SSO_*` value comes from the environment, anything saved in the Single sign-on tab is ignored, and the tab becomes read-only with a "Managed by environment variables" banner listing which variables are set (never their values). Remove `SSO_OIDC_ISSUER` and restart to manage SSO from the tab instead. An install configured with these variables behaves exactly as before.
+
+With neither, SSO is off. The same validation applies to both routes (https issuer, multi-tenant endpoints refused, client ID and secret required, tenant ID format). See [Single sign-on (OIDC)](../security/authentication.md#single-sign-on-oidc) for the sign-in flow, the account-matching rules and the Entra setup steps.
 
 | Variable | Default | Notes |
 |---|---|---|
 | `SSO_OIDC_ISSUER` | _(unset: SSO off)_ | Issuer URL of the identity provider. For Entra: `https://login.microsoftonline.com/<tenant-id>/v2.0`. The API refuses to start if it contains `/common`, `/organizations` or `/consumers` (multi-tenant endpoints), or if it is not `https` (plain `http` is accepted only for `localhost`). SSO also needs `API_URL` on the same origin as `APP_URL` (the default `APP_URL` + `/api`): the sign-in callback must receive a cookie set on the web origin. With different origins SSO stays off and the API logs a warning. |
 | `SSO_OIDC_CLIENT_ID` | | Application (client) ID. **Required** when `SSO_OIDC_ISSUER` is set. |
 | `SSO_OIDC_CLIENT_SECRET` | | Client secret value. **Required** when `SSO_OIDC_ISSUER` is set. Keep it in your secret store, never in version control. |
-| `SSO_OIDC_SCOPES` | `openid profile email` | Space-separated scopes requested at sign-in. |
+| `SSO_OIDC_SCOPES` | `openid profile email` | Space-separated scopes requested at sign-in. Must include `openid` (startup and the settings tab refuse a list without it). |
 | `SSO_PROVIDER_NAME` | `Single sign-on` | Name shown on the sign-in button ("Sign in with …"). Up to 60 characters. |
 | `SSO_LINK_BY_EMAIL` | `false` | On a person's first SSO sign-in, link them to the existing user whose email matches. **Off by default: the safe default is no auto-link.** When on, the token must prove the email is verified (`email_verified: true`, or for Entra the optional `xms_edov` claim set to true; an absent claim is not verified), the user must be active with a password set, and **SUPER_ADMIN accounts and accounts with platform capabilities are never auto-linked**. Only the `email` claim is used, never `preferred_username`. For Entra, enable the optional `xms_edov` claim, or link people another way: each person (and every SUPER_ADMIN) links their own account under **My account → Security → Single sign-on**, or use `SSO_AUTO_PROVISION`. |
 | `SSO_AUTO_PROVISION` | `false` | Create an account on first sign-in when nobody matches: an Operator with global access **None** and no company memberships (they land on "Access pending" until an administrator grants access). The token must prove the email is verified (`email_verified` or, for Entra, the optional `xms_edov` claim); otherwise the person is refused. When `false`, an unmatched person is refused. |

@@ -1,4 +1,10 @@
 import type { EnvService } from '../config/env.service.js';
+import {
+  EgressBlockedError,
+  resetEgressGuardForTests,
+  setDefaultFetchForTests,
+  setDefaultResolveForTests,
+} from '../common/egress/safe-fetch.js';
 import { fakeSsoConfig } from './sso-config.fake.js';
 import { fetcherFor, SsoOidcService, SsoProviderError } from './sso-oidc.service.js';
 
@@ -61,6 +67,21 @@ describe('SsoOidcService', () => {
       expect(fetchMock.mock.calls[0]![0]).toBe(`${ISSUER}/.well-known/openid-configuration`);
       expect(fetchMock.mock.calls[0]![1]).toMatchObject({ redirect: 'error' });
       expect(fetchMock.mock.calls[0]![1].signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it('trims trailing slashes from the issuer when building the discovery URL', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ ...META, issuer: `${ISSUER}///` }));
+      await makeService({ SSO_OIDC_ISSUER: `${ISSUER}///` }).metadata();
+      expect(fetchMock.mock.calls[0]![0]).toBe(`${ISSUER}/.well-known/openid-configuration`);
+    });
+
+    it('builds the discovery URL quickly for an issuer with a long run of slashes', async () => {
+      const issuer = `https://login.example.test/${'/'.repeat(50_000)}x`;
+      fetchMock.mockResolvedValue(jsonResponse({ ...META, issuer }));
+      const started = Date.now();
+      await makeService({ SSO_OIDC_ISSUER: issuer }).metadata().catch(() => undefined);
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(fetchMock.mock.calls[0]![0]).toBe(`${issuer}/.well-known/openid-configuration`);
     });
 
     it('shares one request between concurrent callers', async () => {
@@ -219,12 +240,62 @@ describe('SsoOidcService', () => {
   });
 });
 
-describe('fetcherFor', () => {
-  it('uses the global fetch and refuses redirects', async () => {
+describe('fetcherFor (SSRF posture by config source)', () => {
+  afterEach(() => resetEgressGuardForTests());
+
+  it('env source: the global fetch, redirects refused (unchanged behaviour)', async () => {
     const spy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({}));
     await fetcherFor('env')('https://idp.example.test/x', { method: 'GET' });
     expect(spy).toHaveBeenCalledWith('https://idp.example.test/x', expect.objectContaining({ redirect: 'error' }));
     spy.mockRestore();
+  });
+
+  it('database source: goes through the egress guard and refuses private addresses', async () => {
+    const spy = jest.spyOn(globalThis, 'fetch');
+    setDefaultResolveForTests(async () => ['169.254.169.254']);
+    await expect(fetcherFor('database')('https://idp.example.test/x', { method: 'GET' })).rejects.toBeInstanceOf(
+      EgressBlockedError,
+    );
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it('database source: does not follow redirects', async () => {
+    setDefaultResolveForTests(async () => ['93.184.216.34']);
+    const impl = jest.fn(async () => new Response(null, { status: 302, headers: { location: 'http://10.0.0.1/' } }));
+    setDefaultFetchForTests(impl as never);
+    const res = await fetcherFor('database')('https://idp.example.test/x', { method: 'GET' });
+    expect(res.status).toBe(302);
+    expect(impl).toHaveBeenCalledTimes(1);
+  });
+
+  it('database source: honours the caller signal', async () => {
+    setDefaultResolveForTests(async () => ['93.184.216.34']);
+    const seen: AbortSignal[] = [];
+    setDefaultFetchForTests((async (_u: string, init: RequestInit) => {
+      seen.push(init.signal as AbortSignal);
+      return jsonResponse({});
+    }) as never);
+    const ctl = new AbortController();
+    ctl.abort();
+    await fetcherFor('database')('https://idp.example.test/x', { method: 'GET', signal: ctl.signal });
+    // The request carries an already-aborted signal: the real fetch refuses it.
+    expect(seen[0]?.aborted).toBe(true);
+  });
+
+  it('database source: the deadline also covers a body that stalls after the headers', async () => {
+    jest.useFakeTimers();
+    try {
+      setDefaultResolveForTests(async () => ['93.184.216.34']);
+      const stalled = new ReadableStream<Uint8Array>({ start() {} });
+      setDefaultFetchForTests((async () => new Response(stalled, { status: 200 })) as never);
+      const res = await fetcherFor('database')('https://idp.example.test/x', { method: 'GET' });
+      const body = res.text();
+      jest.advanceTimersByTime(10_001);
+      await expect(body).rejects.toThrow();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
@@ -243,6 +314,62 @@ describe('SsoOidcService with a changing configuration', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ ...META, issuer: other }));
     expect((await svc.metadata()).issuer).toBe(other);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockRestore();
+  });
+
+  it('discovers again after new client credentials are saved, before it sends them anywhere', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+    const cfg = { v: { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's' } as Record<string, unknown> };
+    const svc = new SsoOidcService({
+      get: async () => fakeSsoConfigValues(cfg.v),
+      callbackUrl: () => 'https://wiki.example.test/api/v1/auth/sso/callback',
+    } as never);
+    fetchMock.mockResolvedValueOnce(jsonResponse(META));
+    await svc.metadata();
+    await svc.metadata();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    cfg.v = { ...cfg.v, SSO_OIDC_CLIENT_SECRET: 's2' };
+    const moved = { ...META, token_endpoint: 'https://login.example.test/tenant-1/oauth2/v2.0/token-new' };
+    fetchMock.mockResolvedValueOnce(jsonResponse(moved));
+    expect((await svc.metadata()).token_endpoint).toBe(moved.token_endpoint);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockRestore();
+  });
+
+  it('names each configuration with a revision that changes with issuer, client or tenant', async () => {
+    const cfg = { v: { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's' } as Record<string, unknown> };
+    const svc = new SsoOidcService({
+      get: async () => fakeSsoConfigValues(cfg.v),
+      callbackUrl: () => 'https://wiki.example.test/api/v1/auth/sso/callback',
+    } as never);
+    const first = (await svc.snapshot()).revision;
+    expect((await svc.snapshot()).revision).toBe(first);
+    const seen = new Set([first]);
+    for (const patch of [
+      { SSO_OIDC_ISSUER: 'https://login.example.test/tenant-2/v2.0' },
+      { SSO_OIDC_CLIENT_ID: 'other' },
+      { SSO_ALLOWED_TENANT_ID: '11111111-2222-3333-4444-555555555555' },
+    ]) {
+      cfg.v = { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's', ...patch };
+      seen.add((await svc.snapshot()).revision);
+    }
+    expect(seen.size).toBe(4);
+  });
+
+  it('exchanges with the snapshot it is given, even after the settings changed', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+    const cfg = { v: { SSO_OIDC_ISSUER: ISSUER, SSO_OIDC_CLIENT_ID: 'c', SSO_OIDC_CLIENT_SECRET: 's' } as Record<string, unknown> };
+    const svc = new SsoOidcService({
+      get: async () => fakeSsoConfigValues(cfg.v),
+      callbackUrl: () => 'https://wiki.example.test/api/v1/auth/sso/callback',
+    } as never);
+    const snap = await svc.snapshot();
+    cfg.v = { ...cfg.v, SSO_OIDC_ISSUER: 'https://login.example.test/tenant-2/v2.0', SSO_OIDC_CLIENT_ID: 'new' };
+    fetchMock.mockResolvedValueOnce(jsonResponse(META)).mockResolvedValueOnce(jsonResponse({ id_token: 'tok' }));
+    await svc.exchangeCode('code', 'verifier', snap);
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(`${ISSUER}/.well-known/openid-configuration`);
+    const body = fetchMock.mock.calls[1]![1]!.body as URLSearchParams;
+    expect(body.get('client_id')).toBe('c');
     fetchMock.mockRestore();
   });
 });

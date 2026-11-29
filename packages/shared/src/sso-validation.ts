@@ -1,8 +1,10 @@
 /**
  * The ONE set of validation rules for OIDC single sign-on configuration.
  *
- * It is used by the environment loader (`SSO_*` variables, in `env.ts`). Pure
- * and isomorphic (no Node APIs).
+ * It is used by the environment loader (`SSO_*` variables, in `env.ts`) and
+ * by the Admin > Settings > Single sign-on API (`SsoSettingsService`), so the
+ * two ways of configuring SSO can never accept different things. Pure and
+ * isomorphic (no Node APIs), so the settings form can reuse it for hints.
  */
 
 /**
@@ -38,7 +40,7 @@ export function entraIssuerForTenant(tenantId: string): string {
   return `https://login.microsoftonline.com/${tenantId.trim()}/v2.0`;
 }
 
-export type SsoSettingsField = 'issuer' | 'clientId' | 'clientSecret' | 'allowedTenantId';
+export type SsoSettingsField = 'issuer' | 'clientId' | 'clientSecret' | 'allowedTenantId' | 'scopes';
 
 export interface SsoSettingsProblem {
   field: SsoSettingsField;
@@ -49,7 +51,8 @@ export interface SsoSettingsProblem {
     | 'issuer_multi_tenant'
     | 'client_id_required'
     | 'client_secret_required'
-    | 'tenant_id_invalid';
+    | 'tenant_id_invalid'
+    | 'scopes_missing_openid';
   message: string;
 }
 
@@ -59,6 +62,13 @@ export interface SsoSettingsCandidate {
   /** True when a secret is available (supplied now, or already stored). */
   clientSecretPresent: boolean;
   allowedTenantId?: string | null;
+  /** Space-separated scopes; checked when given. */
+  scopes?: string | null;
+}
+
+/** True when a space-separated scope list asks for `openid`. */
+export function hasOpenIdScope(scopes: string): boolean {
+  return scopes.split(/\s+/).includes('openid');
 }
 
 /**
@@ -101,6 +111,10 @@ export function validateSsoSettings(input: SsoSettingsCandidate): SsoSettingsPro
   }
   if (!input.clientSecretPresent) {
     problems.push({ field: 'clientSecret', code: 'client_secret_required', message: 'is required' });
+  }
+  // Without `openid` the provider returns no ID token, and every sign-in fails.
+  if (input.scopes !== undefined && input.scopes !== null && !hasOpenIdScope(input.scopes)) {
+    problems.push({ field: 'scopes', code: 'scopes_missing_openid', message: 'must include openid' });
   }
   const tenant = input.allowedTenantId?.trim();
   if (tenant && !isEntraTenantId(tenant)) {

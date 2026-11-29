@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
+import { stripTrailingSlashes } from '@weavestream/shared';
 import { Injectable } from '@nestjs/common';
 import { createRemoteJWKSet, customFetch, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
+import { safeFetch } from '../common/egress/safe-fetch.js';
 import { verifyIdToken, type VerifiedIdToken } from './id-token.js';
 import { SsoConfigService, SSO_CALLBACK_PATH, type SsoResolvedConfig } from './sso-config.service.js';
 
@@ -10,14 +13,41 @@ export { SSO_CALLBACK_PATH };
 export type SsoFetcher = (url: string, init: RequestInit) => Promise<Response>;
 
 /**
- * Environment-configured SSO is operator-trusted: the global `fetch`, with
- * redirects refused.
+ * Environment-configured SSO is operator-trusted (unchanged behaviour: the
+ * global `fetch`, redirects refused). A database-configured issuer is typed
+ * into a web form by an admin, so it is an SSRF input (CLAUDE.md section 3)
+ * and every request goes through `safeFetch`: public addresses only, DNS
+ * pinned, redirects not followed.
  */
-export function fetcherFor(_source: SsoResolvedConfig['source']): SsoFetcher {
-  return (url, init) => fetch(url, { ...init, redirect: 'error' });
+export function fetcherFor(source: SsoResolvedConfig['source']): SsoFetcher {
+  if (source === 'env') {
+    return (url, init) => fetch(url, { ...init, redirect: 'error' });
+  }
+  // The caller's signal (jose's JWKS timeout, a request abort) is kept, and
+  // the deadline covers the body: the host is admin-typed, so a server that
+  // sends headers and then stalls must not hold the connection open.
+  return (url, init) =>
+    safeFetch(url, {
+      ...init,
+      redirect: 'manual',
+      timeoutMs: HTTP_TIMEOUT_MS,
+      timeoutCoversBody: true,
+      signal: init.signal ?? null,
+      maxResponseBytes: 1_048_576,
+    });
 }
 
 export const HTTP_TIMEOUT_MS = 10_000;
+
+/**
+ * Release a response whose body will not be read. With a body deadline the
+ * connection and its timer stay open until the body ends; cancelling ends it.
+ */
+export async function discardBody(res: Response): Promise<void> {
+  await res.body?.cancel().catch(() => {
+    // Already closed or failed: nothing left to release.
+  });
+}
 const METADATA_TTL_MS = 60 * 60 * 1000;
 
 /** Failure talking to the identity provider. Carries a fixed reason, no body. */
@@ -42,7 +72,7 @@ const tokenResponseSchema = z.object({ id_token: z.string().min(1) });
 /**
  * Talks to the OIDC identity provider: discovery (cached), the authorization
  * URL, the code exchange and ID-token verification. Configuration comes from
- * `SsoConfigService` (the environment); every endpoint the
+ * `SsoConfigService` (environment, else the database); every endpoint the
  * provider advertises is held to https, and a database-configured issuer is
  * fetched through the SSRF guard (see `fetcherFor`).
  */
@@ -76,11 +106,30 @@ export class SsoOidcService {
     return this.config.callbackUrl();
   }
 
-  async metadata(): Promise<OidcMetadata> {
-    const cfg = await this.requireConfigured();
-    // Keyed on source + issuer so a changed setting never serves the old
-    // provider's endpoints or keys.
-    const key = `${cfg.source}|${cfg.issuer}`;
+  /**
+   * One frozen copy of the configuration, with a revision that names it. A
+   * sign-in flow records the revision at its start and runs its exchange and
+   * verification against one snapshot, so a settings change in between can
+   * never mix two providers' endpoints, keys or client credentials.
+   */
+  async snapshot(opts: { fresh?: boolean } = {}): Promise<OidcSnapshot> {
+    const c = await this.config.get(opts);
+    const cfg = configuredFrom(c);
+    const policy: SsoFlowPolicy = {
+      trustIdpMfa: c.trustIdpMfa,
+      linkByEmail: c.linkByEmail,
+      autoProvision: c.autoProvision,
+    };
+    return { ...cfg, policy, revision: configRevision(cfg, policy) };
+  }
+
+  async metadata(snap?: ConfiguredOidc): Promise<OidcMetadata> {
+    const cfg = snap ?? (await this.requireConfigured());
+    // Keyed on the provider and the credentials, so a changed setting never
+    // serves the old provider's endpoints, and new credentials are sent only
+    // to a token endpoint discovered after they were saved (on every
+    // instance, since each derives the key from the configuration it reads).
+    const key = `${cfg.source}|${cfg.issuer}|${credentialDigest(cfg)}`;
     const now = Date.now();
     if (this.metadataCache && this.metadataCache.key === key && this.metadataCache.expiresAt > now) {
       return this.metadataCache.value;
@@ -109,9 +158,9 @@ export class SsoOidcService {
     reauthenticate: boolean;
     /** Self-service linking: let the person choose which provider account to bind. */
     selectAccount?: boolean;
-  }): Promise<string> {
-    const cfg = await this.requireConfigured();
-    const meta = await this.metadata();
+  }, snap?: OidcSnapshot): Promise<string> {
+    const cfg = snap ?? (await this.requireConfigured());
+    const meta = await this.metadata(cfg);
     const url = new URL(meta.authorization_endpoint);
     const q = url.searchParams;
     q.set('client_id', cfg.clientId);
@@ -133,9 +182,9 @@ export class SsoOidcService {
   }
 
   /** Exchange the authorization code (with the PKCE verifier) for an ID token. */
-  async exchangeCode(code: string, verifier: string): Promise<string> {
-    const cfg = await this.requireConfigured();
-    const meta = await this.metadata();
+  async exchangeCode(code: string, verifier: string, snap?: OidcSnapshot): Promise<string> {
+    const cfg = snap ?? (await this.requireConfigured());
+    const meta = await this.metadata(cfg);
     let body: unknown;
     try {
       const res = await fetcherFor(cfg.source)(meta.token_endpoint, {
@@ -152,7 +201,10 @@ export class SsoOidcService {
         }),
         signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
       });
-      if (!res.ok) throw new SsoProviderError('token_exchange_failed');
+      if (!res.ok) {
+        await discardBody(res);
+        throw new SsoProviderError('token_exchange_failed');
+      }
       body = await res.json();
     } catch (err) {
       if (err instanceof SsoProviderError) throw err;
@@ -164,9 +216,9 @@ export class SsoOidcService {
   }
 
   /** Verify an ID token against the issuer's keys. Throws `IdTokenError`. */
-  async verifyIdToken(idToken: string, nonce: string): Promise<VerifiedIdToken> {
-    const cfg = await this.requireConfigured();
-    const meta = await this.metadata();
+  async verifyIdToken(idToken: string, nonce: string, snap?: OidcSnapshot): Promise<VerifiedIdToken> {
+    const cfg = snap ?? (await this.requireConfigured());
+    const meta = await this.metadata(cfg);
     return verifyIdToken(idToken, this.keysFor(cfg, meta.jwks_uri), {
       issuer: cfg.issuer,
       clientId: cfg.clientId,
@@ -207,13 +259,16 @@ export class SsoOidcService {
   }
 
   private async fetchMetadata(cfg: ConfiguredOidc): Promise<OidcMetadata> {
-    const url = `${cfg.issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`;
+    const url = `${stripTrailingSlashes(cfg.issuer)}/.well-known/openid-configuration`;
     try {
       const res = await fetcherFor(cfg.source)(url, {
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
       });
-      if (!res.ok) throw new SsoProviderError('discovery_failed');
+      if (!res.ok) {
+        await discardBody(res);
+        throw new SsoProviderError('discovery_failed');
+      }
       const meta = metadataSchema.parse(await res.json());
       // The document must describe the issuer we asked about (OIDC Discovery
       // 4.3), or a hijacked or mistyped URL could substitute its own keys.
@@ -229,22 +284,62 @@ export class SsoOidcService {
   }
 
   private async requireConfigured(): Promise<ConfiguredOidc> {
-    const c = await this.config.get();
-    if (!c.enabled || !c.issuer || !c.clientId || !c.clientSecret) {
-      throw new Error('Single sign-on is not configured');
-    }
-    return {
-      source: c.source,
-      issuer: c.issuer,
-      clientId: c.clientId,
-      clientSecret: c.clientSecret,
-      scopes: c.scopes,
-      allowedTenantId: c.allowedTenantId,
-    };
+    return configuredFrom(await this.config.get());
   }
 }
 
-interface ConfiguredOidc {
+function configuredFrom(c: SsoResolvedConfig): ConfiguredOidc {
+  if (!c.enabled || !c.issuer || !c.clientId || !c.clientSecret) {
+    throw new Error('Single sign-on is not configured');
+  }
+  return {
+    source: c.source,
+    issuer: c.issuer,
+    clientId: c.clientId,
+    clientSecret: c.clientSecret,
+    scopes: c.scopes,
+    allowedTenantId: c.allowedTenantId,
+  };
+}
+
+/** The sign-in rules a flow is decided under, frozen with its provider. */
+export interface SsoFlowPolicy {
+  trustIdpMfa: boolean;
+  linkByEmail: boolean;
+  autoProvision: boolean;
+}
+
+/** Names the client credentials in a cache key. A digest, never the secret. */
+function credentialDigest(cfg: ConfiguredOidc): string {
+  return createHash('sha256').update(JSON.stringify([cfg.clientId, cfg.clientSecret])).digest('base64url').slice(0, 22);
+}
+
+/** A configuration snapshot plus the revision that names it (see `snapshot`). */
+export type OidcSnapshot = ConfiguredOidc & { policy: SsoFlowPolicy; revision: string };
+
+/**
+ * Names a configuration: everything that decides which provider, client and
+ * tenant a token comes from. A digest, not a secret, and never the secret.
+ */
+export function configRevision(cfg: ConfiguredOidc, policy: SsoFlowPolicy): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        cfg.source,
+        cfg.issuer,
+        cfg.clientId,
+        cfg.allowedTenantId ?? null,
+        cfg.scopes,
+        policy.trustIdpMfa,
+        policy.linkByEmail,
+        policy.autoProvision,
+      ]),
+    )
+    .digest('base64url')
+    .slice(0, 22);
+}
+
+export interface ConfiguredOidc {
   source: SsoResolvedConfig['source'];
   issuer: string;
   clientId: string;

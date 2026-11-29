@@ -52,6 +52,13 @@ describe('validateSsoSettings', () => {
     expect(codes({ ...GOOD, allowedTenantId: null })).toEqual([]);
   });
 
+  it('requires the openid scope when scopes are given', () => {
+    expect(codes({ ...GOOD, scopes: 'profile email' })).toEqual(['scopes_missing_openid']);
+    expect(codes({ ...GOOD, scopes: 'openidx profile' })).toEqual(['scopes_missing_openid']);
+    expect(codes({ ...GOOD, scopes: 'profile  openid\temail' })).toEqual([]);
+    expect(codes({ ...GOOD })).toEqual([]);
+  });
+
   it('names the field each problem belongs to', () => {
     expect(validateSsoSettings({ ...GOOD, clientSecretPresent: false })[0]?.field).toBe(
       'clientSecret',
