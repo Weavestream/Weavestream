@@ -2009,8 +2009,14 @@ export class AssetsService {
         (target.externalSource === (input.externalSource ?? null) ||
           target.externalSource === legacyExternalSource));
     // An asset adopted from the operator (now, or by an earlier sync) keeps
-    // the operator's name; assets the integration created follow the source.
-    const nameToWrite = target && (claimed || input.keepTargetName === true) ? target.name : input.name;
+    // the operator's name. An asset the integration created follows the
+    // layout's primary field, as an interactive edit does (`update`); the
+    // driver's label is used while the primary field is empty or hidden
+    // from clients.
+    const nameToWrite =
+      target && (claimed || input.keepTargetName === true)
+        ? target.name
+        : this.integrationAssetName(layout, { ...existingValues, ...valuesToWrite }, input.name);
     const identityChanged =
       !!target &&
       sameIdentity &&
@@ -2098,7 +2104,7 @@ export class AssetsService {
             data: {
               companyId: input.companyId,
               assetLayoutId: input.assetLayoutId,
-              name: input.name,
+              name: nameToWrite,
               externalId: input.externalId,
               externalSource: input.externalSource ?? null,
               createdBy: INTEGRATION_WRITE_ACTOR,
@@ -3418,6 +3424,26 @@ export class AssetsService {
     // derived name with exactly that (`derivedNames`), and a UTF-16 cut could
     // split a pair.
     return derivedNames(v)[0] ?? `Untitled ${layout.name}`;
+  }
+
+  /**
+   * The name an integration write gives an asset it owns: the name the
+   * primary field derives (`derivePrimaryName`), or the driver's label when
+   * the layout has no primary field or it holds no value that names.
+   * A primary field hidden from clients is never used: client users read
+   * the asset name, and a sync must not copy a private value into it on
+   * its own (the operator's manual edits still can, as before).
+   */
+  private integrationAssetName(
+    layout: LayoutWithFields,
+    values: Record<string, unknown>,
+    driverLabel: string,
+  ): string {
+    const primary = layout.fields.find(
+      (f) => f.isPrimary && f.archivedAt === null && f.visibleToClients,
+    );
+    const derived = primary ? derivedNames(values[primary.slug])[0] : undefined;
+    return derived !== undefined && derived.trim() !== '' ? derived : driverLabel;
   }
 
   private currentValuesAsMap(

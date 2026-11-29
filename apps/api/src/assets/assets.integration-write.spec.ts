@@ -36,7 +36,9 @@ const field = {
   fieldType: 'TEXT',
   position: 0,
   isRequired: false,
-  isPrimary: true,
+  // Not the primary field: these tests write the driver's label as the
+  // asset name. The primary-field name has its own tests.
+  isPrimary: false,
   isUniquePerCompany: false,
   visibleToClients: true,
   options: {},
@@ -1595,6 +1597,100 @@ describe('AssetsService integration system writes', () => {
     expect(tx.asset.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.assetFieldValue.upsert).not.toHaveBeenCalled();
     expect(audit.logWithClient).not.toHaveBeenCalled();
+  });
+});
+
+describe('AssetsService integration asset name follows the primary field', () => {
+  const nameFieldId = '54000000-0000-0000-0000-000000000011';
+  const nameField = { ...field, id: nameFieldId, name: 'Name', slug: 'name', position: 1, isPrimary: true };
+  const primaryLayout = { ...layout, fields: [field, nameField] };
+  const hostnameValue = { id: 'fv-1', companyId: ids.company, assetId: ids.asset, assetFieldId: ids.field, value: 'edge-01' };
+  const nameValue = (value: string) => ({
+    id: 'fv-2', companyId: ids.company, assetId: ids.asset, assetFieldId: nameFieldId, value,
+  });
+  // The NinjaOne case from the bug report: the driver labels the record with
+  // its system name, and the operator maps the display name to the primary field.
+  const hostnameEntry = { targetFieldId: ids.field, value: 'edge-01', syncDirection: 'source_wins' as const };
+  const syncInput = {
+    ...input,
+    name: 'DESKTOP-AB12CD',
+    fieldValues: [
+      hostnameEntry,
+      { targetFieldId: nameFieldId, value: 'ASSET-001 [DESKTOP-AB12CD]', syncDirection: 'source_wins' as const },
+    ],
+  };
+
+  it('creates the asset with the primary field value, not the driver label', async () => {
+    const { service, tx } = setup({ layout: primaryLayout });
+    await expect(service.writeFromIntegration(syncInput)).resolves.toMatchObject({ change: 'created' });
+    expect(tx.asset.create.mock.calls[0][0].data.name).toBe('ASSET-001 [DESKTOP-AB12CD]');
+  });
+
+  it('renames an asset the integration created when its primary field changes', async () => {
+    const target = asset({ name: 'DESKTOP-AB12CD', fieldValues: [hostnameValue, nameValue('DESKTOP-AB12CD')] });
+    const { service, tx } = setup({ layout: primaryLayout, target, binding: binding() });
+    await expect(service.writeFromIntegration({ ...syncInput, existingTargetId: ids.asset }))
+      .resolves.toMatchObject({ change: 'updated' });
+    expect(tx.asset.updateMany.mock.calls[0][0].data.name).toBe('ASSET-001 [DESKTOP-AB12CD]');
+  });
+
+  it('does not reset a name that already follows the primary field', async () => {
+    const target = asset({
+      name: 'ASSET-001 [DESKTOP-AB12CD]',
+      fieldValues: [hostnameValue, nameValue('ASSET-001 [DESKTOP-AB12CD]')],
+    });
+    const { service, tx } = setup({ layout: primaryLayout, target, binding: binding() });
+    await expect(service.writeFromIntegration({ ...syncInput, existingTargetId: ids.asset }))
+      .resolves.toMatchObject({ change: 'unchanged' });
+    expect(tx.asset.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('names from the stored primary value when this integration does not map it', async () => {
+    const target = asset({ name: 'DESKTOP-AB12CD', fieldValues: [hostnameValue, nameValue('Front desk PC')] });
+    const { service, tx } = setup({ layout: primaryLayout, target, binding: binding() });
+    await service.writeFromIntegration({
+      ...syncInput, existingTargetId: ids.asset, fieldValues: [hostnameEntry],
+    });
+    expect(tx.asset.updateMany.mock.calls[0][0].data.name).toBe('Front desk PC');
+  });
+
+  it('uses the driver label while the primary field is empty', async () => {
+    const { service, tx } = setup({ layout: primaryLayout });
+    await service.writeFromIntegration({ ...syncInput, fieldValues: [hostnameEntry] });
+    expect(tx.asset.create.mock.calls[0][0].data.name).toBe('DESKTOP-AB12CD');
+  });
+
+  it('never copies a primary field hidden from clients into the name', async () => {
+    // Client users read the asset name, so a private stored value must not
+    // reach it through a sync, mapped or not.
+    const hiddenLayout = { ...layout, fields: [field, { ...nameField, visibleToClients: false }] };
+    const target = asset({ name: 'DESKTOP-AB12CD', fieldValues: [hostnameValue, nameValue('Private label')] });
+    const { service, tx } = setup({ layout: hiddenLayout, target, binding: binding() });
+    await expect(service.writeFromIntegration({
+      ...syncInput, existingTargetId: ids.asset, fieldValues: [hostnameEntry],
+    })).resolves.toMatchObject({ change: 'unchanged' });
+    expect(tx.asset.updateMany).not.toHaveBeenCalled();
+
+    const created = setup({ layout: hiddenLayout });
+    await created.service.writeFromIntegration(syncInput);
+    expect(created.tx.asset.create.mock.calls[0][0].data.name).toBe('DESKTOP-AB12CD');
+  });
+
+  it('keeps the operator name of an adopted asset', async () => {
+    const target = asset({ name: 'Operator name', fieldValues: [hostnameValue, nameValue('Operator name')] });
+    const { service, tx } = setup({ layout: primaryLayout, target, binding: binding() });
+    await service.writeFromIntegration({
+      ...syncInput, existingTargetId: ids.asset, claimUnboundMatch: true, keepTargetName: true,
+    });
+    expect(tx.asset.updateMany.mock.calls[0][0].data.name).toBe('Operator name');
+  });
+
+  it('reports the rename in a dry run without writing', async () => {
+    const target = asset({ name: 'DESKTOP-AB12CD', fieldValues: [hostnameValue, nameValue('ASSET-001 [DESKTOP-AB12CD]')] });
+    const { service, tx } = setup({ layout: primaryLayout, target, binding: binding() });
+    await expect(service.writeFromIntegration({ ...syncInput, existingTargetId: ids.asset, dryRun: true }))
+      .resolves.toMatchObject({ change: 'updated' });
+    expect(tx.asset.updateMany).not.toHaveBeenCalled();
   });
 });
 

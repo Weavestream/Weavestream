@@ -169,7 +169,7 @@ On sync, a Google record whose match value equals **exactly one** unlinked asset
 
 When none of your own assets match, a record also links to **exactly one** asset another integration already syncs (for example the same person from Microsoft 365, or a Chromebook from an RMM). Google then fills that asset's fields according to the integration priority order, and a value that differs from a higher integration's is listed under **Differences** in the Google Workspace section. See [Several integrations on one asset](/integrations/#several-integrations-on-one-asset).
 
-An adopted asset keeps the name you gave it. Assets that Google created follow the Google name (for example when a user is renamed).
+An adopted asset keeps the name you gave it. Assets that Google created follow the layout's primary field (for example when a user is renamed and the primary field is mapped to the name). The Google name is used only while that field is empty, not plain text or a number, or hidden from clients.
 
 ## Troubleshooting
 
