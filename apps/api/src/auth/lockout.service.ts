@@ -11,9 +11,32 @@ import { RedisService } from '../redis/redis.service.js';
  * re-counting anything.
  */
 export interface LoginFailureCounts {
+  /** Per-IP counter (IPv6 by /64). Locks at `LOCKOUT_MAX_FAILURES`. */
   ip: number;
+  /** Per-(IP, email) counter. Locks at `LOCKOUT_MAX_FAILURES`. */
+  pair: number;
+  /**
+   * Per-email counter across ALL clients. Locks only at
+   * `LOCKOUT_MAX_FAILURES * EMAIL_FAILURE_CEILING_MULTIPLIER`.
+   */
   email: number;
 }
+
+/**
+ * The email-wide counter locks every client out of one account, so a
+ * low threshold lets anyone who knows an address lock the real owner out
+ * from a single address (targeted lockout DoS). It is therefore a ceiling
+ * set at this multiple of `LOCKOUT_MAX_FAILURES`, low enough to still stop
+ * distributed guessing against one account. The per-IP and per-(IP, email)
+ * counters keep the strict `LOCKOUT_MAX_FAILURES`.
+ *
+ * This raises the cost of locking an owner out; it does not prevent it. One
+ * address can add only `LOCKOUT_MAX_FAILURES` before its own counters lock,
+ * so reaching the ceiling within one window takes about this many distinct
+ * addresses (IPv6: /64 networks). Each counted failure restarts the window,
+ * so two or more addresses taking turns over several windows also reach it.
+ */
+export const EMAIL_FAILURE_CEILING_MULTIPLIER = 10;
 
 type MultiExecResult = [error: Error | null, result: unknown][] | null;
 
@@ -32,6 +55,18 @@ export class LockoutService {
   private key(kind: 'ip' | 'email', value: string): string {
     const id = kind === 'ip' ? ipLimitKey(value) : value;
     return `login:fail:${kind}:${id.toLowerCase()}`;
+  }
+
+  // The pair counter keys on the same IP limit key as the IP counter plus
+  // the email. Both parts are percent-encoded, so a ':' inside an IPv6
+  // address or an email becomes `%3A` and the single raw ':' between them
+  // is the only separator: no two distinct (ip, email) pairs share a key.
+  private pairKey(ip: string, email: string): string {
+    return `login:fail:pair:${encodeURIComponent(ipLimitKey(ip).toLowerCase())}:${encodeURIComponent(email.toLowerCase())}`;
+  }
+
+  private emailCeiling(): number {
+    return this.env.values.LOCKOUT_MAX_FAILURES * EMAIL_FAILURE_CEILING_MULTIPLIER;
   }
 
   /**
@@ -110,13 +145,15 @@ export class LockoutService {
 
   async isLocked(ip: string, email: string): Promise<boolean> {
     const { LOCKOUT_MAX_FAILURES } = this.env.values;
-    const [ipHits, emailHits] = await Promise.all([
+    const [ipHits, pairHits, emailHits] = await Promise.all([
       this.redis.client.get(this.key('ip', ip)),
+      this.redis.client.get(this.pairKey(ip, email)),
       this.redis.client.get(this.key('email', email)),
     ]);
     return (
       parseInt(ipHits ?? '0', 10) >= LOCKOUT_MAX_FAILURES ||
-      parseInt(emailHits ?? '0', 10) >= LOCKOUT_MAX_FAILURES
+      parseInt(pairHits ?? '0', 10) >= LOCKOUT_MAX_FAILURES ||
+      parseInt(emailHits ?? '0', 10) >= this.emailCeiling()
     );
   }
 
@@ -131,24 +168,42 @@ export class LockoutService {
   async recordFailure(ip: string, email: string): Promise<LoginFailureCounts> {
     const windowSec = this.env.values.LOCKOUT_WINDOW_MIN * 60;
     const ipKey = this.key('ip', ip);
+    const pairKey = this.pairKey(ip, email);
     const emailKey = this.key('email', email);
     const multi = this.redis.client.multi();
     multi.incr(ipKey);
     multi.expire(ipKey, windowSec);
+    multi.incr(pairKey);
+    multi.expire(pairKey, windowSec);
     multi.incr(emailKey);
     multi.expire(emailKey, windowSec);
     const res = await this.execCounterMulti(multi, 'login');
 
+    // Settle every counter (so each bad one self-heals) before throwing.
     const ipResult = await this.settleCounter(res, 0, 1, ipKey);
-    const emailResult = await this.settleCounter(res, 2, 3, emailKey);
+    const pairResult = await this.settleCounter(res, 2, 3, pairKey);
+    const emailResult = await this.settleCounter(res, 4, 5, emailKey);
     if (ipResult instanceof Error) throw ipResult;
+    if (pairResult instanceof Error) throw pairResult;
     if (emailResult instanceof Error) throw emailResult;
-    return { ip: ipResult, email: emailResult };
+    return { ip: ipResult, pair: pairResult, email: emailResult };
   }
 
+  /**
+   * Clear after a successful login: the IP counter, the (IP, email) pair
+   * and the email-wide counter. Clearing the email-wide counter on one
+   * success is the pre-existing behaviour and is kept: a success proves
+   * the password was known to the person signing in, the counter only
+   * ever reaches its ceiling through failures, and once it is at the
+   * ceiling `isLocked` rejects before a success can happen, so a
+   * success can never lift an engaged lock. The residual effect is that
+   * the real owner signing in mid-attack resets the distributed-guessing
+   * tally; an attacker cannot cause that.
+   */
   async clear(ip: string, email: string): Promise<void> {
     await Promise.all([
       this.redis.client.del(this.key('ip', ip)),
+      this.redis.client.del(this.pairKey(ip, email)),
       this.redis.client.del(this.key('email', email)),
     ]);
   }

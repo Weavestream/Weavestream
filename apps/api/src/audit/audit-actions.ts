@@ -15,6 +15,7 @@ export const AUDIT_ACTIONS = {
     mfaEnrollComplete: 'auth.mfa.enroll.complete',
     mfaVerifySuccess: 'auth.mfa.verify.success',
     mfaVerifyFailure: 'auth.mfa.verify.failure',
+    mfaVerifyReplayed: 'auth.mfa.verify.replayed',
     mfaBackupUsed: 'auth.mfa.backup.used',
     mfaBackupRegenerate: 'auth.mfa.backup.regenerate',
     sessionsRevokeOthers: 'auth.sessions.revoke_others',
@@ -297,6 +298,7 @@ export const AUDIT_ACTIONS = {
     // forced a password fallback; it should never fire in practice.
     stepUpVerified: 'security.stepup.verified',
     stepUpFailed: 'security.stepup.failed',
+    stepUpReplayed: 'security.stepup.replayed',
     stepUpAnomaly: 'security.stepup.anomaly',
     // Phase 6 — every rejection from `safeFetch` is recorded so an
     // operator can see exactly which integration / driver / job tried

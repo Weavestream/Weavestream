@@ -91,7 +91,7 @@ Advanced; the defaults follow OWASP guidance and rarely need tuning.
 |---|---|---|
 | `GLOBAL_RATE_LIMIT_PER_MIN` | `600` | Requests per minute per authenticated user ID (falls back to client IP for unauthenticated requests). |
 | `AUTH_RATE_LIMIT_PER_MIN` | `5` | Login attempts per minute, per (IP, email) pair. |
-| `LOCKOUT_MAX_FAILURES` | `5` | Failed login attempts before account soft-lock. |
+| `LOCKOUT_MAX_FAILURES` | `5` | Failed login attempts before sign-in is soft-locked, per IP and per IP + email. One email counted across all clients locks at 10 times this value. |
 | `LOCKOUT_WINDOW_MIN` | `15` | Soft-lock duration in minutes. |
 
 !!!note Proxy-aware rate limiting

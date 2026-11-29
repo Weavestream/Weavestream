@@ -14,7 +14,7 @@ import { AuditLogService } from '../../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../../audit/audit-actions.js';
 import type { AuthedUser } from '../../common/current-user.decorator.js';
 import { PasswordService } from '../password.service.js';
-import { MfaService } from '../mfa.service.js';
+import { MfaService, TOTP_ALREADY_USED_MESSAGE } from '../mfa.service.js';
 import { MfaBackupCodeService } from '../mfa-backup-code.service.js';
 import { StepUpRequiredException } from './step-up-required.exception.js';
 
@@ -155,7 +155,26 @@ export class StepUpService {
     if (factor === 'mfa') {
       method = 'totp';
       const secret = this.mfa.decryptSecret(row.mfaSecretEncrypted!);
-      if (this.mfa.verify(code, secret)) {
+      // Same per-user single-use namespace as sign-in and enrolment.
+      const totp = await this.mfa.verify(user.id, code, secret);
+      if (totp === 'replayed') {
+        // A valid code presented a second time is not a guess: own message,
+        // not counted, no backup-code fallback, no window opened, nothing
+        // cleared. Its own audit action keeps it out of the repeated-failure
+        // alert (which counts `security.stepup.failed`).
+        await this.audit.log({
+          actorId: user.id,
+          action: 'security.stepup.replayed',
+          entityType: 'Session',
+          entityId: user.sessionId,
+          ip: meta.ip,
+          userAgent: meta.userAgent,
+          before: null,
+          after: { factor, sessionId: user.sessionId },
+        });
+        throw new UnauthorizedException(TOTP_ALREADY_USED_MESSAGE);
+      }
+      if (totp === 'ok') {
         ok = true;
       } else if (await this.backupCodes.consume(user.id, code)) {
         method = 'backup_code';

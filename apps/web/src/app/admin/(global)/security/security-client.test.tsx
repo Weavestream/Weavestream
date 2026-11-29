@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ToastProvider } from '../../../../components/ui';
-import type { ConnectionDiagnostics } from '@weavestream/shared';
+import type { ConnectionDiagnostics, LockoutsResponse } from '@weavestream/shared';
 import { SecurityCenterClient } from './security-client';
 
 const apiFetch = jest.fn();
@@ -289,5 +289,54 @@ describe('SecurityCenterClient — AI connections tab', () => {
     expect(screen.getAllByText('Not verified').length).toBeGreaterThan(0);
     // The verified one keeps its host and no mark of its own.
     expect(screen.getAllByText('chatgpt.com').length).toBeGreaterThan(0);
+  });
+});
+
+describe('Lockouts tab thresholds', () => {
+  function renderLockouts(lockouts: LockoutsResponse) {
+    render(
+      <SecurityCenterClient
+        initialTab="lockouts"
+        initialWindow={24}
+        activity={null}
+        lockouts={lockouts}
+        blocks={null}
+        sessions={null}
+        egress={null}
+        apiKeys={null}
+        apiKeysEnabled={false}
+        connections={null}
+        mcpRemoteEnabled={false}
+        mcpClientPolicy="claude_chatgpt"
+        canRevoke={false}
+        currentUserId="u-1"
+      />,
+    );
+  }
+
+  it('shows each row against its own limit, not the plain threshold', () => {
+    renderLockouts({
+      threshold: 5,
+      windowMinutes: 15,
+      ip: [{ identifier: '203.0.113.9', failures: 3, ttlSeconds: 60, locked: false, threshold: 5, scope: 'ip' }],
+      email: [
+        { identifier: 'alice@example.com', failures: 12, ttlSeconds: 60, locked: false, threshold: 50, scope: 'email' },
+        { identifier: 'carol@example.com from 203.0.113.9', failures: 4, ttlSeconds: 60, locked: false, threshold: 5, scope: 'pair' },
+      ],
+    });
+    expect(screen.getAllByText('12 / 50').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('4 / 5').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('3 / 5').length).toBeGreaterThan(0);
+    expect(screen.queryByText('12 / 5')).not.toBeInTheDocument();
+  });
+
+  it('falls back to the plain threshold for a row from an older API', () => {
+    renderLockouts({
+      threshold: 5,
+      windowMinutes: 15,
+      ip: [{ identifier: '203.0.113.9', failures: 2, ttlSeconds: 60, locked: false }],
+      email: [],
+    });
+    expect(screen.getAllByText('2 / 5').length).toBeGreaterThan(0);
   });
 });

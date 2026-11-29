@@ -27,6 +27,8 @@ During account setup (via the one-time setup URL), the user:
 1. Scans a QR code displayed inline (generated server-side from the TOTP secret)
 2. Enters the current 6-digit code to confirm enrollment
 
+Each code can be used once, across sign-in, enrollment and step-up. A second use inside its validity window is refused with "That code was already used. Wait for the next one." It is not counted as a failed attempt, and is audited as `auth.mfa.verify.replayed` or `security.stepup.replayed`.
+
 The TOTP secret is encrypted at rest using `MFA_ENCRYPTION_KEY` (AES-256).
 
 > **Backup note.** TOTP secrets, password-vault entries, and SMTP
@@ -142,7 +144,7 @@ Configured via `AUTH_RATE_LIMIT_PER_MIN`. Independent per-IP and per-email limit
 
 ### Account soft-lock
 
-After `LOCKOUT_MAX_FAILURES` (default: 5) failed attempts within `LOCKOUT_WINDOW_MIN` (default: 15 minutes), the account is soft-locked.
+Failed attempts are counted three ways within `LOCKOUT_WINDOW_MIN` (default: 15 minutes): per IP address, per IP address and email, and per email across all clients. Sign-in is soft-locked for a client when either of the first two reaches `LOCKOUT_MAX_FAILURES` (default: 5). The per-email counter locks the account for every client at 10 times that value (default: 50). One address cannot reach that on its own, because its own counters lock first. About ten distinct addresses (IPv6: /64 networks) can within one window, and fewer can by taking turns over several windows, because each failure restarts the window. The lock then applies to the owner too.
 
 During soft-lock, the login endpoint returns a generic 401 (no information about lock state is revealed). The lock clears automatically after the window expires.
 

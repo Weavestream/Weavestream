@@ -15,7 +15,7 @@ Most of Weavestream's security hardening is on by default. This page documents t
 |---|---|---|
 | `GLOBAL_RATE_LIMIT_PER_MIN` | `600` | Requests per minute per user (authenticated) or per IP (unauthenticated). Raise for high-traffic instances; lower for stricter hardening. |
 | `AUTH_RATE_LIMIT_PER_MIN` | `5` | Login attempts per minute per (IP, email) pair. Keep this low. |
-| `LOCKOUT_MAX_FAILURES` | `5` | Failed logins before account soft-lock. |
+| `LOCKOUT_MAX_FAILURES` | `5` | Failed logins before sign-in is locked for one client: per IP, and per IP + email pair. The account-wide counter (all clients, one email) uses a ceiling of 10 times this value. One address can no longer lock an account for everyone, but about ten distinct addresses in one window can, or fewer taking turns over several windows, because each failure restarts the window. |
 | `LOCKOUT_WINDOW_MIN` | `15` | Minutes a locked account remains inaccessible. |
 
 Per-IP limits — the login lockout counter, the anonymous `GLOBAL_RATE_LIMIT_PER_MIN` bucket, and the per-(IP, email) `AUTH_RATE_LIMIT_PER_MIN` bucket — count an IPv4 client by its exact address and an IPv6 client by its **/64 prefix**. One IPv6 subscriber normally holds a whole /64 and can switch addresses inside it at will, so counting single IPv6 addresses would let one client escape every per-IP limit. An IPv4-mapped client (`::ffff:192.0.2.1`) counts as its IPv4 address. The Security Center shows an IPv6 counter as its prefix, for example `2001:db8:1:2::/64`; audit rows still record the full address.

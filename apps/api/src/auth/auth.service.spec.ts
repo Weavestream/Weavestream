@@ -22,6 +22,10 @@ const USER: AuthedUser = {
 };
 
 function makeService(backupOk: boolean) {
+  const mfa = {
+    decryptSecret: jest.fn().mockReturnValue('secret'),
+    verify: jest.fn().mockResolvedValue('invalid'),
+  };
   const prisma = {
     user: {
       findUnique: jest.fn().mockResolvedValue({
@@ -50,7 +54,7 @@ function makeService(backupOk: boolean) {
     prisma as never,
     { verify: jest.fn(), hash: jest.fn() } as never,
     { issueAccessToken: jest.fn(), mintRefreshToken: jest.fn() } as never,
-    { decryptSecret: jest.fn().mockReturnValue('secret'), verify: jest.fn().mockReturnValue(false) } as never,
+    mfa as never,
     backupCodes as never,
     lockout as never,
     { clear: jest.fn().mockResolvedValue(undefined) } as never,
@@ -58,7 +62,7 @@ function makeService(backupOk: boolean) {
     audit as never,
     {} as never,
   );
-  return { svc, prisma, audit, backupCodes, lockout };
+  return { svc, prisma, audit, backupCodes, lockout, mfa };
 }
 
 describe('AuthService.verifyMfa backup codes', () => {
@@ -86,6 +90,85 @@ describe('AuthService.verifyMfa backup codes', () => {
     await expect(
       svc.verifyMfa(USER, 'ABCDE-FGHJ2', '127.0.0.1', 'jest'),
     ).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+});
+
+describe('AuthService.verifyMfa TOTP single use', () => {
+  it('verifies the code under the user id', async () => {
+    const { svc, mfa } = makeService(false);
+    mfa.verify.mockResolvedValueOnce('ok');
+    await svc.verifyMfa(USER, '123456', '127.0.0.1', 'jest');
+    expect(mfa.verify).toHaveBeenCalledWith(USER.id, '123456', 'secret');
+  });
+
+  it('a TOTP that verify reports as invalid is refused and counts as a failure', async () => {
+    const { svc, lockout, audit, prisma } = makeService(false);
+    // default mfa.verify result: 'invalid'
+    await expect(
+      svc.verifyMfa(USER, '123456', '127.0.0.1', 'jest'),
+    ).rejects.toMatchObject({ message: 'Invalid MFA code' });
+    expect(lockout.recordMfaFailure).toHaveBeenCalledWith(USER.id);
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'auth.mfa.verify.failure' }),
+    );
+    expect(prisma.session.updateMany).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    ['sign-in', new Date()],
+    ['first enrolment', null],
+  ])('a replayed code at %s', (_label, completedAt) => {
+    async function replay() {
+      // Backup code consume would SUCCEED if reached: proves it is not.
+      const built = makeService(true);
+      built.prisma.user.findUnique.mockResolvedValue({
+        id: USER.id,
+        mfaSecretEncrypted: 'encrypted',
+        mfaEnforcementCompletedAt: completedAt,
+      });
+      built.mfa.verify.mockResolvedValueOnce('replayed');
+      const err = await built.svc
+        .verifyMfa(USER, '123456', '127.0.0.1', 'jest')
+        .catch((e: unknown) => e);
+      return { ...built, err };
+    }
+
+    it('is refused with a distinct 401 message', async () => {
+      const { err } = await replay();
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect((err as UnauthorizedException).message).toBe(
+        'That code was already used. Wait for the next one.',
+      );
+    });
+
+    it('is not counted as a failure and clears nothing', async () => {
+      const { lockout } = await replay();
+      expect(lockout.recordMfaFailure).not.toHaveBeenCalled();
+      expect(lockout.clearMfaFailures).not.toHaveBeenCalled();
+    });
+
+    it('never falls back to a backup code and never unlocks the session', async () => {
+      const { backupCodes, prisma } = await replay();
+      expect(backupCodes.consume).not.toHaveBeenCalled();
+      expect(backupCodes.replaceForUser).not.toHaveBeenCalled();
+      expect(prisma.session.updateMany).not.toHaveBeenCalled();
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('writes an audit row that is not the failure action the alert counts', async () => {
+      const { audit } = await replay();
+      const actions = audit.log.mock.calls.map((c) => c[0].action);
+      expect(actions).toEqual(['auth.mfa.verify.replayed']);
+      expect(audit.log.mock.calls[0]![0].entityId).toBe(USER.id);
+      expect(JSON.stringify(audit.log.mock.calls)).not.toContain('123456');
+    });
+  });
+
+  it('a Redis failure while consuming the step fails the verify (no session unlock)', async () => {
+    const { svc, mfa, prisma } = makeService(false);
+    mfa.verify.mockRejectedValueOnce(new Error('redis down'));
+    await expect(svc.verifyMfa(USER, '123456', '127.0.0.1', 'jest')).rejects.toThrow('redis down');
+    expect(prisma.session.updateMany).not.toHaveBeenCalled();
   });
 });
 

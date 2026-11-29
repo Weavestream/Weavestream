@@ -652,7 +652,10 @@ function LockoutsPane({ lockouts }: { lockouts: LockoutsResponse | null }) {
         <strong>{lockouts.windowMinutes} minutes</strong>. Counters at or above
         the threshold are locked; lower counters are warming. IPv6 clients are
         counted per /64 prefix (for example <code>2001:db8:1:2::/64</code>),
-        because one IPv6 subscriber usually controls a whole /64.
+        because one IPv6 subscriber usually controls a whole /64. Each row shows
+        the limit that locks that counter: an email counted across all
+        addresses has a higher limit than a single email from a single IP
+        (listed as &ldquo;email from IP&rdquo;).
       </div>
       <LockoutTable kind="ip" rows={lockouts.ip} threshold={lockouts.threshold} />
       <LockoutTable
@@ -698,7 +701,7 @@ function LockoutTable({
             width: 140,
             render: (r) => (
               <Tag tone={r.locked ? 'danger' : 'warn'}>
-                {r.failures} / {threshold}
+                {r.failures} / {r.threshold ?? threshold}
               </Tag>
             ),
           },
@@ -732,7 +735,7 @@ function LockoutTable({
             <strong>{r.identifier}</strong>
             <span>
               <Tag tone={r.locked ? 'danger' : 'warn'}>
-                {r.failures} / {threshold} {r.locked ? 'locked' : 'warming'}
+                {r.failures} / {r.threshold ?? threshold} {r.locked ? 'locked' : 'warming'}
               </Tag>
             </span>
           </div>
