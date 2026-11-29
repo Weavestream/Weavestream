@@ -32,6 +32,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Security
 
 - **New sign-in password hashes use the standard Argon2 parameter order.** The `argon2` library is updated from 0.45.1 to 0.45.2, which npm marks as the fix for a hash-encoding bug. Version 0.45.1 wrote the cost settings as `m=…,p=…,t=…` instead of the order the Argon2 hash format requires (`m=…,t=…,p=…`). The hash itself was never wrong, so every existing password keeps working and nobody needs to reset or sign in again.
+- **Next.js is updated to 16.4.6.** This fixes seven advisories published for 16.4.3: GHSA-pc58-hwjq-p385, GHSA-7qx7-33qx-rqx2, GHSA-f3mh-rxg3-f5g2, GHSA-rhh4-g77r-r9qj, GHSA-vvgp-ww4w-46vf, GHSA-vc7v-qv4w-wrv8 and GHSA-mfr8-8qww-v76h. Two can apply to a self-hosted install: the `/api` proxy forwards upstream responses (GHSA-pc58, response desync behind some HTTP/1.1 proxies), and the image optimizer is used (GHSA-7qx7, SVG accepted while disabled). The other five cover Edge runtime route handlers and `use cache`, which Weavestream does not use.
 
 ## [1.13.2] - 2026-11-16
 
