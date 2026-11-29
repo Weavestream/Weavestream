@@ -308,6 +308,21 @@ describe('SsoSettingsService.test', () => {
     expect(calls[0]).toBe(`${ISSUER}/.well-known/openid-configuration`);
   });
 
+  it('trims trailing slashes from the issuer when building the discovery URL', async () => {
+    scripted({ '/.well-known/openid-configuration': () => json({ hello: 'world' }) });
+    await make().svc.test(ACTOR, META, { issuer: `${ISSUER}///` });
+    expect(calls[0]).toBe(`${ISSUER}/.well-known/openid-configuration`);
+  });
+
+  it('builds the discovery URL quickly for an issuer with a long run of slashes', async () => {
+    const issuer = `https://login.example.test/${'/'.repeat(50_000)}x`;
+    scripted({ '/.well-known/openid-configuration': () => json({ hello: 'world' }) });
+    const started = Date.now();
+    await make().svc.test(ACTOR, META, { issuer }).catch(() => undefined);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(calls[0]).toBe(`${issuer}/.well-known/openid-configuration`);
+  });
+
   it('tests the saved issuer when none is supplied', async () => {
     scripted({
       '/.well-known/openid-configuration': () => json(DISCOVERY),

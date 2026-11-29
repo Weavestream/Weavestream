@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import {
+  stripTrailingSlashes,
   validateSsoSettings,
   type SsoSettings,
   type SsoSettingsProblem,
@@ -235,7 +236,7 @@ export class SsoSettingsService {
       jwksReachable: null,
       message: '',
     };
-    const url = `${issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`;
+    const url = `${stripTrailingSlashes(issuer)}/.well-known/openid-configuration`;
     let doc: unknown;
     try {
       const res = await fetcher(url, {
