@@ -120,7 +120,7 @@ async function handler(req: NextRequest): Promise<Response> {
   // The variants are generated at build time, one per member of
   // `uiAccentValues` × `uiThemeValues`; selecting one is a lookup keyed
   // by a closed set, NOT string substitution of request-derived data
-  // into HTML (CLAUDE.md §3).
+  // into HTML (root AGENTS.md §3).
   //
   // `req.cookies` is already percent-decoded by Next.
   const raw = req.cookies.get(UI_COOKIE_NAME)?.value;
@@ -131,7 +131,7 @@ async function handler(req: NextRequest): Promise<Response> {
   if (!html) {
     // The bundle has not been published into this container. Log the
     // detail; tell the client nothing about paths or build commands
-    // (CLAUDE.md §6). In a real deployment the prebuild guard makes this
+    // (root AGENTS.md §6). In a real deployment the prebuild guard makes this
     // unreachable — it is here for local dev before a first build.
     console.error(
       `[mobile] no shell variants found in ${SHELL_DIR}. ` +

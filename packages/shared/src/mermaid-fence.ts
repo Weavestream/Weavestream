@@ -68,7 +68,7 @@ export interface HastNodeLike {
  *
  * A pure function so the routing rules are testable without rendering,
  * and shared so `apps/web` and `apps/mobile` cannot drift — they had
- * byte-identical copies of this, which CLAUDE.md's "logic shared between
+ * byte-identical copies of this, which AGENTS.md's "logic shared between
  * apps belongs in packages/shared" rule exists to prevent.
  *
  * Reads only the hast tree react-markdown built, never raw HTML, so the

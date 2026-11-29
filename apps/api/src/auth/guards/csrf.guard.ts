@@ -32,7 +32,7 @@ export class CsrfGuard implements CanActivate {
     // it — so the double-submit check has nothing to protect here and would
     // only make every programmatic client fetch a token it cannot use.
     // Keyed off the principal AuthGuard already established, never off a
-    // client-supplied header (CLAUDE.md §1).
+    // client-supplied header (AGENTS.md §1).
     if (isProgrammatic((req as Request & { user?: AuthedUser }).user)) return true;
 
     const skip = this.reflector.getAllAndOverride<boolean>(SKIP_CSRF_KEY, [

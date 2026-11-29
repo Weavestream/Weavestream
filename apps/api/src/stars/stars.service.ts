@@ -105,7 +105,7 @@ export class StarsService {
       this.prisma.starredPassword.findMany({
         // Entries the actor can no longer open (own allow-list or the global
         // password access policy) never load, so a star made earlier cannot
-        // keep showing the name (CLAUDE.md §1: filter in the query).
+        // keep showing the name (AGENTS.md §1: filter in the query).
         where: { userId: actor.id, password: passwordReadWhereFor(actor) },
         orderBy: { createdAt: 'desc' },
         select: {

@@ -54,7 +54,7 @@ export class FoldersService {
    * non-archived `visibleToClients` article, plus their ancestor chain
    * (so a visible leaf stays reachable in the tree). Everything else —
    * internal-only branches included — must stay invisible: folder *names*
-   * and counts are themselves information (CLAUDE.md §1), and before this
+   * and counts are themselves information (AGENTS.md §1), and before this
    * helper the tree endpoint handed a client user the full internal
    * taxonomy.
    *
@@ -147,7 +147,7 @@ export class FoldersService {
     // Same client-visibility rule as tree(): a folder with no visible
     // article anywhere in its subtree does not exist for a CLIENT_USER.
     // The allowlist is computed BEFORE any row is read and folded into
-    // the read's own WHERE (authorization at the query layer, CLAUDE.md
+    // the read's own WHERE (authorization at the query layer, AGENTS.md
     // §1) — so for a client user, a hidden folder and a nonexistent one
     // take the identical path: CTE, then a findFirst that returns null.
     // Checking after the read would both fetch an unauthorized row and

@@ -546,7 +546,7 @@ export class ChatToolCallService {
   /**
    * The recovered article's CURRENT title, read through the row-level
    * visibility predicate ordinary article reads apply — the filter is a
-   * WHERE clause, never a post-fetch check (CLAUDE.md §1), so a row this
+   * WHERE clause, never a post-fetch check (AGENTS.md §1), so a row this
    * actor may not read is never fetched in the first place. Null when
    * the row does not match, whereupon callers report the title the actor
    * themselves confirmed.
@@ -739,7 +739,7 @@ export class ChatToolCallService {
    * Ownership-constrained claim: one statement carries the lock AND the
    * query-layer authorization (message + conversation + owning user), so
    * a caller who guesses a foreign message UUID matches zero rows and
-   * acquires nothing (CLAUDE.md §1 — never lock before authorizing).
+   * acquires nothing (AGENTS.md §1 — never lock before authorizing).
    * `FOR UPDATE OF m` locks only the message row; the conversation row
    * stays unlocked so unrelated messages' settles don't serialize.
    */

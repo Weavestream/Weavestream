@@ -95,7 +95,7 @@ export const ADMIN_API_KEY_DEFAULT_PAGE_SIZE = 50;
 
 /**
  * Creation response. `token` is delivered exactly once and is unrecoverable
- * afterwards — permitted under the one-time-delivery carve-out in CLAUDE.md §2
+ * afterwards — permitted under the one-time-delivery carve-out in AGENTS.md §2
  * (server-generated for this authorized request, never reflected from the
  * request body, never logged, and the mint is audited by id rather than value).
  */

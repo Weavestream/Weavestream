@@ -6,7 +6,7 @@ import type { AuthedUser } from '../common/current-user.decorator.js';
  * layout read paths.
  *
  * The authoritative filter is the Prisma relation `WHERE` inside
- * `fieldsInclude` (CLAUDE.md §1 — authorization at the query layer), so
+ * `fieldsInclude` (AGENTS.md §1 — authorization at the query layer), so
  * the first assertions here are on the *query arguments*, not on the
  * serialized output. The serializer repeats the filter as
  * defense-in-depth; the last case proves that a row slipping past the

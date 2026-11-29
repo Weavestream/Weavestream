@@ -9,7 +9,7 @@ import { Icon, type IconName } from './Icon';
  * Mobile's own primitives, built against the design handoff's spec
  * tables (`Build_Plan/Mobile/design_handoff_weavestream_mobile/README.md`).
  *
- * Two standing rules, both from CLAUDE.md:
+ * Two standing rules, both from AGENTS.md:
  *
  *  - **Nothing here may come from `apps/web`.** Desktop's radii are
  *    3–8px against mobile's 9–30px, and its icons are drawn for a 16px

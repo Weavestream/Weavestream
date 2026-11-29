@@ -278,7 +278,7 @@ export class MeService {
         // The opaque session row id (not a bearer credential — clients
         // present a signed JWT / hashed refresh token, never this uuid)
         // pinpoints which session is grinding, so an admin can revoke
-        // exactly the compromised cookie. See §2 note in CLAUDE.md.
+        // exactly the compromised cookie. See §2 note in AGENTS.md.
         after: { sessionId: actor.sessionId, failureCount: failureCount ?? null },
       });
       // The `code` is what lets a client tell THIS 401 apart from the

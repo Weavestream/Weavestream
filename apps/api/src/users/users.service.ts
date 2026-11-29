@@ -24,7 +24,7 @@ import {
 /**
  * The user fields an admin route may return. An explicit allowlist, applied
  * at the query: `passwordHash` and `mfaSecretEncrypted` are never selected,
- * so a new secret column cannot leak by default (CLAUDE.md §2).
+ * so a new secret column cannot leak by default (AGENTS.md §2).
  */
 const ADMIN_USER_SELECT = {
   id: true,
@@ -485,7 +485,7 @@ export class UsersService {
         timezone: updated.timezone,
         globalAccess: updated.globalAccess,
         platformCapabilities: updated.platformCapabilities,
-        // By reference: counts only (CLAUDE.md §2).
+        // By reference: counts only (AGENTS.md §2).
         ...(revoked
           ? {
               apiKeysRevoked: revoked.apiKeys,

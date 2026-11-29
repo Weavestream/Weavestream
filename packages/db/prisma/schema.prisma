@@ -469,7 +469,7 @@ model Session {
 ///
 /// Storage: `tokenHash` is a SHA-256 of the 32-byte random secret, not an
 /// Argon2 hash. That is deliberate and is *not* a violation of the
-/// password-hashing rule in CLAUDE.md §2 — a password is low-entropy and
+/// password-hashing rule in AGENTS.md §2 — a password is low-entropy and
 /// needs a slow KDF to survive offline cracking, whereas this secret is
 /// 256 bits of CSPRNG output with no guessable structure, so a fast digest
 /// is preimage-safe. It also has to be verified on *every* request, where
@@ -1227,7 +1227,7 @@ model AiSetting {
   // "Use AI to create auto summaries" (Phase 4). Deliberately a SEPARATE
   // explicit opt-in from `enabled`, default false: auto-summarization
   // proactively sends article titles+content to the configured endpoint
-  // on every edit — a new data-class egress under CLAUDE.md §7 that an
+  // on every edit — a new data-class egress under AGENTS.md §7 that an
   // existing install upgrading with AI already on must never start
   // silently. The settings UI carries the disclosure.
   autoSummaries       Boolean  @default(false) @map("auto_summaries")

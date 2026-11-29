@@ -171,7 +171,7 @@ export class AuthGuard implements CanActivate {
       role: user.role,
       globalAccess: user.globalAccess ?? null,
       platformCapabilities: user.platformCapabilities ?? [],
-      // An opaque correlation handle, never a credential (CLAUDE.md §2).
+      // An opaque correlation handle, never a credential (AGENTS.md §2).
       // Nothing writes a step-up marker under it, so step-up routes refuse.
       sessionId: connection.id,
       mfaEnforcementCompletedAt: user.mfaEnforcementCompletedAt,
@@ -197,7 +197,7 @@ export class AuthGuard implements CanActivate {
    *    uses it to keep tokens out of session/MFA/password surfaces, and
    *    `CsrfGuard` uses it to skip a check that only defends cookie auth.
    *  - `sessionId` is set to the key's id. It is an opaque correlation handle
-   *    (see the CLAUDE.md §2 clarification — a Session row id is not a
+   *    (see the AGENTS.md §2 clarification — a Session row id is not a
    *    credential), so audit rows stay attributable. Nothing ever writes a
    *    step-up marker under it, so `StepUpGuard` refuses every
    *    `@RequireStepUp()` route to a token. Password reveal is NOT one of
@@ -241,7 +241,7 @@ export class AuthGuard implements CanActivate {
 
     // Bookkeeping only — a failed write must not fail an authenticated
     // request, so this is intentionally not awaited and swallows its own
-    // rejection (CLAUDE.md §6: the empty catch is explained, not silent).
+    // rejection (AGENTS.md §6: the empty catch is explained, not silent).
     void this.apiKeys.touch(key).catch(() => {
       /* lastUsedAt is advisory; losing one update is not worth a 500. */
     });

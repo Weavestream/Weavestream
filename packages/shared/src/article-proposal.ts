@@ -7,7 +7,7 @@ import { tiptapDocToMarkdown } from './tiptap-markdown.js';
  * here is DOM-free presentation LOGIC — the diff/preview rendering
  * itself stays per-app. Promoted from
  * `apps/web/src/components/chat-panel/` so both clients run one
- * lifecycle ladder instead of drifting copies (CLAUDE.md: never copy a
+ * lifecycle ladder instead of drifting copies (AGENTS.md: never copy a
  * helper across app boundaries).
  */
 

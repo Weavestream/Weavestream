@@ -81,7 +81,7 @@ export class AssetsController {
   /**
    * The route decorator covers the *source* company (from the URL). The
    * target arrives in the body, so it is authorised here, explicitly, on
-   * every call (CLAUDE.md §1): `asset.write` on the target, plus
+   * every call (AGENTS.md §1): `asset.write` on the target, plus
    * `asset.archive` on the source when the copy is a move.
    */
   private async assertCanClone(

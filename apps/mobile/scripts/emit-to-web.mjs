@@ -378,7 +378,7 @@ async function main() {
 
   /**
    * Build-time codegen from compile-time enums. NOT per-request
-   * substitution of request data into HTML (CLAUDE.md §3).
+   * substitution of request data into HTML (AGENTS.md §3).
    *
    * `data-theme` gets the *resolved* theme (system stamps dark,
    * mirroring `resolveSsrTheme`); the token stylesheets' media blocks

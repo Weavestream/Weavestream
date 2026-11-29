@@ -30,7 +30,7 @@ import {
  * `apiFetch` calls owned by their hooks — secret-bearing responses
  * never enter the query cache. The detail response (decrypted notes)
  * is cached in memory only; there is no persister in this app and none
- * may be added (CLAUDE.md).
+ * may be added (AGENTS.md).
  */
 
 export const passwordKeys = {

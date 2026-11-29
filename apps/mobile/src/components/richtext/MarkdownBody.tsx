@@ -13,7 +13,7 @@ import { MermaidBlock } from './MermaidBlock';
  * identically.
  *
  * **Never add `rehype-raw`.** react-markdown drops raw-HTML nodes by
- * default, which is the neutralization CLAUDE.md §3 requires of stored
+ * default, which is the neutralization AGENTS.md §3 requires of stored
  * article content; enabling passthrough turns every runbook into an
  * XSS vector. The MarkdownBody tests lock this in.
  *

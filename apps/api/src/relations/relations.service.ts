@@ -536,7 +536,7 @@ export class RelationsService implements RelationPort {
    */
   async listRelated(input: ListRelatedInput): Promise<ListRelatedResult> {
     // The links of a password entry the actor cannot open are hidden too:
-    // knowing the entry's id is not authorization (CLAUDE.md §1). 404, not
+    // knowing the entry's id is not authorization (AGENTS.md §1). 404, not
     // 403, so the response does not confirm that the entry exists.
     if (input.entityType === 'password') {
       const source = await this.prisma.password.findFirst({

@@ -7,7 +7,7 @@ import { inferMime } from './upload-client.js';
  * visibility; on web it gates drops, which bypass the picker entirely.
  *
  * Promoted out of `apps/mobile/src/features/assets/` in Phase 5a
- * (CLAUDE.md: shared logic lives here, never copied across app
+ * (AGENTS.md: shared logic lives here, never copied across app
  * boundaries) so the web dropzone runs the identical matcher.
  *
  * Handles all three HTML accept token forms, normalized for case and

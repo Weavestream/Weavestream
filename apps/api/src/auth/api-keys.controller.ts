@@ -25,7 +25,7 @@ import { requestMetaOf as meta } from '../common/request-meta.js';
  *
  * Every route is scoped to the *acting* user. No `userId` is ever accepted
  * from the client and there is no path by which one user reads or revokes
- * another's keys (CLAUDE.md §1).
+ * another's keys (AGENTS.md §1).
  *
  * `AuthedOnly` rather than a permission: managing your own credentials is not
  * a privileged capability, and gating it would mean a CONTRACTOR could never

@@ -6,7 +6,7 @@ import { useOrgScope } from './org-scope';
  * The current viewer's effective access to the current org, for hiding
  * unreachable controls — and nothing more. The server re-derives
  * authorization from the session on every request and will 403 anything
- * stale (CLAUDE.md §1); rendering a control this hook would hide changes
+ * stale (AGENTS.md §1); rendering a control this hook would hide changes
  * what's tappable, never what's permitted.
  *
  * `isClientUser` is separate from `canWrite` deliberately: a CLIENT_USER

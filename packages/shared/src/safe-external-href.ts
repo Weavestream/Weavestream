@@ -5,7 +5,7 @@
  * Legacy/imported URL-ish values can still contain arbitrary strings; current
  * password and asset writes validate them, but this rendering boundary remains
  * defense in depth for existing data. Three
- * failure modes make a raw `<a href={value}>` wrong (CLAUDE.md §3):
+ * failure modes make a raw `<a href={value}>` wrong (AGENTS.md §3):
  *
  *  - A scheme-less value (`portal.example.com`) is resolved as a
  *    *relative* path, silently navigating inside the app.

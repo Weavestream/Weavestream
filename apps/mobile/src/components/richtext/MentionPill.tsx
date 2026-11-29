@@ -13,7 +13,7 @@ const KIND_ICON: Record<string, IconName> = {
  * carries `title` where mention carries `label`.
  *
  * **Deliberately inert in v1.** A navigable pill inline in prose cannot
- * meet the 44pt tap-target rule (CLAUDE.md) at prose line-height, and
+ * meet the 44pt tap-target rule (AGENTS.md) at prose line-height, and
  * shrinking the rule for it would make the one sub-44pt tappable thing
  * on the screen the one embedded in a wall of text. The Related section
  * below the body provides full-height navigable rows to the same
