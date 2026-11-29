@@ -29,6 +29,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 - **Saving a password no longer lists notes as changed every time.** A field is flagged as changed only when its value differs, so unchanged notes, password or TOTP no longer create a change entry. So that saving can never confirm a guessed secret, a re-sent password or TOTP secret still counts as changed on credentials that require a reason to view, and for API keys and MCP connections without reveal access. Versions saved before this release keep the change markers they were recorded with.
 - **Changing a password's name, username or URL now updates its strength score.** The score checks whether the password contains those values, so it went stale when only they changed.
 
+### Security
+
+- **New sign-in password hashes use the standard Argon2 parameter order.** The `argon2` library is updated from 0.45.1 to 0.45.2, which npm marks as the fix for a hash-encoding bug. Version 0.45.1 wrote the cost settings as `m=…,p=…,t=…` instead of the order the Argon2 hash format requires (`m=…,t=…,p=…`). The hash itself was never wrong, so every existing password keeps working and nobody needs to reset or sign in again.
+
 ## [1.13.2] - 2026-11-16
 
 ### Added

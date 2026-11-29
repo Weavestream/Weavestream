@@ -8,6 +8,34 @@ function makeService() {
   return new PasswordService(env as never);
 }
 
+describe('PasswordService.hash / verify', () => {
+  // Made by argon2@0.45.1, which wrote the PHC parameters as m,p,t (fixed in
+  // 0.45.2). Hashes stored before that upgrade must keep verifying.
+  const LEGACY_ORDER_HASH =
+    '$argon2id$v=19$m=16384,p=1,t=2$NxiklL7oBxGwjaoXjPfITg$/WNONDpmV/w06j/bNABNC/Q8JxKF5WKCwHy9uXk1bBY';
+
+  it('writes argon2id with the PHC parameter order m,t,p', async () => {
+    const hash = await makeService().hash('order-check');
+
+    expect(hash).toMatch(/^\$argon2id\$v=19\$m=16384,t=2,p=1\$/);
+  });
+
+  it('round-trips a new hash and rejects a wrong password', async () => {
+    const svc = makeService();
+    const hash = await svc.hash('round-trip');
+
+    await expect(svc.verify(hash, 'round-trip')).resolves.toBe(true);
+    await expect(svc.verify(hash, 'round-trip!')).resolves.toBe(false);
+  });
+
+  it('still verifies a hash stored with the legacy m,p,t parameter order', async () => {
+    const svc = makeService();
+
+    await expect(svc.verify(LEGACY_ORDER_HASH, 'legacy-order-fixture')).resolves.toBe(true);
+    await expect(svc.verify(LEGACY_ORDER_HASH, 'wrong-guess')).resolves.toBe(false);
+  });
+});
+
 describe('PasswordService.dummyHash (WS-025)', () => {
   it('memoizes: repeated calls return the same promise and hash only once', async () => {
     const svc = makeService();
