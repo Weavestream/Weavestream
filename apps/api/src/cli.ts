@@ -15,6 +15,8 @@ import {
   passwordVaultAad,
 } from './crypto/secret-encryption.service.js';
 import { lockUserForAuthorityChange, revokeDelegatedAccessForUser } from './auth/revoke-api-keys.js';
+import { pruneAssetVersions } from './assets/asset-versions-retention.js';
+import { AUDIT_ACTIONS } from './audit/audit-actions.js';
 
 async function bootstrap() {
   const app = await NestFactory.createApplicationContext(AppModule, { bufferLogs: true });
@@ -53,6 +55,9 @@ async function bootstrap() {
       case 'reencrypt-passwords':
         await reencryptPasswords(prisma, app.get(SecretEncryptionService), audit, rest);
         break;
+      case 'prune-asset-versions':
+        await pruneAssetVersionsCommand(prisma, audit, rest);
+        break;
       default:
         printUsage();
         process.exit(cmd ? 1 : 0);
@@ -86,6 +91,11 @@ Commands:
                                  default pass upgrades legacy pre-AAD blobs to the
                                  record-bound format); pass --force to re-wrap
                                  regardless.
+  prune-asset-versions --older-than-days=<n> [--apply]
+                                 Delete asset version history older than n days
+                                 (1-3650). The first and latest version of every
+                                 asset are always kept. Dry run unless --apply.
+                                 Schedule it (cron) for a retention window.
 `);
 }
 
@@ -96,6 +106,68 @@ function parseFlag(args: string[], name: string): string | undefined {
   if (i >= 0 && i + 1 < args.length) return args[i + 1];
   return undefined;
 }
+
+async function pruneAssetVersionsCommand(
+  prisma: PrismaService,
+  audit: AuditLogService,
+  args: string[],
+): Promise<void> {
+  const raw = parseFlag(args, 'older-than-days');
+  const days = raw === undefined ? NaN : Number(raw);
+  if (!Number.isInteger(days)) {
+    console.error('prune-asset-versions needs --older-than-days=<whole number of days>.');
+    process.exit(1);
+  }
+  const apply = args.includes('--apply');
+  if (!apply) {
+    const dry = await pruneAssetVersions(prisma, { olderThanDays: days, dryRun: true });
+    console.log(
+      `Dry run: ${dry.eligible} asset versions created before ${dry.cutoff.toISOString()} would be deleted. Re-run with --apply.`,
+    );
+    return;
+  }
+  // Bounded batches, each committed with its own audit row: a large backlog
+  // makes steady progress instead of one long transaction that times out
+  // and rolls back, and a deletion is never permanent without its record.
+  const now = new Date();
+  let total = 0;
+  let cutoff = now;
+  for (;;) {
+    const r = await prisma.$transaction(async (tx) => {
+      const batch = await pruneAssetVersions(tx, {
+        olderThanDays: days,
+        dryRun: false,
+        now,
+        limit: PRUNE_BATCH_SIZE,
+      });
+      if (batch.deleted > 0) {
+        await audit.logWithClient(tx, {
+          actorId: null,
+          action: AUDIT_ACTIONS.asset.versionsPruned,
+          entityType: 'Asset',
+          entityId: null,
+          ip: 'cli',
+          userAgent: 'cli',
+          before: null,
+          after: { olderThanDays: days, cutoff: batch.cutoff.toISOString(), deleted: batch.deleted },
+        });
+      }
+      return batch;
+    });
+    total += r.deleted;
+    cutoff = r.cutoff;
+    // Stop only when the scan finds nothing: a concurrent delete (the
+    // per-asset cap, another prune) can make a batch delete fewer rows, or
+    // none, while eligible rows remain.
+    if (r.eligible === 0) break;
+  }
+  console.log(
+    `Deleted ${total} asset versions created before ${cutoff.toISOString()} (first and latest of each asset kept).`,
+  );
+}
+
+/** Rows per prune transaction (see `pruneAssetVersionsCommand`). */
+const PRUNE_BATCH_SIZE = 2000;
 
 async function createAdmin(
   prisma: PrismaService,

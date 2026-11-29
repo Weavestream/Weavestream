@@ -31,7 +31,7 @@ import type { FileFieldEntry } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
-import { AuditLogService, type AuditEntry } from '../audit/audit.service.js';
+import { AuditLogService, type AuditEntry, type PersistedAuditEntry } from '../audit/audit.service.js';
 import { FieldTypesRegistry } from '../field-types/field-types.registry.js';
 import { choices as choiceOptions } from '../field-types/strategies/choice.strategy.js';
 import { escapeLikePattern } from '../common/like-pattern.js';
@@ -44,6 +44,17 @@ import { PasswordsService } from '../passwords/passwords.service.js';
 import { StarsService } from '../stars/stars.service.js';
 import { TagsService } from '../tags/tags.service.js';
 import { buildAssetZodSchema } from './build-asset-schema.js';
+import {
+  buildAssetSnapshot,
+  lockAndSnapshotAsset,
+  projectVersionDetail,
+  projectVersionSummary,
+  readableFieldsFor,
+  restoreChangeReason,
+  recordAssetVersion,
+  sameAssetValue,
+  type StoredAssetVersion,
+} from './asset-versions.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { INTEGRATION_WRITE_ACTOR } from '../common/integration-write-actor.js';
 import { expandMatchValueVariants } from '../integrations/match-resolver.service.js';
@@ -65,6 +76,12 @@ export interface AuditMeta {
 export function assetFieldChecksum(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex');
 }
+
+/** `changeReason` on versions written by reconstruction/sync. */
+const INTEGRATION_VERSION_REASON = {
+  created: 'initial version (integration sync)',
+  updated: 'integration sync',
+} as const;
 
 export function classifyIntegrationAssetChange(input: {
   exists: boolean;
@@ -502,6 +519,79 @@ function searchTerms(q: string | string[] | undefined): string[] {
     terms.push(term);
   }
   return terms;
+}
+
+/**
+ * The names a value can have been derived as: the first 200 code points
+ * (current, and what Postgres `left()` counts), then the first 200 UTF-16
+ * units that earlier releases cut, where a split pair was stored as U+FFFD.
+ * Redaction matches both, so a live name from before this release that a
+ * version captured is erased with its value.
+ */
+function namePrefixes(v: string): string[] {
+  const current = Array.from(v).slice(0, 200).join('');
+  const legacy = v
+    .slice(0, 200)
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+  return legacy === current ? [current] : [current, legacy];
+}
+
+/**
+ * Every asset name a primary-field value can have produced: the derivation
+ * `derivePrimaryName` applies now, plus the legacy string cut. Redaction
+ * reads the value as typed JSON and runs it through this, so a number is
+ * matched as JavaScript wrote it (`1e-7`), not as Postgres prints it.
+ */
+function derivedNames(v: unknown): string[] {
+  if (typeof v === 'string') return namePrefixes(v);
+  if (typeof v === 'number' || typeof v === 'boolean') return [String(v)];
+  return [];
+}
+
+/** Referenced ids in a restore, each with the name of its field. */
+interface RestoreReferences {
+  uploads: Map<string, string>;
+  tags: Map<string, string>;
+  assets: Map<string, string>;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Record the uploads, tags and assets a restored value points at. */
+function collectReferences(
+  refs: RestoreReferences,
+  field: { fieldType: string; name: string },
+  value: unknown,
+): void {
+  const list = Array.isArray(value) ? value : value != null ? [value] : [];
+  for (const v of list) {
+    if (field.fieldType === 'FILE') {
+      const uploadId = v && typeof v === 'object' ? (v as FileFieldEntry).uploadId : undefined;
+      if (typeof uploadId === 'string' && UUID_RE.test(uploadId)) refs.uploads.set(uploadId, field.name);
+    } else if (field.fieldType === 'TAGS') {
+      // Legacy non-UUID values are dropped on read anyway (`validTagIds`).
+      if (typeof v === 'string' && UUID_RE.test(v)) refs.tags.set(v, field.name);
+    } else if (field.fieldType === 'ASSET_REFERENCE') {
+      if (typeof v === 'string' && UUID_RE.test(v)) refs.assets.set(v, field.name);
+    }
+  }
+}
+
+interface UpdateOptions {
+  changeReason?: string;
+  /**
+   * Store exactly this name: not trimmed, not derived from the primary
+   * field. A restore uses it to keep (or bring back) a stored name as it is.
+   */
+  exactName?: string;
+  /** Set by `restoreVersion`: audit `asset.version.restored` in the same transaction. */
+  restore?: { fromVersion: number; fields?: string[] };
+  /**
+   * Slug → the field id the caller resolved it to. The write re-reads the
+   * layout, so a field archived and replaced under the same slug in between
+   * would otherwise receive a value meant for the old one: refuse instead.
+   */
+  fieldIds?: Record<string, string>;
 }
 
 @Injectable()
@@ -992,6 +1082,13 @@ export class AssetsService {
       // only becomes discoverable after its field values are visible
       // to the rest of the app.
       await this.searchIndex.upsertAsset(tx, created.id, companyId);
+      // Version 1 ("initial version"), same transaction as the write.
+      await recordAssetVersion(tx, {
+        companyId,
+        assetId: created.id,
+        previous: null,
+        changedBy: actor.id,
+      });
 
       return created;
     });
@@ -1022,10 +1119,42 @@ export class AssetsService {
     id: string,
     input: UpdateAssetInput,
     meta: AuditMeta,
-    /** Run the write in the caller's transaction (it holds a lock the write must not outlive). */
-    client?: Prisma.TransactionClient,
   ): Promise<SerializedAsset> {
-    const existing = await this.prisma.asset.findFirst({
+    await this.applyUpdate(actor, companyId, id, input, meta);
+    return this.get(actor, companyId, id);
+  }
+
+  /**
+   * The same write inside the caller's transaction (it holds a lock the write
+   * must not outlive). Every read goes through `tx`, so the write needs no
+   * second pool connection while the lock is held; the caller reads the
+   * result after its commit.
+   */
+  async updateWithin(
+    tx: Prisma.TransactionClient,
+    actor: AuthedUser,
+    companyId: string,
+    id: string,
+    input: UpdateAssetInput,
+    meta: AuditMeta,
+    options?: UpdateOptions,
+  ): Promise<PersistedAuditEntry> {
+    // The `asset.update` row, written in `tx`. Its hooks (alerts) have not
+    // run: the caller passes it to `audit.dispatch` after the commit.
+    return (await this.applyUpdate(actor, companyId, id, input, meta, tx, options))!;
+  }
+
+  private async applyUpdate(
+    actor: AuthedUser,
+    companyId: string,
+    id: string,
+    input: UpdateAssetInput,
+    meta: AuditMeta,
+    client?: Prisma.TransactionClient,
+    options?: UpdateOptions,
+  ): Promise<PersistedAuditEntry | null> {
+    const db = client ?? this.prisma;
+    const existing = await db.asset.findFirst({
       where: { id, companyId },
       include: {
         assetLayout: { include: { fields: { orderBy: { position: 'asc' } } } },
@@ -1037,10 +1166,16 @@ export class AssetsService {
       throw new BadRequestException('Cannot edit an archived asset — restore it first.');
 
     const layout = existing.assetLayout;
+    for (const [slug, fieldId] of Object.entries(options?.fieldIds ?? {})) {
+      const live = layout.fields.find((f) => f.slug === slug && f.archivedAt === null);
+      if (live?.id !== fieldId) {
+        throw new ConflictException('The layout changed while restoring. Reload and try again.');
+      }
+    }
     const incoming = input.fieldValues ?? {};
     const validated = this.validateValues(layout, incoming, actor.role, 'update');
 
-    await this.assertUniqueValues(layout, companyId, validated, id);
+    await this.assertUniqueValues(layout, companyId, validated, id, db);
 
     // The identity pair this update would leave on the row. A
     // source-only change (external_source moves while external_id is
@@ -1056,7 +1191,7 @@ export class AssetsService {
       nextExternalId !== null &&
       (input.externalId !== undefined || input.externalSource !== undefined)
     ) {
-      await this.assertExternalIdFree(companyId, nextExternalId, nextExternalSource, id);
+      await this.assertExternalIdFree(companyId, nextExternalId, nextExternalSource, id, db);
     }
 
     const primaryField = layout.fields.find((f) => f.isPrimary && f.archivedAt === null);
@@ -1065,10 +1200,11 @@ export class AssetsService {
       ...validated,
     };
     const nextName =
-      input.name?.trim() ||
+      options?.exactName ??
+      (input.name?.trim() ||
       (primaryField && mergedForName[primaryField.slug] != null
         ? this.derivePrimaryName(layout, primaryField, mergedForName)
-        : existing.name);
+        : existing.name));
 
     const before = {
       name: existing.name,
@@ -1080,6 +1216,11 @@ export class AssetsService {
     const runTransaction = <T>(callback: (tx: Prisma.TransactionClient) => Promise<T>) =>
       client ? callback(client) : this.prisma.$transaction(callback);
     await runTransaction(async (tx) => {
+      // Lock the row, then take the "before" state for the version diff
+      // here, inside the transaction, so a concurrent editor's committed
+      // change is what we diff against (never a stale pre-read).
+      const previousState = await lockAndSnapshotAsset(tx, companyId, id);
+      if (!previousState) throw new NotFoundException();
       // `updateMany` lets us carry `companyId` in the `where` clause so
       // the tenant-scope middleware can verify the write is in-scope.
       // Plain `update` requires a unique `where`, which would only
@@ -1114,6 +1255,32 @@ export class AssetsService {
       // updated field values and name surface in the next search
       // query. Same-tx so a rollback cleans both sides up together.
       await this.searchIndex.upsertAsset(tx, id, companyId);
+      // A version row only when the normalised state truly changed.
+      const recorded = await recordAssetVersion(tx, {
+        companyId,
+        assetId: id,
+        previous: previousState,
+        changedBy: actor.id,
+        changeReason: options?.changeReason ?? null,
+      });
+      // The restore audit row commits with the version it describes, and
+      // only exists when a version was actually recorded.
+      if (recorded && options?.restore) {
+        await this.audit.logWithClient(tx, {
+          actorId: actor.id,
+          action: AUDIT_ACTIONS.asset.versionRestored,
+          entityType: 'Asset',
+          entityId: id,
+          companyId,
+          ip: meta.ip,
+          userAgent: meta.userAgent,
+          before: null,
+          // Field NAMES only (staff-readable audit), never values.
+          after: options.restore.fields
+            ? { fromVersion: options.restore.fromVersion, fields: options.restore.fields }
+            : { fromVersion: options.restore.fromVersion },
+        });
+      }
     });
 
     const entry: AuditEntry = {
@@ -1139,9 +1306,440 @@ export class AssetsService {
     };
     // A caller transaction owns the commit: the row goes in with it, so a
     // rollback leaves no audit of a write that never happened.
-    await (client ? this.audit.logWithClient(client, entry) : this.audit.log(entry));
+    if (client) return this.audit.logWithClient(client, entry);
+    await this.audit.log(entry);
+    return null;
+  }
 
+  // --------------------------------------------------------------------
+  // Version history (migration 0098)
+  // --------------------------------------------------------------------
+
+  private async loadVersionContext(companyId: string, id: string) {
+    const asset = await this.prisma.asset.findFirst({
+      where: { id, companyId },
+      select: { id: true, assetLayout: { select: { fields: { orderBy: { position: 'asc' } } } } },
+    });
+    if (!asset) throw new NotFoundException();
+    return asset.assetLayout.fields;
+  }
+
+  private async versionAuthorNames(userIds: Array<string | null>): Promise<Map<string, string>> {
+    const ids = Array.from(new Set(userIds.filter((u): u is string => u !== null)));
+    if (ids.length === 0) return new Map();
+    const users = await this.prisma.user.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true },
+    });
+    return new Map(users.map((u) => [u.id, u.name] as const));
+  }
+
+  /**
+   * Lightweight edit history, newest first, keyset-paginated on the
+   * version number (`cursor` = last version of the previous page). Rows
+   * carry no captured values (see `getVersion`). Same authorisation as
+   * reading the asset (route: `asset.read`; the asset is looked up by
+   * `{ id, companyId }` so a foreign id is a 404). Client users never get
+   * author names or free-text reasons, and only see readable fields.
+   */
+  async listVersions(
+    actor: AuthedUser,
+    companyId: string,
+    id: string,
+    page: { limit: number; cursor?: number } = { limit: 20 },
+  ): Promise<{
+    fields: Array<{
+      id: string;
+      name: string;
+      fieldType: FieldType;
+      options: Record<string, unknown>;
+    }>;
+    items: Array<ReturnType<typeof projectVersionSummary>>;
+    nextCursor: number | null;
+  }> {
+    const layoutFields = await this.loadVersionContext(companyId, id);
+    const limit = Math.min(Math.max(Math.trunc(page.limit) || 20, 1), 100);
+    const rows = await this.prisma.assetVersion.findMany({
+      where: {
+        assetId: id,
+        companyId,
+        ...(page.cursor !== undefined ? { version: { lt: page.cursor } } : {}),
+      },
+      select: {
+        version: true,
+        changedFields: true,
+        changedBy: true,
+        changeReason: true,
+        redactedAt: true,
+        redactedFields: true,
+        createdAt: true,
+      },
+      orderBy: { version: 'desc' },
+      take: limit + 1,
+    });
+    const pageRows = rows.slice(0, limit);
+    const nameById =
+      actor.role === 'CLIENT_USER'
+        ? new Map<string, string>()
+        : await this.versionAuthorNames(pageRows.map((r) => r.changedBy));
+    return {
+      fields: readableFieldsFor(layoutFields, actor.role).map((f) => ({
+        id: f.id,
+        name: f.name,
+        fieldType: f.fieldType,
+        options: (f.options ?? {}) as Record<string, unknown>,
+      })),
+      items: pageRows.map((r) => projectVersionSummary(r, layoutFields, actor.role, nameById)),
+      nextCursor: rows.length > limit ? pageRows[pageRows.length - 1]!.version : null,
+    };
+  }
+
+  /**
+   * One version with its captured values, plus the state of the version
+   * right before it (for "was: ..."), under the same projection rules as
+   * the list. 404 for an unknown asset/version or another company.
+   */
+  async getVersion(
+    actor: AuthedUser,
+    companyId: string,
+    id: string,
+    version: number,
+  ): Promise<ReturnType<typeof projectVersionDetail>> {
+    if (!Number.isInteger(version) || version < 1 || version > 2_147_483_647) {
+      throw new NotFoundException('version not found');
+    }
+    // The versions first, the field visibility after: a field hidden while
+    // this request runs is then hidden for every value it returns, including
+    // a value saved after the change. (Both reads are scoped to the company.)
+    const row = await this.prisma.assetVersion.findFirst({
+      where: { assetId: id, companyId, version },
+    });
+    // Only the version right before: after a prune the nearest retained one
+    // is not what this edit changed from, so a gap shows no "was".
+    const previous = row
+      ? await this.prisma.assetVersion.findFirst({
+          where: { assetId: id, companyId, version: version - 1 },
+        })
+      : null;
+    const layoutFields = await this.loadVersionContext(companyId, id);
+    if (!row) throw new NotFoundException('version not found');
+    const nameById =
+      actor.role === 'CLIENT_USER'
+        ? new Map<string, string>()
+        : await this.versionAuthorNames([row.changedBy]);
+    return projectVersionDetail(
+      row as StoredAssetVersion,
+      previous as StoredAssetVersion | null,
+      layoutFields,
+      actor.role,
+      nameById,
+    );
+  }
+
+  /**
+   * Erasure path for history (route: `asset.purge` + step-up + interactive
+   * only). `fieldId` blanks that field's value in ALL versions of the asset;
+   * `version` blanks every captured value of that one version; both blank
+   * that field in that version only; a name equal to the scrubbed value
+   * (derived from the primary field) is blanked with it. A whole-version
+   * redaction also blanks the name and the integration identity. Rows and
+   * numbers stay, marked redacted. Does NOT touch the live value, audit
+   * rows or backups.
+   * Raw SQL because Prisma cannot delete a JSON key; every statement
+   * carries `company_id` in its WHERE (the tenant middleware cannot see
+   * raw queries). Audit holds ids and counts only, in the same transaction.
+   */
+  async redactVersions(
+    actor: AuthedUser,
+    companyId: string,
+    id: string,
+    input: { fieldId?: string; version?: number },
+    meta: AuditMeta,
+  ): Promise<{ versionsRedacted: number }> {
+    if (input.fieldId === undefined && input.version === undefined) {
+      throw new BadRequestException('Provide fieldId, version, or both.');
+    }
+    const layoutFields = await this.loadVersionContext(companyId, id);
+    // Retired fields stay in the layout (archived), which is exactly when an
+    // operator needs to scrub them; an id that is not on this layout is a typo.
+    if (input.fieldId !== undefined && !layoutFields.some((f) => f.id === input.fieldId)) {
+      throw new NotFoundException('field not found');
+    }
+    if (input.version !== undefined) {
+      const exists = await this.prisma.assetVersion.findFirst({
+        where: { assetId: id, companyId, version: input.version },
+        select: { version: true },
+      });
+      if (!exists) throw new NotFoundException('version not found');
+    }
+
+    const count = await this.prisma.$transaction(async (tx) => {
+      // The same row lock every edit and restore takes, so a restore that
+      // already read a version cannot write a value this scrubs back.
+      if (!(await lockAndSnapshotAsset(tx, companyId, id))) throw new NotFoundException();
+      let affected: number;
+      let namesRedacted = 0;
+      if (input.fieldId !== undefined) {
+        const fieldId = input.fieldId;
+        const versionFilter =
+          input.version !== undefined
+            ? Prisma.sql`AND version = ${input.version}`
+            : Prisma.empty;
+        // Every value this field held in the versions being redacted. A name
+        // derived from the field is a second copy of it, and that copy can
+        // outlive the field (clearing the primary field keeps the name), so
+        // it is scrubbed in every version of this asset, not only these.
+        // Read as typed JSON (`->`, not `->>`): the name was derived in
+        // JavaScript, and Postgres prints a number differently (0.0000001
+        // for a value JavaScript wrote as 1e-7).
+        const erased = [
+          ...new Set(
+            (
+              await tx.$queryRaw<Array<{ v: unknown }>>`SELECT DISTINCT field_values -> ${fieldId}::text AS v
+                FROM asset_versions
+                WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
+                  AND jsonb_exists(field_values, ${fieldId}::text)
+                  ${versionFilter}`
+            ).flatMap((r) => derivedNames(r.v)),
+          ),
+        ].filter((name) => name !== '');
+        affected = await tx.$executeRaw`UPDATE asset_versions
+          SET field_values = field_values - ${fieldId}::text,
+              redacted_at = now(),
+              redacted_fields = (
+                SELECT COALESCE(array_agg(DISTINCT f), ARRAY[]::text[])
+                FROM unnest(redacted_fields || ARRAY[${fieldId}::text]) AS f
+              )
+          WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
+            AND jsonb_exists(field_values, ${fieldId}::text)
+            ${versionFilter}`;
+        if (erased.length > 0) {
+          namesRedacted = await tx.$executeRaw`UPDATE asset_versions
+            SET name = '',
+                redacted_at = now(),
+                redacted_fields = (
+                  SELECT COALESCE(array_agg(DISTINCT f), ARRAY[]::text[])
+                  FROM unnest(redacted_fields || ARRAY['name']::text[]) AS f
+                )
+            WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
+              AND name <> '' AND name = ANY(${erased}::text[])`;
+        }
+      } else {
+        // Every captured value: the name and the integration identity too.
+        affected = await tx.$executeRaw`UPDATE asset_versions
+          SET field_values = '{}'::jsonb, name = '', external_id = NULL, external_source = NULL,
+              redacted_at = now(), redacted_fields = ARRAY[]::text[]
+          WHERE asset_id = ${id}::uuid AND company_id = ${companyId}::uuid
+            AND version = ${input.version!}`;
+      }
+      await this.audit.logWithClient(tx, {
+        actorId: actor.id,
+        action: AUDIT_ACTIONS.asset.versionRedacted,
+        entityType: 'Asset',
+        entityId: id,
+        companyId,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        // Ids and a count only: never a value.
+        after: {
+          ...(input.fieldId !== undefined ? { fieldId: input.fieldId } : {}),
+          ...(input.version !== undefined ? { version: input.version } : {}),
+          versionsRedacted: affected,
+          ...(input.fieldId !== undefined ? { namesRedacted } : {}),
+        },
+      });
+      return affected;
+    });
+    return { versionsRedacted: count };
+  }
+
+  /**
+   * Forward-only restore of a historical version (whole, or only the
+   * named `fields`), routed through `update()` so validation, uniqueness,
+   * the search index, the `asset.update` audit row, the new version row
+   * and permissions all behave like an ordinary edit. Never restores the
+   * external identity (`externalId` / `externalSource`) - a stale sync
+   * binding must not be re-applied from history.
+   *
+   * `fields` entries must be `name` or the id of a field the actor can
+   * read that exists on that version (has a stored value or is listed in
+   * its `changedFields`). Unchosen fields keep their CURRENT values.
+   */
+  async restoreVersion(
+    actor: AuthedUser,
+    companyId: string,
+    id: string,
+    version: number,
+    meta: AuditMeta,
+    fields?: readonly string[],
+  ): Promise<SerializedAsset> {
+    if (!Number.isInteger(version) || version < 1 || version > 2_147_483_647) {
+      throw new NotFoundException('version not found');
+    }
+    // One transaction that locks the asset FIRST, then reads the version and
+    // the live row. Redaction and every edit take the same lock, so a
+    // redaction cannot commit between this read and the write (bringing a
+    // scrubbed value back), and a concurrent rename is what gets pinned.
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (!(await lockAndSnapshotAsset(tx, companyId, id))) throw new NotFoundException();
+      const existing = await tx.asset.findFirst({
+        where: { id, companyId },
+        include: {
+          assetLayout: { include: { fields: { orderBy: { position: 'asc' } } } },
+          fieldValues: true,
+        },
+      });
+      if (!existing) throw new NotFoundException();
+      if (existing.archivedAt) {
+        throw new BadRequestException(
+          'Cannot restore a version on an archived asset — restore the asset first.',
+        );
+      }
+      const v = await tx.assetVersion.findFirst({
+        where: { assetId: id, companyId, version },
+      });
+      if (!v) throw new NotFoundException('version not found');
+      // A redacted value is gone, not empty: restoring it would overwrite the
+      // live value with nothing. A whole-version redaction (empty list) leaves
+      // nothing to restore; a per-field one rules out just those fields (and
+      // `name` when the name carried a scrubbed value).
+      if (v.redactedAt !== null && v.redactedFields.length === 0) {
+        throw new BadRequestException(
+          'The values of this version were redacted, so it cannot be restored.',
+        );
+      }
+      const redacted = new Set(v.redactedFields);
+
+      const readable = readableFieldsFor(existing.assetLayout.fields, actor.role);
+      const readableById = new Map(readable.map((f) => [f.id, f]));
+      const stored =
+        v.fieldValues && typeof v.fieldValues === 'object' && !Array.isArray(v.fieldValues)
+          ? (v.fieldValues as Record<string, unknown>)
+          : {};
+
+      // Defence in depth: the controller validates with zod, but the service
+      // is also called directly, so re-check the allow-list here.
+      let wantName: boolean;
+      let wantFieldIds: string[];
+      if (fields) {
+        const requested = Array.from(new Set(fields));
+        const valid = (f: string): boolean =>
+          f === 'name' ||
+          (readableById.has(f) && (f in stored || v.changedFields.includes(f)));
+        if (requested.length === 0 || !requested.every(valid)) {
+          throw new BadRequestException('Unknown or empty restore field list.');
+        }
+        if (requested.some((f) => redacted.has(f))) {
+          throw new BadRequestException('A redacted value cannot be restored.');
+        }
+        wantName = requested.includes('name');
+        wantFieldIds = requested.filter((f) => f !== 'name');
+      } else {
+        // Redacted fields (and a scrubbed name) keep their current value.
+        wantName = !redacted.has('name');
+        wantFieldIds = readable.map((f) => f.id).filter((f) => !redacted.has(f));
+      }
+
+      const currentById = new Map(existing.fieldValues.map((r) => [r.assetFieldId, r.value]));
+      const fieldValues: Record<string, unknown> = {};
+      const fieldIds: Record<string, string> = {};
+      const restoredNames: string[] = [];
+      const refs: RestoreReferences = { uploads: new Map(), tags: new Map(), assets: new Map() };
+      for (const fieldId of wantFieldIds) {
+        const field = readableById.get(fieldId)!;
+        const target = fieldId in stored ? stored[fieldId] : null;
+        // Skip fields already at the historical value: it avoids re-validating
+        // untouched data (options may have tightened since) and keeps the
+        // new version's changedFields honest.
+        if (sameAssetValue(currentById.get(fieldId), target)) continue;
+        fieldValues[field.slug] = target;
+        fieldIds[field.slug] = field.id;
+        restoredNames.push(field.name);
+        collectReferences(refs, field, target);
+      }
+      // Files, tags and linked assets are stored as references, not copies.
+      // Once the target is deleted, restoring the reference would swap a
+      // working value for a dead link or an empty field, so refuse.
+      const gone = await this.firstMissingReference(tx, companyId, id, refs);
+      if (gone) {
+        throw new BadRequestException(
+          `"${gone}" refers to something deleted since this version, so it cannot be restored.`,
+        );
+      }
+      const nameChanged = wantName && existing.name !== v.name;
+      if (nameChanged) restoredNames.unshift('name');
+      // Already identical to that version: nothing to write or audit.
+      if (restoredNames.length === 0) return null;
+
+      return this.updateWithin(
+        tx,
+        actor,
+        companyId,
+        id,
+        { fieldValues },
+        meta,
+        {
+          // Pin the name exactly unless it is being restored: a write
+          // otherwise re-derives it from the primary field (or trims it),
+          // which would let a per-field restore change a name the user did
+          // not choose. Read under the lock, so a concurrent rename is kept.
+          exactName: nameChanged ? v.name : existing.name,
+          // Generic on purpose: field names (possibly hidden-from-client
+          // ones) are never stored in the reason.
+          changeReason: restoreChangeReason(version, fields !== undefined),
+          restore: { fromVersion: version, ...(fields ? { fields: restoredNames } : {}) },
+          fieldIds,
+        },
+      );
+    });
+    // After the commit, as `update()` does: asset-update alerts fire for a
+    // restore too, and never for one that rolled back.
+    if (updated) this.audit.dispatch(updated);
+    // Read after the commit (`update()` in a caller transaction cannot).
     return this.get(actor, companyId, id);
+  }
+
+  /** The name of the first field whose referenced upload, tag or asset is gone. */
+  private async firstMissingReference(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    assetId: string,
+    refs: RestoreReferences,
+  ): Promise<string | null> {
+    const missing = (wanted: Map<string, string>, found: Array<{ id: string }>): string | null => {
+      const ids = new Set(found.map((r) => r.id));
+      for (const [refId, fieldName] of wanted) if (!ids.has(refId)) return fieldName;
+      return null;
+    };
+    if (refs.uploads.size > 0) {
+      const live = await tx.upload.findMany({
+        where: {
+          id: { in: [...refs.uploads.keys()] },
+          companyId,
+          attachedToType: 'asset',
+          deletedAt: null,
+          OR: [{ attachedToId: assetId }, { attachedToId: null }],
+        },
+        select: { id: true },
+      });
+      const gone = missing(refs.uploads, live);
+      if (gone) return gone;
+    }
+    if (refs.tags.size > 0) {
+      const live = await tx.tag.findMany({ where: { id: { in: [...refs.tags.keys()] } }, select: { id: true } });
+      const gone = missing(refs.tags, live);
+      if (gone) return gone;
+    }
+    if (refs.assets.size > 0) {
+      const live = await tx.asset.findMany({
+        where: { companyId, id: { in: [...refs.assets.keys()] } },
+        select: { id: true },
+      });
+      const gone = missing(refs.assets, live);
+      if (gone) return gone;
+    }
+    return null;
   }
 
   /**
@@ -1531,6 +2129,14 @@ export class AssetsService {
         );
         await this.linkFileFieldUploadsToAsset(tx, input.companyId, row.id, layout, canonicalValues);
         await this.searchIndex.upsertAsset(tx, row.id, input.companyId);
+        // Machine write: no human author (matches `createdBy` above).
+        await recordAssetVersion(tx, {
+          companyId: input.companyId,
+          assetId: row.id,
+          previous: null,
+          changedBy: INTEGRATION_WRITE_ACTOR,
+          changeReason: INTEGRATION_VERSION_REASON.created,
+        });
         await this.audit.logWithClient(tx, {
           actorId: input.auditActorId,
           action: 'integration.asset.created',
@@ -1654,6 +2260,19 @@ export class AssetsService {
           );
           await this.linkFileFieldUploadsToAsset(tx, input.companyId, target!.id, layout, canonicalValues);
           await this.searchIndex.upsertAsset(tx, target!.id, input.companyId);
+          // Machine write: no human author (matches `updatedBy` above).
+          // Archive-only transitions (a restore with no content change)
+          // do not create a version: the state did not change.
+          await recordAssetVersion(tx, {
+            companyId: input.companyId,
+            assetId: target!.id,
+            previous: {
+              ...buildAssetSnapshot(target!, target!.fieldValues),
+              updatedAt: target!.updatedAt,
+            },
+            changedBy: INTEGRATION_WRITE_ACTOR,
+            changeReason: INTEGRATION_VERSION_REASON.updated,
+          });
           await this.audit.logWithClient(tx, {
             actorId: input.auditActorId,
             action: 'integration.asset.updated',
@@ -2795,9 +3414,10 @@ export class AssetsService {
   ): string {
     const v = primary ? values[primary.slug] : undefined;
     if (v === null || v === undefined) return `Untitled ${layout.name}`;
-    if (typeof v === 'string') return v.slice(0, 200);
-    if (typeof v === 'number' || typeof v === 'boolean') return String(v);
-    return `Untitled ${layout.name}`;
+    // By code points, as Postgres `left(…, 200)` counts: redaction matches a
+    // derived name with exactly that (`derivedNames`), and a UTF-16 cut could
+    // split a pair.
+    return derivedNames(v)[0] ?? `Untitled ${layout.name}`;
   }
 
   private currentValuesAsMap(

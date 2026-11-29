@@ -46,6 +46,21 @@ export interface PersistedAuditEntry {
   after: unknown;
 }
 
+/** The columns a hook sees; `log` and `logWithClient` both return them. */
+const PERSISTED_SELECT = {
+  id: true,
+  actorId: true,
+  action: true,
+  entityType: true,
+  entityId: true,
+  companyId: true,
+  ip: true,
+  userAgent: true,
+  createdAt: true,
+  before: true,
+  after: true,
+} as const;
+
 export type AuditHook = (entry: PersistedAuditEntry) => void | Promise<void>;
 
 export interface LogChangeOptions {
@@ -106,35 +121,19 @@ export class AuditLogService {
         apiKeyId: entry.apiKeyId ?? getTenantContext()?.apiKeyId ?? null,
         mcpConnectionId: entry.mcpConnectionId ?? getTenantContext()?.mcpConnectionId ?? null,
       },
-      select: {
-        id: true,
-        actorId: true,
-        action: true,
-        entityType: true,
-        entityId: true,
-        companyId: true,
-        ip: true,
-        userAgent: true,
-        createdAt: true,
-        before: true,
-        after: true,
-      },
+      select: PERSISTED_SELECT,
     });
+    this.dispatch(row);
+  }
 
+  /**
+   * Run the registered hooks for a row that is already committed. `log`
+   * does this itself; a caller that wrote with `logWithClient` calls it
+   * after its transaction commits, so an alert never fires for a write
+   * that rolled back.
+   */
+  dispatch(persisted: PersistedAuditEntry): void {
     if (this.hooks.length === 0) return;
-    const persisted: PersistedAuditEntry = {
-      id: row.id,
-      actorId: row.actorId,
-      action: row.action,
-      entityType: row.entityType,
-      entityId: row.entityId,
-      companyId: row.companyId,
-      ip: row.ip,
-      userAgent: row.userAgent,
-      createdAt: row.createdAt,
-      before: row.before,
-      after: row.after,
-    };
     for (const hook of this.hooks) {
       try {
         const ret = hook(persisted);
@@ -153,11 +152,15 @@ export class AuditLogService {
     }
   }
 
+  /**
+   * Write the row in the caller's transaction. Hooks do not run here: the
+   * caller passes the returned row to `dispatch` once it has committed.
+   */
   async logWithClient(
     client: Prisma.TransactionClient,
     entry: AuditEntry,
-  ): Promise<void> {
-    await client.auditLog.create({
+  ): Promise<PersistedAuditEntry> {
+    return client.auditLog.create({
       data: {
         actorId: entry.actorId ?? null,
         action: entry.action,
@@ -171,6 +174,7 @@ export class AuditLogService {
         apiKeyId: entry.apiKeyId ?? getTenantContext()?.apiKeyId ?? null,
         mcpConnectionId: entry.mcpConnectionId ?? getTenantContext()?.mcpConnectionId ?? null,
       },
+      select: PERSISTED_SELECT,
     });
   }
 

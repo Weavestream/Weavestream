@@ -55,6 +55,7 @@ jest.mock('../../../../../../../components/ui', () => {
     MenuItem: actual.MenuItem,
     MenuDivider: actual.MenuDivider,
     StarGlyph: actual.StarGlyph,
+    TextAction: actual.TextAction,
     useStarToggle: () => ({
       starred: false,
       pending: false,

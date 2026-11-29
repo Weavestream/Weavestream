@@ -61,7 +61,7 @@ function setup(found: unknown = record()) {
     return result;
   });
   const audit = { log: jest.fn().mockResolvedValue(undefined), logWithClient: jest.fn().mockResolvedValue(undefined) };
-  const assets = { update: jest.fn().mockResolvedValue({}) };
+  const assets = { updateWithin: jest.fn().mockResolvedValue(undefined) };
   const provenance = { lockScope: jest.fn().mockResolvedValue(undefined) };
   const permissions = { can: jest.fn().mockResolvedValue({ allowed: true }) };
   const service = new IntegrationDifferencesService(prisma as never, audit as never, assets as never, provenance as never, permissions as never);
@@ -169,9 +169,9 @@ describe('IntegrationDifferencesService.resolve', () => {
     expect(prisma.integrationSyncRecord.findFirst).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: RECORD, companyId: COMPANY, assetId: ASSET, targetKind: 'asset' },
     }));
-    expect(assets.update).toHaveBeenCalledWith(ADMIN, COMPANY, ASSET, { fieldValues: { hostname: 'host-b' } }, META, prisma);
+    expect(assets.updateWithin).toHaveBeenCalledWith(prisma, ADMIN, COMPANY, ASSET, { fieldValues: { hostname: 'host-b' } }, META);
     // The binding is claimed before the asset write.
-    expect(prisma.integrationSyncRecord.updateMany.mock.invocationCallOrder[0]).toBeLessThan(assets.update.mock.invocationCallOrder[0]!);
+    expect(prisma.integrationSyncRecord.updateMany.mock.invocationCallOrder[0]).toBeLessThan(assets.updateWithin.mock.invocationCallOrder[0]!);
     expect(prisma.integrationSyncRecord.updateMany).toHaveBeenCalledWith({
       where: { id: RECORD, companyId: COMPANY, updatedAt: UPDATED_AT },
       data: { fieldDiffs: {}, fieldResolutions: {}, lastSyncedFieldChecksums: { [FIELD]: checksum('host-b') } },
@@ -179,7 +179,7 @@ describe('IntegrationDifferencesService.resolve', () => {
     // Written with the transaction client, after the asset write.
     expect(audit.log).not.toHaveBeenCalled();
     expect(audit.logWithClient).toHaveBeenCalledTimes(1);
-    expect(assets.update.mock.invocationCallOrder[0]).toBeLessThan(audit.logWithClient.mock.invocationCallOrder[0]!);
+    expect(assets.updateWithin.mock.invocationCallOrder[0]).toBeLessThan(audit.logWithClient.mock.invocationCallOrder[0]!);
     expect(audit.logWithClient).toHaveBeenCalledWith(prisma, expect.objectContaining({
       action: 'integration.difference.resolve',
       companyId: COMPANY,
@@ -191,7 +191,7 @@ describe('IntegrationDifferencesService.resolve', () => {
   it('Keep ours stores the choice against the source value and writes nothing to the asset', async () => {
     const { service, prisma, assets } = setup();
     await service.resolve(ADMIN, COMPANY, ASSET, input('local'), META);
-    expect(assets.update).not.toHaveBeenCalled();
+    expect(assets.updateWithin).not.toHaveBeenCalled();
     expect(prisma.integrationSyncRecord.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         fieldDiffs: {},
@@ -206,7 +206,7 @@ describe('IntegrationDifferencesService.resolve', () => {
     await expect(missing.service.resolve(ADMIN, COMPANY, ASSET, input('local'), META)).rejects.toBeInstanceOf(NotFoundException);
     const closed = setup(record({ fieldDiffs: {} }));
     await expect(closed.service.resolve(ADMIN, COMPANY, ASSET, input('source'), META)).rejects.toBeInstanceOf(NotFoundException);
-    expect(closed.assets.update).not.toHaveBeenCalled();
+    expect(closed.assets.updateWithin).not.toHaveBeenCalled();
   });
 
   it('denies client users before reading anything', async () => {
@@ -225,7 +225,7 @@ describe('IntegrationDifferencesService.resolve', () => {
 
   it('rolls back with the asset write when it fails, and logs no resolution', async () => {
     const { service, assets, audit } = setup();
-    assets.update.mockRejectedValue(new Error('invalid value'));
+    assets.updateWithin.mockRejectedValue(new Error('invalid value'));
     await expect(service.resolve(ADMIN, COMPANY, ASSET, input('source'), META)).rejects.toThrow('invalid value');
     expect(audit.logWithClient).not.toHaveBeenCalled();
   });
@@ -236,7 +236,7 @@ describe('IntegrationDifferencesService.resolve', () => {
     await expect(service.resolve(ADMIN, COMPANY, ASSET, input('source'), META)).rejects.toThrow('audit down');
     // The failure happens inside the transaction, so the record and asset writes never commit.
     expect(prisma.integrationSyncRecord.updateMany).toHaveBeenCalled();
-    expect(assets.update).toHaveBeenCalled();
+    expect(assets.updateWithin).toHaveBeenCalled();
     expect(commits()).toBe(0);
     expect(audit.log).not.toHaveBeenCalled();
   });
@@ -245,7 +245,7 @@ describe('IntegrationDifferencesService.resolve', () => {
     const { service, prisma, audit, assets } = setup();
     prisma.integrationSyncRecord.updateMany.mockResolvedValue({ count: 0 });
     await expect(service.resolve(ADMIN, COMPANY, ASSET, input('source'), META)).rejects.toBeInstanceOf(ConflictException);
-    expect(assets.update).not.toHaveBeenCalled();
+    expect(assets.updateWithin).not.toHaveBeenCalled();
     expect(audit.logWithClient).not.toHaveBeenCalled();
   });
 
@@ -366,7 +366,7 @@ describe('IntegrationDifferencesService.resolveBulk', () => {
     });
     // The skipped company's record is never read or written.
     expect(prisma.integrationSyncRecord.findFirst).not.toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ companyId: OTHER }) }));
-    expect(assets.update).not.toHaveBeenCalled();
+    expect(assets.updateWithin).not.toHaveBeenCalled();
     // One in-transaction row per resolved item plus one summary row.
     expect(audit.logWithClient).toHaveBeenCalledTimes(2);
     expect(audit.log).toHaveBeenCalledTimes(1);
@@ -436,10 +436,10 @@ describe('IntegrationDifferencesService.resolveBulk', () => {
     prisma.integrationSyncRecord.updateMany
       .mockResolvedValueOnce({ count: 0 }) // a sync rewrote record 1
       .mockResolvedValue({ count: 1 });
-    assets.update
+    assets.updateWithin
       .mockRejectedValueOnce(new BadRequestException({ error: 'ValidationError' })) // record 2
       .mockRejectedValueOnce(new Error('db down: internal detail')) // record 3
-      .mockResolvedValue({});
+      .mockResolvedValue(undefined);
     const result = await service.resolveBulk(ADMIN, 'int-1', { choice: 'source', items: rows.map((r) => ({ syncRecordId: r.id, assetFieldId: FIELD })) }, META);
     expect(result.applied).toBe(1);
     expect(result.failed.map((f) => [f.syncRecordId, f.reason])).toEqual([
