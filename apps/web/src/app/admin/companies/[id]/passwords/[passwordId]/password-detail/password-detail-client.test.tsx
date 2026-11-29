@@ -112,6 +112,7 @@ jest.mock('../../../../../../../components/ui', () => {
     Select: (props: React.SelectHTMLAttributes<HTMLSelectElement>) => (
       <select {...props} />
     ),
+    RadioOption: actual.RadioOption,
     // Real component, not a stub: it starts collapsed, and the point of
     // these tests is what a reader sees before opening anything.
     ShowMore: actual.ShowMore,

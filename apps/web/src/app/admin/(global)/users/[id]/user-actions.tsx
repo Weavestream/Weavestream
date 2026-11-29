@@ -8,8 +8,6 @@ import type {
   UserRole,
 } from '@weavestream/shared';
 import {
-  MANAGER_PRESET,
-  PlatformCapabilityValues,
   apiKeysRevokedNotice,
   mcpConnectionsRevokedNotice,
   problemMessage,
@@ -27,11 +25,11 @@ import {
   useToast,
 } from '../../../../../components/ui';
 import {
-  capabilityLabel,
   globalAccessLabel,
   roleLabel,
 } from '../../../../../lib/roles';
 import type { UserDetail } from '../../../../../lib/server-api/admin';
+import { PlatformCapabilitiesField } from '../platform-capabilities-field';
 
 const ROLES: UserRole[] = [
   'SUPER_ADMIN',
@@ -332,13 +330,6 @@ function EditDialog({
   }, [open, user.id, user.name, user.role, user.globalAccess, user.platformCapabilities]);
 
   const showOperatorAxes = role === 'OPERATOR';
-  const allChecked = useMemo(
-    () =>
-      MANAGER_PRESET.every((c) => capabilities.includes(c)) &&
-      capabilities.length === MANAGER_PRESET.length,
-    [capabilities],
-  );
-
   // Mirrors the API's authority comparison (role, global access, the
   // capability set ignoring order): any change revokes the user's API keys
   // and AI connections. Demoting away from OPERATOR is already a role change.
@@ -350,12 +341,6 @@ function EditDialog({
     const after = new Set(capabilities);
     return before.size !== after.size || [...after].some((c) => !before.has(c));
   }, [role, globalAccess, capabilities, user.role, user.globalAccess, user.platformCapabilities]);
-
-  function toggleCapability(c: PlatformCapability) {
-    setCapabilities((prev) =>
-      prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c],
-    );
-  }
 
   async function submit() {
     setError(null);
@@ -443,60 +428,11 @@ function EditDialog({
                 ))}
               </Select>
             </Field>
-            <Field
-              label="Platform capabilities"
+            <PlatformCapabilitiesField
+              value={capabilities}
+              onChange={setCapabilities}
               help="Granular admin tasks an operator can perform. SUPER_ADMIN holds these implicitly; here you delegate them to senior operators."
-            >
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <label
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    fontSize: 12.5,
-                    color: 'var(--text)',
-                    padding: '6px 8px',
-                    borderRadius: 5,
-                    background: allChecked ? 'var(--accent-soft)' : 'transparent',
-                    border: '1px dashed var(--line)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={allChecked}
-                    onChange={(e) =>
-                      setCapabilities(e.target.checked ? [...MANAGER_PRESET] : [])
-                    }
-                  />
-                  <span style={{ fontWeight: 500 }}>Manager preset</span>
-                  <Tag tone="outline">
-                    {MANAGER_PRESET.length} capabilities
-                  </Tag>
-                </label>
-                {PlatformCapabilityValues.map((c) => (
-                  <label
-                    key={c}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      fontSize: 12.5,
-                      color: 'var(--text)',
-                      padding: '4px 6px',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={capabilities.includes(c)}
-                      onChange={() => toggleCapability(c)}
-                    />
-                    <span>{capabilityLabel(c)}</span>
-                  </label>
-                ))}
-              </div>
-            </Field>
+            />
           </>
         )}
         {authorityChanged && (
