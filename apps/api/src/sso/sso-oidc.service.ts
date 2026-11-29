@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '@weavestream/shared';
 import { Injectable } from '@nestjs/common';
 import { createRemoteJWKSet, customFetch, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
@@ -212,7 +213,7 @@ export class SsoOidcService {
   }
 
   private async fetchMetadata(cfg: ConfiguredOidc): Promise<OidcMetadata> {
-    const url = `${cfg.issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`;
+    const url = `${stripTrailingSlashes(cfg.issuer)}/.well-known/openid-configuration`;
     try {
       const res = await fetcherFor(cfg.source)(url, {
         headers: { accept: 'application/json' },

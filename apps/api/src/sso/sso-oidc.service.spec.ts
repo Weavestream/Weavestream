@@ -69,6 +69,21 @@ describe('SsoOidcService', () => {
       expect(fetchMock.mock.calls[0]![1].signal).toBeInstanceOf(AbortSignal);
     });
 
+    it('trims trailing slashes from the issuer when building the discovery URL', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ ...META, issuer: `${ISSUER}///` }));
+      await makeService({ SSO_OIDC_ISSUER: `${ISSUER}///` }).metadata();
+      expect(fetchMock.mock.calls[0]![0]).toBe(`${ISSUER}/.well-known/openid-configuration`);
+    });
+
+    it('builds the discovery URL quickly for an issuer with a long run of slashes', async () => {
+      const issuer = `https://login.example.test/${'/'.repeat(50_000)}x`;
+      fetchMock.mockResolvedValue(jsonResponse({ ...META, issuer }));
+      const started = Date.now();
+      await makeService({ SSO_OIDC_ISSUER: issuer }).metadata().catch(() => undefined);
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(fetchMock.mock.calls[0]![0]).toBe(`${issuer}/.well-known/openid-configuration`);
+    });
+
     it('shares one request between concurrent callers', async () => {
       fetchMock.mockResolvedValue(jsonResponse(META));
       const svc = makeService();
