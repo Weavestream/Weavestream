@@ -9,7 +9,7 @@ import {
   copyBackupCodesToClipboard,
 } from '../../../components/auth/backup-code-list';
 import { Btn, Field, Input, useToast } from '../../../components/ui';
-import { safeNextPath } from '../../../lib/safe-next-path';
+import { problemMessage, safeNextPath } from '@weavestream/shared';
 
 /**
  * `qr` is an SVG path in module units, not a `data:` PNG.
@@ -55,7 +55,8 @@ export default function MfaSetupClient({ next = null }: { next?: string | null }
         setOtpauthUrl(res.data.otpauthUrl);
         setQr(res.data.qr);
       } else {
-        setError('Could not start MFA enrollment.');
+        // The server's reason when it gave one (for example: sign in again).
+        setError(problemMessage(res.problem) ?? 'Could not start MFA enrollment.');
       }
     })();
   }, []);

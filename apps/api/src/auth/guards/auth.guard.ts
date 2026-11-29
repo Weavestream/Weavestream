@@ -22,6 +22,8 @@ import { McpConnectionsService } from '../../mcp-oauth/mcp-connections.service.j
 import { connectionAllowed } from '../../mcp-oauth/mcp-oauth.constants.js';
 import { resolvePasswordAccessScope } from '../../passwords/password-access-policy.js';
 import { PermissionService } from '../../rbac/permission.service.js';
+import { SsoConfigService } from '../../sso/sso-config.service.js';
+import { effectiveSession } from '../session-policy.js';
 
 @Injectable()
 export class AuthGuard implements CanActivate {
@@ -36,6 +38,7 @@ export class AuthGuard implements CanActivate {
     private readonly delegations: McpDelegationService,
     private readonly mcpConnections: McpConnectionsService,
     private readonly permissions: PermissionService,
+    private readonly ssoConfig: SsoConfigService,
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -89,6 +92,12 @@ export class AuthGuard implements CanActivate {
     }
     if (!user || !user.isActive) throw new UnauthorizedException();
 
+    // SSO policy (local login off, trust in the provider's MFA), applied
+    // live so a settings change reaches sessions that already exist.
+    const state = effectiveSession(session, user, await this.ssoConfig.get());
+    // Same bare 401 as any dead session.
+    if (!state.allowed) throw new UnauthorizedException();
+
     req.user = {
       id: user.id,
       email: user.email,
@@ -96,9 +105,14 @@ export class AuthGuard implements CanActivate {
       globalAccess: user.globalAccess ?? null,
       platformCapabilities: user.platformCapabilities ?? [],
       sessionId: session.id,
+      // The real enrolment date, never a stand-in: `idpMfa` alone tells
+      // MfaEnrollmentGuard the session needs no TOTP, and the true value
+      // keeps TOTP enrolment and the delegated-credential rule working.
       mfaEnforcementCompletedAt: user.mfaEnforcementCompletedAt,
       passwordAccess: await this.passwordAccessFor(user, { fresh: false }),
-      mfaPending: session.mfaPending,
+      mfaPending: state.mfaPending,
+      authMethod: state.authMethod,
+      idpMfa: state.idpMfa,
     };
     return true;
   }

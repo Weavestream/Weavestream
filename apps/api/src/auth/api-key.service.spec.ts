@@ -3,14 +3,16 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ApiKeyService, DEFAULT_EXPIRY_DAYS } from './api-key.service.js';
 
 /** Everything after the second separator — the secret may itself contain `_`. */
-const secretOf = (token: string) =>
-  token.slice(token.indexOf('_', token.indexOf('_') + 1) + 1);
+const secretOf = (token: string) => token.slice(token.indexOf('_', token.indexOf('_') + 1) + 1);
 
 const sha256 = (v: string) => createHash('sha256').update(v, 'utf8').digest('hex');
 
 function makeService({ enabled = true }: { enabled?: boolean } = {}) {
   const rows = new Map<string, Record<string, unknown>>();
-  const connections = new Map<string, { userId: string; grantId: string; revokedAt: Date | null }>();
+  const connections = new Map<
+    string,
+    { userId: string; grantId: string; revokedAt: Date | null }
+  >();
   /** OAuth artifact id → the grant it belongs to. */
   const artifacts = new Map<string, string>();
   const prisma = {
@@ -27,43 +29,37 @@ function makeService({ enabled = true }: { enabled?: boolean } = {}) {
         return row;
       }),
       findUnique: jest.fn(
-        async ({ where }: { where: { keyId: string } }) =>
-          rows.get(where.keyId) ?? null,
+        async ({ where }: { where: { keyId: string } }) => rows.get(where.keyId) ?? null,
       ),
-      updateMany: jest.fn(
-        async ({ where }: { where: { id?: string; userId: string } }) => {
-          let count = 0;
-          for (const row of rows.values()) {
-            if (row.userId !== where.userId || row.revokedAt) continue;
-            if (where.id !== undefined && row.id !== where.id) continue;
-            row.revokedAt = new Date();
-            count += 1;
-          }
-          return { count };
-        },
-      ),
+      updateMany: jest.fn(async ({ where }: { where: { id?: string; userId: string } }) => {
+        let count = 0;
+        for (const row of rows.values()) {
+          if (row.userId !== where.userId || row.revokedAt) continue;
+          if (where.id !== undefined && row.id !== where.id) continue;
+          row.revokedAt = new Date();
+          count += 1;
+        }
+        return { count };
+      }),
       update: jest.fn(async () => ({})),
       findMany: jest.fn(async () => []),
     },
     // Both stubs honour `revokedAt: null`, as the real queries do.
     mcpConnection: {
-      findMany: jest.fn(
-        async ({ where }: { where: { userId: string; revokedAt: null } }) =>
-          [...connections.values()]
-            .filter((c) => c.userId === where.userId && c.revokedAt === where.revokedAt)
-            .map((c) => ({ grantId: c.grantId })),
+      findMany: jest.fn(async ({ where }: { where: { userId: string; revokedAt: null } }) =>
+        [...connections.values()]
+          .filter((c) => c.userId === where.userId && c.revokedAt === where.revokedAt)
+          .map((c) => ({ grantId: c.grantId })),
       ),
-      updateMany: jest.fn(
-        async ({ where }: { where: { userId: string; revokedAt: null } }) => {
-          let count = 0;
-          for (const c of connections.values()) {
-            if (c.userId !== where.userId || c.revokedAt !== where.revokedAt) continue;
-            c.revokedAt = new Date();
-            count += 1;
-          }
-          return { count };
-        },
-      ),
+      updateMany: jest.fn(async ({ where }: { where: { userId: string; revokedAt: null } }) => {
+        let count = 0;
+        for (const c of connections.values()) {
+          if (c.userId !== where.userId || c.revokedAt !== where.revokedAt) continue;
+          c.revokedAt = new Date();
+          count += 1;
+        }
+        return { count };
+      }),
     },
     oAuthArtifact: {
       deleteMany: jest.fn(async ({ where }: { where: { grantId: { in: string[] } } }) => {
@@ -127,9 +123,7 @@ describe('ApiKeyService', () => {
     it('applies a default expiry rather than creating an immortal key', async () => {
       const { svc } = makeService();
       const { record } = await svc.mint({ userId: 'u-1', name: 'k', createdBy: 'u-1' });
-      const days = Math.round(
-        ((record.expiresAt as Date).getTime() - Date.now()) / 86_400_000,
-      );
+      const days = Math.round(((record.expiresAt as Date).getTime() - Date.now()) / 86_400_000);
       expect(days).toBe(DEFAULT_EXPIRY_DAYS);
     });
 
@@ -203,8 +197,8 @@ describe('ApiKeyService', () => {
       }
       // parse() must short-circuit so attacker-shaped input is never a lookup key.
       expect(
-        (svc as unknown as { prisma: { apiKey: { findUnique: jest.Mock } } }).prisma
-          .apiKey.findUnique,
+        (svc as unknown as { prisma: { apiKey: { findUnique: jest.Mock } } }).prisma.apiKey
+          .findUnique,
       ).not.toHaveBeenCalled();
     });
 
@@ -288,6 +282,18 @@ describe('ApiKeyService', () => {
       expect(lockedAt).toBeLessThan(createdAt!);
     });
 
+    it('refuses to mint for a user with no TOTP enrolment (the key could never authenticate)', async () => {
+      const { svc, rows } = makeService();
+      await expect(
+        svc.create(
+          { id: 'u-1', sessionId: 's-1', mfaEnforcementCompletedAt: null } as never,
+          { name: 'mcp' },
+          META,
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(rows.size).toBe(0);
+    });
+
     it('refuses to mint while API keys are turned off', async () => {
       const { svc, rows } = makeService({ enabled: false });
       await expect(svc.create(ACTOR, { name: 'mcp' }, META)).rejects.toBeInstanceOf(
@@ -329,7 +335,8 @@ describe('ApiKeyService', () => {
       const seed = (id: string, userId: string, revokedAt: Date | null) => {
         const grantId = `grant-${id}`;
         fx.connections.set(id, { userId, grantId, revokedAt });
-        for (const kind of ['code', 'access', 'refresh']) fx.artifacts.set(`${kind}-${id}`, grantId);
+        for (const kind of ['code', 'access', 'refresh'])
+          fx.artifacts.set(`${kind}-${id}`, grantId);
       };
       const earlier = new Date('2026-01-01T00:00:00Z');
       seed('c-1', 'u-1', null);
@@ -344,7 +351,10 @@ describe('ApiKeyService', () => {
       await fx.svc.mint({ userId: 'u-1', name: 'a', createdBy: 'u-1' });
       const earlier = seedConnections(fx);
 
-      await expect(fx.svc.revokeAllForUser('u-1')).resolves.toEqual({ apiKeys: 1, mcpConnections: 2 });
+      await expect(fx.svc.revokeAllForUser('u-1')).resolves.toEqual({
+        apiKeys: 1,
+        mcpConnections: 2,
+      });
 
       expect(fx.connections.get('c-1')!.revokedAt).toBeInstanceOf(Date);
       expect(fx.connections.get('c-2')!.revokedAt).toBeInstanceOf(Date);
@@ -363,22 +373,32 @@ describe('ApiKeyService', () => {
       // Only the grants that were live are targeted.
       const { deleteMany } = fx.prisma.oAuthArtifact as { deleteMany: jest.Mock };
       expect(deleteMany).toHaveBeenCalledTimes(1);
-      expect(deleteMany).toHaveBeenCalledWith({ where: { grantId: { in: ['grant-c-1', 'grant-c-2'] } } });
+      expect(deleteMany).toHaveBeenCalledWith({
+        where: { grantId: { in: ['grant-c-1', 'grant-c-2'] } },
+      });
     });
 
     it('is idempotent', async () => {
       const fx = makeService();
       await fx.svc.mint({ userId: 'u-1', name: 'a', createdBy: 'u-1' });
       seedConnections(fx);
-      await expect(fx.svc.revokeAllForUser('u-1')).resolves.toEqual({ apiKeys: 1, mcpConnections: 2 });
+      await expect(fx.svc.revokeAllForUser('u-1')).resolves.toEqual({
+        apiKeys: 1,
+        mcpConnections: 2,
+      });
       const revokedAt = fx.connections.get('c-1')!.revokedAt;
       const artifactsAfterFirst = [...fx.artifacts.keys()].sort();
 
-      await expect(fx.svc.revokeAllForUser('u-1')).resolves.toEqual({ apiKeys: 0, mcpConnections: 0 });
+      await expect(fx.svc.revokeAllForUser('u-1')).resolves.toEqual({
+        apiKeys: 0,
+        mcpConnections: 0,
+      });
       expect(fx.connections.get('c-1')!.revokedAt).toBe(revokedAt);
       expect([...fx.artifacts.keys()].sort()).toEqual(artifactsAfterFirst);
       // Nothing live was left, so the second run deletes nothing at all.
-      expect((fx.prisma.oAuthArtifact as { deleteMany: jest.Mock }).deleteMany).toHaveBeenCalledTimes(1);
+      expect(
+        (fx.prisma.oAuthArtifact as { deleteMany: jest.Mock }).deleteMany,
+      ).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { apiFetch } from '../../../lib/api';
 import { Btn, Field, Input } from '../../../components/ui';
-import { safeNextPath } from '../../../lib/safe-next-path';
+import { safeNextPath } from '@weavestream/shared';
 
 export default function MfaChallengeForm({ next = null }: { next?: string | null }) {
   const router = useRouter();

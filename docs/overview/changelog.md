@@ -16,6 +16,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Added
 
 - **Restore a single field from password history.** Next to the captured name, username and URL, **Restore this username** (or URL or name) brings back one field without touching the password. Restoring adds a new version and keeps the current one in history.
+- **Single sign-on with OpenID Connect (Microsoft Entra ID first).** Set `SSO_OIDC_ISSUER`, `SSO_OIDC_CLIENT_ID` and `SSO_OIDC_CLIENT_SECRET` to let people sign in with your identity provider. It is off unless configured, password and TOTP sign-in keep working, and `SSO_LOCAL_LOGIN=false` limits password sign-in to super admins. First sign-ins can link to an existing user by email or create an Operator with no access. See [Single sign-on (OIDC)](/security/authentication/#single-sign-on-oidc). Under **My account → Security → Single sign-on** a signed-in user can link or unlink their own provider account (a fresh confirmation is required); this is how super admins link, since they are never matched by email. An operator can remove a user's links and revoke their access with the `sso-unlink` CLI command, and SSO sign-ins count in the **Security Center**.
 
 ### Changed
 

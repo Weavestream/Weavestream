@@ -191,6 +191,17 @@ describe('MfaSetupClient', () => {
     );
   });
 
+  it('shows the server\'s reason when enrolment cannot start', async () => {
+    apiFetch.mockImplementation(async () => ({
+      ok: false,
+      status: 403,
+      data: null,
+      problem: { title: 'Forbidden', detail: 'Sign in again to set up two-factor authentication.' },
+    }));
+    render(<MfaSetupClient />);
+    expect(await screen.findByText(/Sign in again to set up two-factor authentication/)).toBeInTheDocument();
+  });
+
   it('goes straight home when no codes are returned', async () => {
     // The non-first-time path: `/auth/mfa/verify` answers `{ ok: true }`
     // with no codes, so there is nothing to acknowledge.

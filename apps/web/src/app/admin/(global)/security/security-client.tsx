@@ -626,7 +626,11 @@ function BucketTable({
 }
 
 function loginTone(action: string): TagTone {
-  if (action === 'auth.login.success' || action === 'auth.mfa.verify.success') {
+  if (
+    action === 'auth.login.success' ||
+    action === 'auth.mfa.verify.success' ||
+    action === 'auth.sso.login.success'
+  ) {
     return 'ok';
   }
   if (action === 'auth.mfa.verify.failure') return 'warn';

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   HttpException,
   UnauthorizedException,
@@ -127,6 +128,69 @@ describe('StepUpService.requiredFactor', () => {
   });
 });
 
+describe('StepUpService single sign-on factor', () => {
+  const NO_TOTP = { passwordHash: null, mfaEnabled: false, mfaSecretEncrypted: null };
+
+  it('is sso for an SSO session without TOTP', async () => {
+    const { svc } = makeService({ userRow: NO_TOTP });
+    await expect(svc.requiredFactor('u-1', 'sso')).resolves.toBe('sso');
+  });
+
+  it('is sso even when the account also has a password', async () => {
+    const { svc } = makeService({
+      userRow: { passwordHash: 'h', mfaEnabled: false, mfaSecretEncrypted: null },
+    });
+    await expect(svc.requiredFactor('u-1', 'sso')).resolves.toBe('sso');
+  });
+
+  it('stays mfa for an SSO session whose user has TOTP enabled', async () => {
+    const { svc } = makeService({
+      userRow: { passwordHash: 'h', mfaEnabled: true, mfaSecretEncrypted: 'enc' },
+    });
+    await expect(svc.requiredFactor('u-1', 'sso')).resolves.toBe('mfa');
+  });
+
+  it('stays password for a password session, and when the method is unknown', async () => {
+    const { svc } = makeService({ userRow: NO_TOTP });
+    await expect(svc.requiredFactor('u-1', 'password')).resolves.toBe('password');
+    await expect(svc.requiredFactor('u-1')).resolves.toBe('password');
+  });
+
+  it('tells the guard to challenge with sso when the window is closed', async () => {
+    const { svc } = makeService({ userRow: NO_TOTP, verifiedValue: null });
+    await expect(
+      svc.assertVerified({ id: 'u-1', sessionId: 's-1', mfaPending: false, authMethod: 'sso' }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'step_up_required', factor: 'sso' }),
+    });
+  });
+
+  it('lets the sso window, once opened by the callback, through', async () => {
+    const { svc } = makeService({ userRow: NO_TOTP, verifiedValue: 'sso' });
+    await expect(
+      svc.assertVerified({ id: 'u-1', sessionId: 's-1', mfaPending: false, authMethod: 'sso' }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('reports the sso factor in status()', async () => {
+    const { svc } = makeService({ userRow: NO_TOTP, verifiedValue: null });
+    await expect(svc.status({ ...USER, authMethod: 'sso' })).resolves.toMatchObject({
+      verified: false,
+      factor: 'sso',
+    });
+  });
+
+  it('cannot be satisfied by typing a credential: verify refuses and checks nothing', async () => {
+    const { svc, passwords, mfa, redis } = makeService({ userRow: NO_TOTP, passwordVerify: true });
+    await expect(
+      svc.verify({ ...USER, authMethod: 'sso' }, 'anything', META),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(passwords.verify).not.toHaveBeenCalled();
+    expect(mfa.verify).not.toHaveBeenCalled();
+    expect(redis.client.set).not.toHaveBeenCalled();
+  });
+});
+
 describe('StepUpService.verify', () => {
   it('rejects an MFA-pending session before touching credentials', async () => {
     const { svc, prisma } = makeService({});
@@ -243,11 +307,26 @@ describe('StepUpService.verify', () => {
 });
 
 describe('StepUpService window helpers', () => {
+  const who = { id: 'u-1', sessionId: 's-1' };
+  const totp = { passwordHash: 'h', mfaEnabled: true, mfaSecretEncrypted: 'enc' };
+
   it('isVerified reflects key presence', async () => {
-    const present = makeService({ verifiedValue: 'mfa' });
-    await expect(present.svc.isVerified('s-1')).resolves.toBe(true);
-    const absent = makeService({ verifiedValue: null });
-    await expect(absent.svc.isVerified('s-1')).resolves.toBe(false);
+    const present = makeService({ userRow: totp, verifiedValue: 'mfa' });
+    await expect(present.svc.isVerified(who)).resolves.toBe(true);
+    const absent = makeService({ userRow: totp, verifiedValue: null });
+    await expect(absent.svc.isVerified(who)).resolves.toBe(false);
+  });
+
+  it('a window counts only while its factor is still the one owed (TOTP enrolled since an sso or password step-up)', async () => {
+    const sso = makeService({ userRow: totp, verifiedValue: 'sso' });
+    await expect(sso.svc.isVerified({ ...who, authMethod: 'sso' })).resolves.toBe(false);
+    const password = makeService({ userRow: totp, verifiedValue: 'password' });
+    await expect(password.svc.isVerified(who)).resolves.toBe(false);
+    const noTotp = makeService({
+      userRow: { passwordHash: 'h', mfaEnabled: false, mfaSecretEncrypted: null },
+      verifiedValue: 'sso',
+    });
+    await expect(noTotp.svc.isVerified({ ...who, authMethod: 'sso' })).resolves.toBe(true);
   });
 
   it('status reports verified, factor, and a non-negative expiry', async () => {

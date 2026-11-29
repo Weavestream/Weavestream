@@ -36,7 +36,9 @@ export class MfaEnrollmentGuard implements CanActivate {
     const user = req.user;
     if (!user) return true; // AuthGuard will have already rejected.
 
-    if (user.mfaEnforcementCompletedAt === null) {
+    // A session whose provider MFA is trusted (`idpMfa`) needs no TOTP
+    // enrolment; the person may still enrol voluntarily.
+    if (user.mfaEnforcementCompletedAt === null && !user.idpMfa) {
       // Not yet enrolled — block everything except explicitly MFA-setup routes
       // and logout, which needs a carve-out below.
       if (mfaSetupAllowed) return true;
