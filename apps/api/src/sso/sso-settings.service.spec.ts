@@ -633,6 +633,18 @@ describe('SsoSettingsService.test', () => {
     expect(calls.some((u) => u.includes('token.example.test'))).toBe(false);
   });
 
+  it('fails when the token address answers with a redirect, which sign-in does not follow', async () => {
+    scripted({
+      '/.well-known/openid-configuration': () => json(DISCOVERY),
+      '/token': () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example.test/token' } }),
+      '/keys': () => json({ keys: [RSA_KEY] }),
+    });
+    const r = await make().svc.test(ACTOR, META, { issuer: ISSUER });
+    expect(r).toMatchObject({ ok: false, issuerMatches: true });
+    expect(r.message).toMatch(/answers with a redirect/);
+    expect(calls.some((u) => u.includes('elsewhere.example.test'))).toBe(false);
+  });
+
   it('reaches the token address with a bare GET and no credentials', async () => {
     const seen: Array<{ url: string; init?: RequestInit }> = [];
     scripted({
@@ -680,6 +692,18 @@ describe('SsoSettingsService.test', () => {
     expect(r.ok).toBe(false);
     expect(r.discoveryReachable).toBe(false);
     expect(r.message).toMatch(/not allowed/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('reports an issuer whose name does not resolve as unreachable, not as refused', async () => {
+    const fetchSpy = jest.fn();
+    setDefaultResolveForTests(async () => {
+      throw new Error('getaddrinfo ENOTFOUND');
+    });
+    setDefaultFetchForTests(fetchSpy as never);
+    const r = await make().svc.test(ACTOR, META, { issuer: ISSUER });
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/Could not reach the issuer/);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

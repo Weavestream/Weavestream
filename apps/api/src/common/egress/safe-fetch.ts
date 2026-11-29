@@ -55,13 +55,17 @@ export class EgressBlockedError extends Error {
   readonly url: string;
   readonly hostname: string;
   readonly resolvedIps: readonly string[];
+  /** Human-readable detail, for logs. */
   readonly reason: string;
+  /** Why the request was refused, for callers that word their own message. */
+  readonly code: EgressBlockReason;
 
   constructor(opts: {
     url: string;
     hostname: string;
     resolvedIps: readonly string[];
     reason: string;
+    code: EgressBlockReason;
   }) {
     super(`Egress blocked for ${opts.url}: ${opts.reason}`);
     this.name = 'EgressBlockedError';
@@ -69,6 +73,7 @@ export class EgressBlockedError extends Error {
     this.hostname = opts.hostname;
     this.resolvedIps = opts.resolvedIps;
     this.reason = opts.reason;
+    this.code = opts.code;
   }
 }
 
@@ -383,22 +388,8 @@ async function safeFetchInternal(
     throw block(url, hostname, [], 'invalid_hostname', 'empty hostname', null);
   }
 
-  const allowPrivate = options.allowPrivateNetworks || config.allowAllPrivate;
-  const resolvedIps = await resolveAndCheck(url, hostname, {
-    resolve: resolveImpl,
-    allowPrivate,
-    extraAllowed: options.extraAllowedPrivateCidrs ?? [],
-  });
-
-  // Caller asked us to follow redirects (or didn't say — that's the
-  // fetch default). We force the underlying fetch into 'manual' so we
-  // can see each 3xx, then re-enter safeFetch on the Location target so
-  // the SSRF guard re-validates the hop. A redirect to a private IP
-  // raises EgressBlockedError exactly the same way a direct request
-  // would.
-  const callerRedirect = options.redirect ?? 'follow';
-  const followRedirects = callerRedirect === 'follow';
-
+  // The deadline and the caller's signal start before DNS, so a stalled
+  // lookup cannot hold the request past `timeoutMs`.
   const controller = new AbortController();
   const external = options.signal ?? null;
   if (external) {
@@ -408,6 +399,31 @@ async function safeFetchInternal(
   const timer = setTimeout(() => {
     controller.abort(new Error(`safeFetch timeout after ${options.timeoutMs}ms`));
   }, options.timeoutMs);
+
+  const allowPrivate = options.allowPrivateNetworks || config.allowAllPrivate;
+  let resolvedIps: string[];
+  try {
+    resolvedIps = await untilAborted(
+      resolveAndCheck(url, hostname, {
+        resolve: resolveImpl,
+        allowPrivate,
+        extraAllowed: options.extraAllowedPrivateCidrs ?? [],
+      }),
+      controller.signal,
+    );
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
+  }
+
+  // Caller asked us to follow redirects (or didn't say — that's the
+  // fetch default). We force the underlying fetch into 'manual' so we
+  // can see each 3xx, then re-enter safeFetch on the Location target so
+  // the SSRF guard re-validates the hop. A redirect to a private IP
+  // raises EgressBlockedError exactly the same way a direct request
+  // would.
+  const callerRedirect = options.redirect ?? 'follow';
+  const followRedirects = callerRedirect === 'follow';
 
   // DNS rebinding mitigation: pin the connect address to a validated
   // IP via an undici dispatcher so the kernel resolver can't return a
@@ -509,6 +525,34 @@ async function safeFetchInternal(
     await ownedAgent?.close().catch(() => {});
     throw err;
   }
+}
+
+/**
+ * Settle with `work`, or reject with the signal's reason as soon as it
+ * aborts. A DNS lookup cannot be cancelled, so an abandoned lookup runs on
+ * and its result is ignored.
+ */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    work.catch(() => {
+      // Abandoned: the caller already has the abort reason.
+    });
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 function isRedirectStatus(status: number): boolean {
@@ -744,6 +788,7 @@ function block(
     hostname,
     resolvedIps,
     reason: detail,
+    code: reason,
   });
 }
 

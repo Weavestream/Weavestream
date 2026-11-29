@@ -366,22 +366,34 @@ export class SsoSettingsService {
     // The code exchange posts to the token endpoint through the same egress
     // policy. Reach it once, with no credentials, so a token host that the
     // policy refuses (or that does not answer) fails here, not at sign-in.
-    // Any HTTP answer counts: a token endpoint refuses a bare GET.
+    // Any HTTP answer counts (a token endpoint refuses a bare GET), except a
+    // redirect: the code exchange never follows one, so sign-in would fail.
+    let tokenRedirects = false;
     try {
       const res = await fetcher(meta.token_endpoint, {
         method: 'GET',
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
       });
+      tokenRedirects = res.status >= 300 && res.status < 400;
       await discardBody(res);
     } catch (err) {
       return {
         ...found,
         issuerMatches: true,
         message:
-          err instanceof EgressBlockedError
+          isPrivateAddressRefused(err)
             ? 'The provider token address is not allowed: private, loopback and link-local network addresses are refused.'
             : 'Discovery worked, but the provider token address could not be reached.',
+      };
+    }
+    if (tokenRedirects) {
+      return {
+        ...found,
+        issuerMatches: true,
+        message:
+          'Discovery worked, but the provider token address answers with a redirect. ' +
+          'Sign-in does not follow redirects, so it would fail.',
       };
     }
     let jwksReachable = false;
@@ -524,8 +536,17 @@ function hostOf(url: string): string {
   }
 }
 
+/**
+ * The egress guard refused a private, loopback or link-local address. Any
+ * other egress failure (DNS did not resolve, for example) is "unreachable",
+ * not "not allowed".
+ */
+function isPrivateAddressRefused(err: unknown): boolean {
+  return err instanceof EgressBlockedError && err.code === 'private_ip_blocked';
+}
+
 function unreachableMessage(err: unknown): string {
-  if (err instanceof EgressBlockedError) {
+  if (isPrivateAddressRefused(err)) {
     return 'That address is not allowed: private, loopback and link-local network addresses are refused.';
   }
   return 'Could not reach the issuer. Check the URL and that the server can make outbound HTTPS requests.';

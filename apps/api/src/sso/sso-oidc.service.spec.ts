@@ -277,10 +277,16 @@ describe('fetcherFor (SSRF posture by config source)', () => {
       return jsonResponse({});
     }) as never);
     const ctl = new AbortController();
-    ctl.abort();
     await fetcherFor('database')('https://idp.example.test/x', { method: 'GET', signal: ctl.signal });
-    // The request carries an already-aborted signal: the real fetch refuses it.
+    // The request's signal follows the caller's.
+    expect(seen[0]?.aborted).toBe(false);
+    ctl.abort();
     expect(seen[0]?.aborted).toBe(true);
+    // An already-aborted signal is refused before DNS and before any request.
+    await expect(
+      fetcherFor('database')('https://idp.example.test/x', { method: 'GET', signal: AbortSignal.abort() }),
+    ).rejects.toBeDefined();
+    expect(seen).toHaveLength(1);
   });
 
   it('database source: the deadline also covers a body that stalls after the headers', async () => {
