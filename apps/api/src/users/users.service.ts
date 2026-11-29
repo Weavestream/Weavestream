@@ -301,6 +301,7 @@ export class UsersService {
     // (or re-roled) with its sessions or keys still live, or revoked against
     // a profile write that rolled back.
     const {
+      changed,
       before,
       row: updated,
       isRoleChange,
@@ -335,9 +336,12 @@ export class UsersService {
       // Resolve the effective post-update role so we can validate the
       // OPERATOR axes against the right baseline.
       const nextRole = input.role ?? before.role;
+      // An empty capability list grants nothing, so a non-OPERATOR role may
+      // carry one — the same rule as `create` and the shared Zod schema.
+      // Rejecting it made every demotion away from OPERATOR fail (#131).
       const operatorAxesTouched =
         input.globalAccess !== undefined ||
-        input.platformCapabilities !== undefined;
+        (input.platformCapabilities?.length ?? 0) > 0;
 
       if (nextRole === 'OPERATOR') {
         // Non-OPERATOR -> OPERATOR transition needs an explicit
@@ -353,6 +357,34 @@ export class UsersService {
         throw new BadRequestException(
           'globalAccess and platformCapabilities are only valid for OPERATOR users',
         );
+      }
+
+      // A PATCH that changes nothing writes no row and no audit entry
+      // (AGENTS.md §6) — e.g. a non-OPERATOR resent with the empty
+      // capability list it already has, or a capability set only reordered.
+      const changesSomething =
+        hasAuthorityChanged(before, {
+          role: nextRole,
+          globalAccess:
+            input.globalAccess !== undefined ? input.globalAccess : before.globalAccess,
+          platformCapabilities: input.platformCapabilities ?? before.platformCapabilities,
+        }) ||
+        (input.name !== undefined && input.name !== before.name) ||
+        (input.timezone !== undefined && input.timezone !== before.timezone) ||
+        (input.isActive !== undefined && input.isActive !== before.isActive);
+      if (!changesSomething) {
+        const row = await tx.user.findUnique({ where: { id }, select: ADMIN_USER_SELECT });
+        if (!row) throw new NotFoundException();
+        return {
+          changed: false,
+          before,
+          row,
+          isRoleChange: false,
+          isDeactivation: false,
+          isActivation: false,
+          authorityChanged: false,
+          revoked: null,
+        };
       }
 
       const isDeactivation =
@@ -423,6 +455,7 @@ export class UsersService {
           : null;
 
       return {
+        changed: true,
         before,
         row,
         isRoleChange,
@@ -432,6 +465,8 @@ export class UsersService {
         revoked,
       };
     });
+
+    if (!changed) return updated;
 
     // Outside the transaction: cache invalidation is not part of the atomic
     // unit and must not be able to roll it back.

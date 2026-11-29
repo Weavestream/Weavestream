@@ -26,6 +26,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Fixed
 
+- **A user can be moved off the Operator role again.** Changing an Operator to Super admin or any other role failed with "globalAccess and platformCapabilities are only valid for OPERATOR users", and the role stayed Operator. ([#131](https://github.com/Weavestream/Weavestream/issues/131))
 - **Saving a password no longer lists notes as changed every time.** A field is flagged as changed only when its value differs, so unchanged notes, password or TOTP no longer create a change entry. So that saving can never confirm a guessed secret, a re-sent password or TOTP secret still counts as changed on credentials that require a reason to view, and for API keys and MCP connections without reveal access. Versions saved before this release keep the change markers they were recorded with.
 - **Changing a password's name, username or URL now updates its strength score.** The score checks whether the password contains those values, so it went stale when only they changed.
 

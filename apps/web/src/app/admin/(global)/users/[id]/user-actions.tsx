@@ -346,15 +346,11 @@ function EditDialog({
     setError(null);
     setPending(true);
     const body: Record<string, unknown> = { name, role };
+    // Demoting away from OPERATOR sends no axes: the API clears the
+    // previous role's globalAccess and capabilities itself.
     if (showOperatorAxes) {
       body.globalAccess = globalAccess;
       body.platformCapabilities = capabilities;
-    } else if (user.role === 'OPERATOR') {
-      // Demoting away from OPERATOR — explicitly clear so the API
-      // doesn't reject "leftover" axes from the previous role. The
-      // service also wipes them server-side, but sending an empty
-      // capability list keeps the request body self-explanatory.
-      body.platformCapabilities = [];
     }
     const res = await apiFetch<UserUpdateResponse>(`/users/${user.id}`, {
       method: 'PATCH',
