@@ -42,6 +42,8 @@ export interface OAuthAdapterDeps {
    * already deleted here, and the connection must be revoked with it.
    */
   onReplay: (grantId: string) => Promise<void>;
+  /** The library ended a grant (a replay, a client revocation): revoke its connection. */
+  onGrantEnded: (grantId: string) => Promise<void>;
 }
 
 export function oauthAdapterFactory(deps: OAuthAdapterDeps): (name: string) => Adapter {
@@ -144,14 +146,20 @@ export class PrismaOAuthAdapter implements Adapter {
     throw this.deps.invalidGrant('grant request is invalid');
   }
 
+  /**
+   * Destroying a grant also revokes its connection. The library awaits this
+   * before it answers and skips it when `revokeGrantPolicy` keeps the grant;
+   * it does not wait for listeners of its `grant.revoked` event. The grant
+   * goes first, so a failed revocation still leaves no usable refresh token.
+   */
   async destroy(id: string): Promise<void> {
     await this.deps.prisma.oAuthArtifact.deleteMany({ where: { id: this.key(id) } });
+    if (this.name === 'Grant') await this.deps.onGrantEnded(id);
   }
 
   /**
    * Deletes this model's artifacts only. The library calls it once per model
-   * when a grant ends; the connection itself is revoked from the
-   * `grant.revoked` event, once.
+   * when a grant ends; the connection is revoked with the grant (`destroy`).
    */
   async revokeByGrantId(grantId: string): Promise<void> {
     await this.deps.prisma.oAuthArtifact.deleteMany({ where: { kind: this.name, grantId } });
