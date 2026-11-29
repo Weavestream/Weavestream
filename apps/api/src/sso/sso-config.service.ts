@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { stripTrailingSlashes } from '@weavestream/shared';
 import { EnvService } from '../config/env.service.js';
 import {
   IntegrationSecretEncryptionService,
@@ -121,7 +122,7 @@ export class SsoConfigService {
 
   /** The redirect URI to register at the identity provider. */
   callbackUrl(): string {
-    return `${this.env.values.API_URL.replace(/\/+$/, '')}${SSO_CALLBACK_PATH}`;
+    return `${stripTrailingSlashes(this.env.values.API_URL)}${SSO_CALLBACK_PATH}`;
   }
 
   /**
