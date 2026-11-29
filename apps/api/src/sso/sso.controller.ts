@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
-import type { SsoConfig, SsoErrorCode } from '@weavestream/shared';
+import { stripTrailingSlashes, type SsoConfig, type SsoErrorCode } from '@weavestream/shared';
 import { AuthThrottle, Public } from '../common/public.decorator.js';
 import { AuthedOnly } from '../rbac/require-permission.decorator.js';
 import { CurrentUser, type AuthedUser } from '../common/current-user.decorator.js';
@@ -221,6 +221,6 @@ export class SsoController {
 
   /** `APP_URL` + a fixed path. Never derived from the request. */
   private landing(path: string): string {
-    return `${this.env.values.APP_URL.replace(/\/+$/, '')}${path}`;
+    return `${stripTrailingSlashes(this.env.values.APP_URL)}${path}`;
   }
 }

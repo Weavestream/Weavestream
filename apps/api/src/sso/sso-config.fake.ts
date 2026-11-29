@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '@weavestream/shared';
 import type { SsoConfigService, SsoResolvedConfig } from './sso-config.service.js';
 
 /**
@@ -24,7 +25,7 @@ export function fakeSsoConfig(values: Record<string, unknown> = {}): SsoConfigSe
   };
   return {
     get: async () => resolved,
-    callbackUrl: () => `${String(v.API_URL ?? 'https://wiki.example.test').replace(/\/+$/, '')}/v1/auth/sso/callback`,
+    callbackUrl: () => `${stripTrailingSlashes(String(v.API_URL ?? 'https://wiki.example.test'))}/v1/auth/sso/callback`,
     envManaged: !!v.SSO_OIDC_ISSUER,
   } as unknown as SsoConfigService;
 }
