@@ -13,6 +13,8 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-11-29
+
 ### Added
 
 - **Restore a single field from password history.** Next to the captured name, username and URL, **Restore this username** (or URL or name) brings back one field without touching the password. Restoring adds a new version and keeps the current one in history.
@@ -23,6 +25,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Changed
 
 - **Password history shows the name, username and URL of every version.** Earlier usernames can be read straight from the list, and the fields that changed are highlighted. Notes, passwords and TOTP secrets stay encrypted and are only shown through **Reveal**. Client-portal users still see only the history metadata (who changed which fields, and when), never these captured values.
+- **Option cards look the same everywhere.** The platform capabilities picker in the create and edit user dialogs, **Include passwords (plaintext)** in the export wizard, and the internal access choice on a password use the shared option cards. The export option no longer turns the card red; its warning text turns red while it is selected. Arrow keys now move between the two internal access choices.
 
 ### Fixed
 
@@ -37,6 +40,12 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 - **New sign-in password hashes use the standard Argon2 parameter order.** The `argon2` library is updated from 0.45.1 to 0.45.2, which npm marks as the fix for a hash-encoding bug. Version 0.45.1 wrote the cost settings as `m=…,p=…,t=…` instead of the order the Argon2 hash format requires (`m=…,t=…,p=…`). The hash itself was never wrong, so every existing password keeps working and nobody needs to reset or sign in again.
 - **Next.js is updated to 16.4.6.** This fixes seven advisories published for 16.4.3: GHSA-pc58-hwjq-p385, GHSA-7qx7-33qx-rqx2, GHSA-f3mh-rxg3-f5g2, GHSA-rhh4-g77r-r9qj, GHSA-vvgp-ww4w-46vf, GHSA-vc7v-qv4w-wrv8 and GHSA-mfr8-8qww-v76h. Two can apply to a self-hosted install: the `/api` proxy forwards upstream responses (GHSA-pc58, response desync behind some HTTP/1.1 proxies), and the image optimizer is used (GHSA-7qx7, SVG accepted while disabled). The other five cover Edge runtime route handlers and `use cache`, which Weavestream does not use.
+- **Error responses and their log lines no longer include the query string.** When a check such as the rate limit or CSRF protection refused a request before it reached its handler, the error body's `instance` field and the log line held the full URL. For a single sign-on callback, that URL carries the authorization code and state. Both now hold only the path, as the access log already did.
+
+### Upgrade notes
+
+- Migrations `0096_sso_identities`, `0097_sso_settings` and `0098_asset_versions` apply automatically. They only add tables and columns, and nothing changes at deploy: single sign-on stays off until you configure it, and asset history starts on each asset's next edit.
+- On the first integration sync after upgrading, assets whose title differs from their layout's primary field are renamed once, and each rename adds a version entry.
 
 ## [1.13.2] - 2026-11-16
 
