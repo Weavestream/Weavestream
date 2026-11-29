@@ -153,6 +153,30 @@ describe('AssetLayoutsService read-path field visibility', () => {
       expect(layout.fields.map((f) => f.slug)).toEqual(['hostname', 'internal_note']);
     });
 
+    it('serves a client no creator id, and staff the creator id (list and get)', async () => {
+      const prisma = makePrisma();
+      const row = { ...makeLayoutRow([makeField()]), createdBy: 'staff-creator-1' };
+      prisma.assetLayout.findUnique.mockResolvedValue(row);
+      prisma.assetLayout.findMany.mockResolvedValue([row]);
+      const svc = makeService(prisma);
+      expect((await svc.get(CLIENT, 'l-1')).createdBy).toBeNull();
+      expect((await svc.list(CLIENT))[0]!.createdBy).toBeNull();
+      expect((await svc.get(OPERATOR, 'l-1')).createdBy).toBe('staff-creator-1');
+      expect((await svc.list(OPERATOR))[0]!.createdBy).toBe('staff-creator-1');
+    });
+
+    it('never returns an archived field to CLIENT_USER, visible to clients or not', async () => {
+      const prisma = makePrisma();
+      prisma.assetLayout.findUnique.mockResolvedValue(
+        makeLayoutRow([
+          makeField(),
+          makeField({ id: 'f-3', slug: 'retired_visible', name: 'Retired', visibleToClients: true, archivedAt: new Date('2026-01-01'), isPrimary: false, position: 2 }),
+        ]),
+      );
+      const layout = await makeService(prisma).get(CLIENT, 'l-1');
+      expect(layout.fields.map((f) => f.slug)).toEqual(['hostname']);
+    });
+
     it('serializer withholds a non-visible field from CLIENT_USER even if the query returns it (defense-in-depth)', async () => {
       const prisma = makePrisma();
       // Simulate a fake/refactor that ignored the include WHERE.

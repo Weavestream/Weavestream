@@ -617,6 +617,29 @@ describe('UploadsService.classifyArticleUploads', () => {
     expect(result.get(UPLOAD_LIVE_AND_VERSION)?.state).toBe('versioned');
   });
 
+  it('finds an id written in upper case, in both scans', async () => {
+    const id = 'abcdef00-0000-4000-8000-00000000000a';
+    const { service, queryRaw } = makeService({
+      liveRows: [
+        {
+          id: LIVE_ARTICLE,
+          slug: 'live-one',
+          title: 'Live One',
+          archived_at: null,
+          content_text: null,
+          markdown_source: `![](${url(id.toUpperCase())})`,
+        },
+      ],
+      versionRows: [],
+    });
+    const result = await service.classifyArticleUploads(COMPANY, [id]);
+    expect(result.get(id)?.state).toBe('live');
+    for (const [query] of queryRaw.mock.calls as Array<[{ sql: string }]>) {
+      expect(query.sql.match(/ ~\* /g)).toHaveLength(2);
+      expect(query.sql).not.toMatch(/ ~ /);
+    }
+  });
+
   it('marks every requested id as orphan when none survives the UUID filter', async () => {
     const { service, queryRaw } = makeService({
       liveRows: [],
@@ -824,6 +847,14 @@ describe('UploadsService.assertReadable (CLIENT_USER gate)', () => {
       },
       assetField: {
         findFirst: jest.fn().mockResolvedValue(opts.assetField ?? null),
+      },
+      // Asset uploads are checked against FILE field values (none here) and
+      // against their linked asset, which exists.
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      asset: {
+        findMany: jest.fn(async (args: { where: { id: { in: string[] } } }) =>
+          args.where.id.in.map((id) => ({ id })),
+        ),
       },
     };
     const storage = {
@@ -1411,6 +1442,14 @@ describe('UploadsService.paginatedList CLIENT_USER filter', () => {
       article: { findMany: articleFindMany },
       password: { findMany: passwordFindMany },
       assetField: { findMany: assetFieldFindMany },
+      // Asset uploads are checked against FILE field values (none here) and
+      // against their linked asset, which exists.
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      asset: {
+        findMany: jest.fn(async (args: { where: { id: { in: string[] } } }) =>
+          args.where.id.in.map((id) => ({ id })),
+        ),
+      },
     };
     const service = new UploadsService(
       prisma as never,

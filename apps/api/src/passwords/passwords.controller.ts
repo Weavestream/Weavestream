@@ -227,8 +227,11 @@ export class PasswordFoldersController {
 
   @Get()
   @RequirePermission('password.read', { companyIdFrom: 'params.companyId' })
-  async list(@Param('companyId', new ParseUUIDPipe()) companyId: string) {
-    const items = await this.passwords.listFolders(companyId);
+  async list(
+    @CurrentUser() actor: AuthedUser,
+    @Param('companyId', new ParseUUIDPipe()) companyId: string,
+  ) {
+    const items = await this.passwords.listFolders(actor, companyId);
     return { items };
   }
 

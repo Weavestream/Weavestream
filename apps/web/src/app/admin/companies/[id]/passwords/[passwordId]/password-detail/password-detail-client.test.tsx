@@ -301,10 +301,11 @@ describe('PasswordDetailClient metadata disclosure', () => {
     // `changedByName` is null only when the user row is gone, which the
     // app never causes — the old fallback rendered `changedBy`, a bare
     // uuid, and it read like a name.
+    const orphanUserId = '8f14e45f-ceea-467a-9f8b-1a2b3c4d5e6f';
     const orphan: PasswordVersionSummary = {
       version: 2,
       changedFields: ['password'],
-      changedBy: '8f14e45f-ceea-467a-9f8b-1a2b3c4d5e6f',
+      changedBy: orphanUserId,
       changedByName: null,
       changeReason: null,
       createdAt: '2026-07-02T00:00:00.000Z',
@@ -312,12 +313,12 @@ describe('PasswordDetailClient metadata disclosure', () => {
     renderWith({}, [orphan, { ...orphan, version: 1, changedByName: 'Real Person' }]);
     fireEvent.click(screen.getByText('show more'));
 
-    expect(screen.queryByText(orphan.changedBy)).not.toBeInTheDocument();
+    expect(screen.queryByText(orphanUserId)).not.toBeInTheDocument();
     expect(screen.getByText('v2')).toBeInTheDocument();
 
     // The panel shows only the newest version until asked for the rest.
     fireEvent.click(screen.getByText('View full history'));
-    expect(screen.queryByText(orphan.changedBy)).not.toBeInTheDocument();
+    expect(screen.queryByText(orphanUserId)).not.toBeInTheDocument();
     // A resolvable author is still named.
     expect(screen.getByText('Real Person')).toBeInTheDocument();
   });

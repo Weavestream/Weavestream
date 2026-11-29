@@ -9,6 +9,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { entityHrefFor } from './entity-href.js';
+import { clientReadableUploadSql } from '../uploads/client-upload-visibility.js';
 
 export type MentionKind = 'asset' | 'article' | 'password';
 
@@ -210,11 +211,21 @@ export class SearchService {
       // hidden field text on assets and is empty for hidden articles,
       // we refuse to match any row whose entire source record was
       // marked `visible_to_clients = false`. This applies to Article,
-      // MonitoredDomain, and Password rows; Upload + Asset rows are
-      // always visible (with per-field redaction on assets via
-      // body_public).
+      // MonitoredDomain, and Password rows. Asset rows are always
+      // visible (with per-field redaction via body_public). Upload rows
+      // carry no flag of their own (the index row is always
+      // `visible_to_clients = true`), so each one is checked against
+      // its parent with the same rule `UploadsService.assertReadable`
+      // applies, in this one query so paging stays right.
       whereParts.push(
         Prisma.sql`(si.entity_type NOT IN ('article', 'domain', 'password') OR si.visible_to_clients = true)`,
+      );
+      whereParts.push(
+        Prisma.sql`(si.entity_type <> 'upload' OR EXISTS (
+          SELECT 1 FROM uploads u
+          WHERE u.id = si.entity_id AND u.company_id = si.company_id
+            AND ${clientReadableUploadSql('u', actor.id)}
+        ))`,
       );
     }
 
@@ -302,7 +313,7 @@ export class SearchService {
         ${scoreExpr}     AS score
       FROM "search_index" si
       WHERE ${where}
-      ORDER BY score DESC, si.updated_at DESC
+      ORDER BY score DESC, si.updated_at DESC, si.entity_type, si.entity_id
       LIMIT ${limit}
       OFFSET ${offset}
     `);

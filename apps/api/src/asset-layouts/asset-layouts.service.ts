@@ -889,7 +889,8 @@ export class AssetLayoutsService {
       version: layout.version,
       position: layout.position,
       archivedAt: layout.archivedAt,
-      createdBy: layout.createdBy,
+      // A client reader is not told which staff user created the layout.
+      createdBy: role === 'CLIENT_USER' ? null : layout.createdBy,
       createdAt: layout.createdAt,
       updatedAt: layout.updatedAt,
       fields: fields

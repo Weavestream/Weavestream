@@ -48,7 +48,8 @@ not touch the source tables. Each row carries two body columns:
   `visibleToClients=false`*. For articles it always carries the full plaintext.
 
 Read-time access control is applied in `SearchService.search()`: client users
-query `body_public` only, non-visible article/password rows are refused, and the
+query `body_public` only, non-visible article/password rows are refused, file
+rows follow the same read rule as opening the file, and the
 password `restricted_to_user_ids` allow-list is enforced for internal users (see
 WS-001 in the security history). Field types that should never be indexed (files,
 Vaultwarden links, asset references) are excluded from both bodies.

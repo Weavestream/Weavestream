@@ -28,7 +28,7 @@ import type {
   DnsSubResult,
   TlsSubResult,
 } from './engine/index.js';
-import { expirationDismissalKey } from '@weavestream/shared';
+import { expirationDismissalKey, type UserRole } from '@weavestream/shared';
 import { loadDismissalMap } from '../expirations/expiration-dismissals.service.js';
 
 /**
@@ -168,7 +168,7 @@ export class DomainsService {
     const hasMore = rows.length > limit;
     const slice = hasMore ? rows.slice(0, limit) : rows;
     return {
-      items: slice.map((r) => this.serialize(r)),
+      items: slice.map((r) => this.serialize(r, actor.role)),
       nextCursor: hasMore ? slice[slice.length - 1]!.id : null,
     };
   }
@@ -190,7 +190,7 @@ export class DomainsService {
     // integration's name is MSP configuration, so client users never get it.
     const { workspaceIntegration, microsoftIntegration, ...domain } = row;
     return {
-      ...this.serialize(domain),
+      ...this.serialize(domain, actor.role),
       workspaceIntegrationName:
         actor.role === 'CLIENT_USER' ? null : (workspaceIntegration?.name ?? null),
       microsoftIntegrationName:
@@ -688,7 +688,10 @@ export class DomainsService {
     }
   }
 
-  private serialize(row: MonitoredDomain): SerializedMonitoredDomain {
+  private serialize(row: MonitoredDomain, role?: UserRole): SerializedMonitoredDomain {
+    // Integration ids and the creator's id are staff-only: a client reader
+    // gets null, keys kept.
+    const staff = role !== 'CLIENT_USER';
     return {
       id: row.id,
       companyId: row.companyId,
@@ -714,19 +717,19 @@ export class DomainsService {
       nameservers: row.nameservers,
       registrarSyncedAt: row.registrarSyncedAt,
       registrarMissingSince: row.registrarMissingSince,
-      workspaceIntegrationId: row.workspaceIntegrationId,
+      workspaceIntegrationId: staff ? row.workspaceIntegrationId : null,
       workspaceRole: row.workspaceRole,
       workspaceAliasOf: row.workspaceAliasOf,
       workspaceSyncedAt: row.workspaceSyncedAt,
       workspaceMissingSince: row.workspaceMissingSince,
-      microsoftIntegrationId: row.microsoftIntegrationId,
+      microsoftIntegrationId: staff ? row.microsoftIntegrationId : null,
       microsoftDefault: row.microsoftDefault,
       microsoftAuthType: row.microsoftAuthType,
       microsoftServices: row.microsoftServices,
       microsoftSyncedAt: row.microsoftSyncedAt,
       microsoftMissingSince: row.microsoftMissingSince,
       archivedAt: row.archivedAt,
-      createdBy: row.createdBy,
+      createdBy: staff ? row.createdBy : null,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };

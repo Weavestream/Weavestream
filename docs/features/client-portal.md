@@ -27,7 +27,7 @@ Client users only see content explicitly marked as visible to them. Everything e
 |---|---|
 | Articles | Articles with `visibleToClients = true` |
 | Assets | Asset records, with fields where `visibleToClients = true` |
-| Passwords | Passwords with `visibleToClients = true` (if the user has the right role) |
+| Passwords | Passwords with `visibleToClients = true` |
 | Domains | Domains with `visibleToClients = true` |
 | Photos | Gallery of uploaded images |
 
@@ -35,12 +35,11 @@ Client users only see content explicitly marked as visible to them. Everything e
 
 Field-level visibility is enforced on the **server**. When an asset record is fetched for the client portal, all fields marked `visibleToClients = false` are stripped from the response payload before it is sent to the browser. This prevents a client from seeing sensitive fields even if they inspect network traffic.
 
-## Client Portal Roles
+## Client User Access
 
-| Role | Access |
-|---|---|
-| `CLIENT_ADMIN` | Can view all client-visible content and manage other client users within their tenant |
-| `CLIENT_VIEWER` | Read-only access to all client-visible content |
+Client users have one global role, `CLIENT_USER`, and a **read-only** membership in each tenant they can open. There are no separate client administrator or viewer roles: a client user cannot manage other client users, create or edit content, or reach the admin interface. Operators manage client accounts and memberships from the admin interface.
+
+Tags are shared across all tenants, so the portal does not list them: for a client user the tag list is empty and creating a tag is refused with 403. Tag names still appear on the assets a client user can open.
 
 ## Authentication
 
@@ -50,7 +49,7 @@ Forced TOTP MFA applies to all accounts, including client users.
 
 ## Credential Access in the Portal
 
-Passwords marked `visibleToClients` are accessible in the portal for users with the appropriate role. The same access controls apply as in the admin vault:
+Passwords marked `visibleToClients` are accessible in the portal. The same access controls apply as in the admin vault:
 
 - Reveal audit trail (every decryption logged)
 - Optional reason-to-view prompt

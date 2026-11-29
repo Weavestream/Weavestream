@@ -2430,3 +2430,140 @@ describe('never-published drafts — "Save draft" on a new article (#117)', () =
     expect(versions[0]).toMatchObject({ isDraft: false, changeReason: 'initial version' });
   });
 });
+
+describe('staff identity is not served to CLIENT_USER', () => {
+  const STAFF = { id: 'u-1', name: 'Sam Staff', email: 'sam@example.com' };
+
+  function harness() {
+    const stubs = makeStubs();
+    const lookups = {
+      findMany: jest.spyOn(stubs.prisma.user, 'findMany').mockResolvedValue([STAFF]),
+      findUnique: jest.spyOn(stubs.prisma.user, 'findUnique').mockResolvedValue(STAFF),
+    };
+    stubs.articles.push({
+      id: 'art-1',
+      companyId: 'c-1',
+      folderId: null,
+      title: 'Runbook',
+      slug: 'runbook',
+      editorMode: 'tiptap',
+      markdownSource: null,
+      content: doc('body') as unknown as Prisma.JsonValue,
+      contentPlaintext: 'body',
+      excerpt: null,
+      derivedExcerpt: 'body',
+      aiSummary: null,
+      aiSummaryModel: null,
+      aiSummaryAt: new Date(0),
+      visibleToClients: true,
+      createdAt: new Date('2024-01-01T00:00:00Z'),
+      updatedAt: new Date('2024-01-01T00:00:00Z'),
+      createdBy: STAFF.id,
+      updatedBy: STAFF.id,
+      revision: 1,
+      archivedAt: null,
+    });
+    stubs.versions.push({
+      id: 'av-1',
+      articleId: 'art-1',
+      companyId: 'c-1',
+      version: 1,
+      isDraft: false,
+      title: 'Runbook',
+      slug: 'runbook',
+      folderId: null,
+      visibleToClients: true,
+      editorMode: 'tiptap',
+      content: doc('body') as unknown as Prisma.JsonValue,
+      markdownSource: null,
+      contentPlaintext: 'body',
+      excerpt: 'body',
+      changedFields: ['title'],
+      changedBy: STAFF.id,
+      changeReason: 'initial version',
+      createdAt: new Date('2024-01-01T00:00:00Z'),
+      updatedAt: new Date('2024-01-01T00:00:00Z'),
+    });
+    const svc = new ArticlesService(
+      stubs.prisma as never,
+      stubs.audit as never,
+      stubs.stars as never,
+      stubs.uploads as never,
+      stubs.relations as never,
+      { isAutoSummariesEnabled: async () => false } as never,
+      { enqueueArticleSummary: async () => 'job-1' } as never,
+    );
+    return { svc, lookups, stubs };
+  }
+
+  const client = actor({ id: 'u-client', role: 'CLIENT_USER' });
+
+  it('list serves null actors, with the keys present', async () => {
+    const { svc, lookups } = harness();
+    const { items } = await svc.list(client, 'c-1');
+    expect(items[0]).toMatchObject({
+      createdBy: null,
+      updatedBy: null,
+      createdByUser: null,
+      updatedByUser: null,
+    });
+    expect(lookups.findMany).not.toHaveBeenCalled();
+  });
+
+  it('getById and getBySlug serve null actors', async () => {
+    const { svc } = harness();
+    for (const out of [
+      await svc.getById(client, 'c-1', 'art-1'),
+      await svc.getBySlug(client, 'c-1', 'runbook'),
+    ]) {
+      expect(out).toMatchObject({
+        createdBy: null,
+        updatedBy: null,
+        createdByUser: null,
+        updatedByUser: null,
+      });
+    }
+  });
+
+  it('version list and detail serve no author id or name', async () => {
+    const { svc, lookups } = harness();
+    const [summary] = await svc.listVersions(client, 'c-1', 'art-1');
+    const detail = await svc.getVersion(client, 'c-1', 'art-1', 1);
+    for (const v of [summary!, detail]) {
+      expect(v.changedBy).toBeNull();
+      expect(v.changedByName).toBeNull();
+    }
+    expect(lookups.findMany).not.toHaveBeenCalled();
+    expect(lookups.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('detail serves no integration provenance to a client reader', async () => {
+    const { svc, stubs } = harness();
+    const lookup = jest.spyOn(stubs.prisma.integrationSyncRecord, 'findMany');
+    for (const out of [
+      await svc.getById(client, 'c-1', 'art-1'),
+      await svc.getBySlug(client, 'c-1', 'runbook'),
+    ]) {
+      expect(out.provenance).toEqual([]);
+    }
+    expect(lookup).not.toHaveBeenCalled();
+    await svc.getById(actor(), 'c-1', 'art-1');
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('staff responses are unchanged', async () => {
+    const { svc } = harness();
+    const staff = actor();
+    const { items } = await svc.list(staff, 'c-1');
+    expect(items[0]).toMatchObject({
+      createdBy: STAFF.id,
+      updatedByUser: { id: STAFF.id, name: STAFF.name },
+    });
+    const detail = await svc.getById(staff, 'c-1', 'art-1');
+    expect(detail.createdByUser).toEqual({ id: STAFF.id, name: STAFF.name });
+    const [summary] = await svc.listVersions(staff, 'c-1', 'art-1');
+    expect(summary).toMatchObject({ changedBy: STAFF.id, changedByName: STAFF.name });
+    const v = await svc.getVersion(staff, 'c-1', 'art-1', 1);
+    expect(v).toMatchObject({ changedBy: STAFF.id, changedByName: STAFF.name });
+  });
+});

@@ -88,7 +88,7 @@ Every change to a password is stored as an immutable `PasswordVersion` record ca
 
 The history panel shows the captured **name, username and URL** for every version and highlights the ones that changed, so earlier usernames can be read straight from the list. Notes, passwords and TOTP secrets are encrypted and are never listed; the password can be revealed per version with the usual permission and reason rules.
 
-Client-portal users (`CLIENT_USER`) never receive the captured name, username or URL from the history API, even for a password shared with clients: it may have had an internal name or username before it was shared. They see the same metadata as before (version, changed fields, actor, reason and time).
+Client-portal users (`CLIENT_USER`) never receive the captured name, username or URL from the history API, even for a password shared with clients: it may have had an internal name or username before it was shared. They see the version, the changed fields and the time, but not who made the change. A change reason is free text written by staff, so they only see the generic "restore from vN" of a full restore.
 
 ### Restoring
 
@@ -177,6 +177,10 @@ Passwords with an expiry date appear in the **Expirations** dashboard (`/admin/e
 ## Password Folders
 
 Credentials are organised into a hierarchical **folder tree** per tenant. Folders can be nested to any depth.
+
+### Folders in the client portal
+
+A client user sees only the folders that hold at least one credential they can see (visible to clients, not archived), plus the parent folders needed to reach them. Other folder names are not served. Staff see every folder. A credential's attachments follow the credential's internal access list for every role except super admin, including deleting a file.
 
 ### Folder Settings
 

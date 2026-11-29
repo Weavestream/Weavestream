@@ -82,8 +82,9 @@ export interface SerializedPasswordSummary {
   requireReasonToView: boolean;
   restrictedToUserIds: string[];
   archivedAt: Date | null;
-  createdBy: string;
-  updatedBy: string;
+  /** Null for a CLIENT_USER reader. */
+  createdBy: string | null;
+  updatedBy: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -113,7 +114,8 @@ export interface PasswordTotpPayload {
 export interface SerializedPasswordVersion {
   version: number;
   changedFields: string[];
-  changedBy: string;
+  /** Null for a CLIENT_USER reader. */
+  changedBy: string | null;
   changedByName: string | null;
   changeReason: string | null;
   createdAt: Date;
@@ -148,6 +150,15 @@ export interface PasswordAccessUser {
   role: 'SUPER_ADMIN' | 'OPERATOR' | 'CONTRACTOR';
   accessSource: 'super_admin' | 'membership' | 'global';
   alwaysIncluded: boolean;
+}
+
+/**
+ * Change reasons are free text written by staff. A client reader only ever
+ * sees the generic form of a restore; every other reason becomes null.
+ */
+function reasonForClient(reason: string | null): string | null {
+  const m = reason?.match(/^restore from v(\d+)/);
+  return m ? `restore from v${m[1]}` : null;
 }
 
 /**
@@ -252,20 +263,27 @@ export class PasswordsService {
       orderBy: { version: 'desc' },
     });
     if (rows.length === 0) return [];
-    const userIds = Array.from(new Set(rows.map((r) => r.changedBy)));
-    const users = await this.prisma.user.findMany({
-      where: { id: { in: userIds } },
-      select: { id: true, name: true },
-    });
-    const nameById = new Map(users.map((u) => [u.id, u.name] as const));
     const isClient = actor.role === 'CLIENT_USER';
+    // A client reader gets no author name, so no lookup is made for one.
+    const userIds = Array.from(new Set(rows.map((r) => r.changedBy)));
+    const users = isClient
+      ? []
+      : await this.prisma.user.findMany({
+          where: { id: { in: userIds } },
+          select: { id: true, name: true },
+        });
+    const nameById = new Map(users.map((u) => [u.id, u.name] as const));
     return rows.map((r) => {
       const base: SerializedPasswordVersion = {
         version: r.version,
         changedFields: r.changedFields,
-        changedBy: r.changedBy,
-        changedByName: nameById.get(r.changedBy) ?? null,
-        changeReason: r.changeReason,
+        // A client reader gets neither the author name nor the staff
+        // user id.
+        changedBy: isClient ? null : r.changedBy,
+        changedByName: isClient ? null : nameById.get(r.changedBy) ?? null,
+        // Free text may name people or incidents: a client reader gets only
+        // the generated restore reason.
+        changeReason: isClient ? reasonForClient(r.changeReason) : r.changeReason,
         createdAt: r.createdAt,
       };
       if (isClient) return base;
@@ -1196,12 +1214,44 @@ export class PasswordsService {
   // Folders
   // ------------------------------------------------------------------
 
-  async listFolders(companyId: string): Promise<SerializedPasswordFolder[]> {
+  /**
+   * Folder list. Staff get every non-archived folder. A CLIENT_USER gets
+   * only folders that hold at least one password they may see
+   * (`passwordReadWhereFor`: client-visible; archived ones never count),
+   * plus the ancestors needed to reach them: a folder name is
+   * information too. Two tenant-scoped queries however many folders exist;
+   * the ancestor walk is in memory over the same list staff receive, and a
+   * `visited` set ends a malformed `parentId` cycle.
+   */
+  async listFolders(
+    actor: AuthedUser,
+    companyId: string,
+  ): Promise<SerializedPasswordFolder[]> {
     const rows = await this.prisma.passwordFolder.findMany({
       where: { companyId, archivedAt: null },
       orderBy: [{ position: 'asc' }, { name: 'asc' }],
     });
-    return rows.map(this.toFolder);
+    if (actor.role !== 'CLIENT_USER') return rows.map(this.toFolder);
+
+    const holders = await this.prisma.password.groupBy({
+      by: ['folderId'],
+      where: {
+        companyId,
+        archivedAt: null,
+        folderId: { not: null },
+        ...passwordReadWhereFor(actor),
+      },
+    });
+    const byId = new Map(rows.map((f) => [f.id, f] as const));
+    const visible = new Set<string>();
+    for (const { folderId } of holders) {
+      let id = folderId;
+      while (id && byId.has(id) && !visible.has(id)) {
+        visible.add(id);
+        id = byId.get(id)!.parentId;
+      }
+    }
+    return rows.filter((f) => visible.has(f.id)).map(this.toFolder);
   }
 
   async createFolder(
@@ -1450,8 +1500,8 @@ export class PasswordsService {
     restrictedToUserIds:
       actor?.role === 'CLIENT_USER' ? [] : row.restrictedToUserIds,
     archivedAt: row.archivedAt,
-    createdBy: row.createdBy,
-    updatedBy: row.updatedBy,
+    createdBy: actor?.role === 'CLIENT_USER' ? null : row.createdBy,
+    updatedBy: actor?.role === 'CLIENT_USER' ? null : row.updatedBy,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   });

@@ -25,6 +25,7 @@ function harness(
     createFails?: boolean;
     archiveFails?: boolean;
     hiddenValue?: boolean;
+    fileValue?: unknown;
     synced?: number;
     passwords?: number;
     linkAlive?: boolean;
@@ -45,7 +46,10 @@ function harness(
           ? { ...LAYOUT, fields: LAYOUT.fields.map((f) => (f.slug === 'linked' ? { ...f, isRequired: true } : f)) }
           : LAYOUT,
         // A value in a field serialize() hid from this actor.
-        fieldValues: opts.hiddenValue ? [{ assetFieldId: 'f-secret', value: 'staff only' }] : [],
+        fieldValues: [
+          ...(opts.hiddenValue ? [{ assetFieldId: 'f-secret', value: 'staff only' }] : []),
+          ...(opts.fileValue ? [{ assetFieldId: 'f-file', value: opts.fileValue }] : []),
+        ],
       }),
       findMany: jest.fn().mockResolvedValue(opts.linkAlive === false ? [] : [{ id: 'a-9' }]),
     },
@@ -58,7 +62,10 @@ function harness(
     password: { count: jest.fn().mockResolvedValue(opts.passwords ?? 0) },
   };
   let n = 0;
-  const uploads = { copyToCompany: jest.fn(async () => `up-new-${++n}`) };
+  const uploads = {
+    copyToCompany: jest.fn(async () => `up-new-${++n}`),
+    heldOnlyByHiddenFields: jest.fn().mockResolvedValue(new Set<string>()),
+  };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const svc = new AssetsService(
     prisma as never,
@@ -181,6 +188,25 @@ describe('AssetsService.clone', () => {
       where: { id: 'up-new-2', companyId: DST, attachedToId: null },
       data: { attachedToId: 'a-new' },
     });
+  });
+
+  it('does not copy a panel file that a hidden field of another asset holds, and keeps the original', async () => {
+    // The copy would be a plain panel attachment, open to client users.
+    const { svc, uploads, archive } = harness();
+    uploads.heldOnlyByHiddenFields.mockResolvedValue(new Set(['up-panel']));
+    const res = await svc.clone(ACTOR, SRC, 'a-1', DST, { archiveOriginal: true }, META);
+    expect(uploads.heldOnlyByHiddenFields).toHaveBeenCalledWith(SRC, ['up-panel']);
+    expect(uploads.copyToCompany).not.toHaveBeenCalledWith(ACTOR, SRC, 'a-1', 'up-panel', DST, META);
+    expect(res).toMatchObject({ attachmentsIncomplete: true, originalArchived: false });
+    expect(archive).not.toHaveBeenCalled();
+  });
+
+  it('excludes the files of its own fields from the panel copy in any letter case', async () => {
+    const { svc, prisma } = harness({ fileValue: [{ uploadId: 'UP-Field' }] });
+    await svc.clone(ACTOR, SRC, 'a-1', DST, { archiveOriginal: false }, META);
+    expect(prisma.upload.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: { notIn: ['up-field'] } }) }),
+    );
   });
 
   it('drops a file that is gone or not the asset\'s instead of failing the copy', async () => {

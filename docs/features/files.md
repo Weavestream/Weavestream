@@ -62,6 +62,10 @@ Each upload record stores:
 | Dimensions | Width × height (images only) |
 | `attachedToType` / `attachedToId` | Denormalised attachment target for filtering |
 
+## Client Users
+
+A client user cannot delete, or attach a file to, anything they cannot read: a hidden or archived article, a hidden or archived credential, or a field hidden from clients. Attaching to such a parent answers **400** (`AttachmentParentInvalid`, the same answer as a parent that does not exist), and deleting a file on it answers **404**. Restoring a deleted file stays super-admin only. A client reader is never told which user uploaded a file. A file of an asset follows the field that holds it: it is closed to client users unless a visible, non-archived file field holds it. An attachment that no field holds is open to them while its asset exists.
+
 ## Upload Limits
 
 The maximum upload size is controlled by `MAX_UPLOAD_MB` in `.env` (default: 25 MB). The client-side mirror variable `NEXT_PUBLIC_MAX_UPLOAD_MB` should be kept in sync.

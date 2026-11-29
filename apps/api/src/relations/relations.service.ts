@@ -8,6 +8,7 @@ import type {
   RelationReplaceCtx,
 } from '../field-types/field-type-strategy.js';
 import {
+  canReadPassword,
   passwordReadWhereFor,
   type PasswordAccessActor,
 } from '../passwords/password-access-policy.js';
@@ -116,6 +117,17 @@ export const RELATION_ENTITY_TYPE: Record<RelationEndpointKind, string> = {
   article: 'Article',
   password: 'Password',
 };
+
+/**
+ * Most hidden endpoint ids (assets, articles and passwords together) that
+ * `listRelationTypes` will put in its exclusion lists. Each id is bound
+ * twice, once in the source-side list and once in the target-side list, so
+ * the full budget is 20,000 bind parameters: under PostgreSQL's limit of
+ * 32,767, with a margin of roughly 12,000 for everything else in the query.
+ * Past the budget the label list falls back, for the kind that overflowed,
+ * to links that touch no record of that kind.
+ */
+const HIDDEN_ENDPOINT_ID_BUDGET = 10_000;
 
 export interface ListRelatedInput {
   actor: PasswordAccessActor;
@@ -704,13 +716,31 @@ export class RelationsService implements RelationPort {
    * Distinct relationType strings seen in this company, for the
    * `<datalist>` autocomplete in the Add-Link modal. Capped to 50.
    */
-  async listRelationTypes(companyId: string, q?: string): Promise<string[]> {
+  async listRelationTypes(
+    companyId: string,
+    q: string | undefined,
+    actor: PasswordAccessActor,
+  ): Promise<string[]> {
     const needle = q?.trim();
+    const labelFilter = needle
+      ? { relationType: { contains: needle, mode: 'insensitive' as const } }
+      : {};
+
+    // A label that occurs only on links to records the actor cannot open
+    // must not be listed: it would disclose that such a link exists and what
+    // it is called. Exclude those LINKS in the query (not the labels
+    // afterwards), so a label also used on a visible link stays and the
+    // distinct/take-50 cap applies to what the actor may see.
+    //
+    // Passwords: the password-access predicate, for every role but super
+    // admin. Client readers also lose archived passwords, archived assets
+    // and articles that are archived or hidden from clients, which is the
+    // exact predicate `listRelated` applies to a counterpart. Staff keep
+    // seeing links to assets and articles as before.
+    const exclusion = await this.hiddenEndpointExclusion(companyId, actor);
+
     const rows = await this.prisma.relation.findMany({
-      where: {
-        companyId,
-        ...(needle ? { relationType: { contains: needle, mode: 'insensitive' } } : {}),
-      },
+      where: { companyId, ...labelFilter, ...exclusion },
       select: { relationType: true },
       distinct: ['relationType'],
       orderBy: { relationType: 'asc' },
@@ -720,12 +750,74 @@ export class RelationsService implements RelationPort {
   }
 
   /**
+   * Relation filter that removes every link touching an endpoint the actor
+   * cannot open (see `listRelationTypes`). One read per kind, bounded by
+   * `HIDDEN_ENDPOINT_ID_BUDGET` across all kinds; nothing for a super admin.
+   */
+  private async hiddenEndpointExclusion(
+    companyId: string,
+    actor: PasswordAccessActor,
+  ): Promise<Prisma.RelationWhereInput> {
+    if (actor.role === 'SUPER_ADMIN') return {};
+    const isClient = actor.role === 'CLIENT_USER';
+    let budget = HIDDEN_ENDPOINT_ID_BUDGET;
+    const clauses: Prisma.RelationWhereInput[] = [];
+    const exclude = (type: string, ids: string[]): void => {
+      if (ids.length > budget) {
+        // Too many ids to list: fail closed for this kind.
+        clauses.push({ sourceType: { not: type }, targetType: { not: type } });
+        return;
+      }
+      if (ids.length === 0) return;
+      budget -= ids.length;
+      clauses.push({
+        NOT: {
+          OR: [
+            { sourceType: type, sourceId: { in: ids } },
+            { targetType: type, targetId: { in: ids } },
+          ],
+        },
+      });
+    };
+    const take = () => budget + 1;
+
+    const passwords = await this.prisma.password.findMany({
+      where: {
+        companyId,
+        NOT: isClient
+          ? { archivedAt: null, ...passwordReadWhereFor(actor) }
+          : passwordReadWhereFor(actor),
+      },
+      select: { id: true },
+      take: take(),
+    });
+    exclude('Password', passwords.map((row) => row.id));
+
+    if (isClient) {
+      const assets = await this.prisma.asset.findMany({
+        where: { companyId, archivedAt: { not: null } },
+        select: { id: true },
+        take: take(),
+      });
+      exclude('Asset', assets.map((row) => row.id));
+      const articles = await this.prisma.article.findMany({
+        where: { companyId, NOT: { archivedAt: null, visibleToClients: true } },
+        select: { id: true },
+        take: take(),
+      });
+      exclude('Article', articles.map((row) => row.id));
+    }
+    return clauses.length > 0 ? { AND: clauses } : {};
+  }
+
+  /**
    * Delete a Relation by id. Scoped to company — returns `null` when the
    * row isn't found in this company so callers can 404 cleanly.
    */
   async deleteById(
     companyId: string,
     relationId: string,
+    actor: PasswordAccessActor,
   ): Promise<{
     sourceType: string;
     sourceId: string;
@@ -737,6 +829,22 @@ export class RelationsService implements RelationPort {
       where: { id: relationId, companyId },
     });
     if (!existing) return null;
+    // A link that touches a password the actor cannot open answers
+    // as not found and is left alone, so a delete cannot confirm that
+    // the entry or its link exists. Archived passwords are not filtered,
+    // so staff can still clear their links; a missing one has nothing to
+    // protect.
+    const passwordIds = [
+      existing.sourceType === 'Password' ? existing.sourceId : null,
+      existing.targetType === 'Password' ? existing.targetId : null,
+    ].filter((id): id is string => id !== null);
+    if (passwordIds.length > 0) {
+      const rows = await this.prisma.password.findMany({
+        where: { companyId, id: { in: passwordIds } },
+        select: { id: true, companyId: true, visibleToClients: true, restrictedToUserIds: true },
+      });
+      if (rows.some((row) => !canReadPassword(actor, row))) return null;
+    }
     await this.prisma.relation.deleteMany({ where: { id: relationId, companyId } });
     return {
       sourceType: existing.sourceType,
@@ -778,8 +886,10 @@ export class RelationsService implements RelationPort {
     sourceId: string;
     targetType: RelationEndpointKind;
     targetId: string;
+    /** A password endpoint must be one this actor may open. */
+    actor: PasswordAccessActor;
   }): Promise<void> {
-    await this.assertEndpointsInCompanyWithClient(args, this.prisma);
+    await this.assertEndpointsInCompanyWithClient(args, this.prisma, args.actor);
   }
 
   private async assertEndpointsInCompanyWithClient(
@@ -791,6 +901,8 @@ export class RelationsService implements RelationPort {
       targetId: string;
     },
     client: Pick<Prisma.TransactionClient, 'asset' | 'article' | 'password'> | PrismaService,
+    // Absent only for the integration writer, which is a system actor.
+    actor?: PasswordAccessActor,
   ): Promise<void> {
     const checks: Array<Promise<unknown>> = [];
     const queue = [
@@ -822,6 +934,9 @@ export class RelationsService implements RelationPort {
                   id: endpoint.id,
                   companyId: args.companyId,
                   archivedAt: null,
+                  // Same predicate as the read path: an entry the actor
+                  // cannot open is refused exactly like a missing one.
+                  ...(actor ? passwordReadWhereFor(actor) : {}),
                 },
                 select: { id: true },
               });

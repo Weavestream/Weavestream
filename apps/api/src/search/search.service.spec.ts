@@ -472,3 +472,87 @@ describe('SearchService hit enrichment under tenant scope', () => {
     );
   });
 });
+
+/**
+ * For a client user, `upload` hits follow the same read rules as
+ * `UploadsService` (password, article, asset, asset_field, no parent), as a
+ * SQL predicate inside the one search query, so LIMIT/OFFSET and what a page
+ * reveals stay correct. Staff SQL must not change. The rows PostgreSQL
+ * returns are proven in `search.client-uploads.db.spec.ts`.
+ */
+describe('SearchService client upload visibility', () => {
+  async function runSearch(actor: AuthedUser) {
+    const { svc, queryRaw } = makeService();
+    await runWithTenantContext(makeCtx(actor), () =>
+      svc.search(actor, { q: 'gateway', includeArchived: true }),
+    );
+    return capturedSql(queryRaw);
+  }
+
+  it('gates upload hits for a client on the parent entity, inside the single query', async () => {
+    const actor = makeActor('CLIENT_USER');
+    const { sql, values } = await runSearch(actor);
+    expect(sql).toContain("si.entity_type <> 'upload'");
+    expect(sql).toContain("u.attached_to_type");
+    for (const table of ['passwords', 'articles', 'asset_fields', 'asset_field_values', 'assets']) {
+      expect(sql).toContain(table);
+    }
+    expect(sql).toContain('u.deleted_at IS NULL');
+    // The actor id (own unlinked upload) is a bound value, never SQL text.
+    expect(values).toContain(actor.id);
+    expect(sql).not.toContain(actor.id);
+  });
+
+  it('stays company-scoped inside the predicate', async () => {
+    const { sql } = await runSearch(makeActor('CLIENT_USER'));
+    expect(sql).toMatch(/u\.company_id = si\.company_id/);
+    expect(sql).toMatch(/afv\.company_id = u\.company_id/);
+    expect(sql).toMatch(/a\.company_id = u\.company_id/);
+  });
+
+  it('finds an embedded file by fixed text, not by a pattern over the article body', async () => {
+    const { sql } = await runSearch(makeActor('CLIENT_USER'));
+    expect(sql).toMatch(/position\(\s+'\/api\/v1\/companies\/' \|\| u\.company_id::text/);
+    expect(sql).not.toMatch(/(content::text|markdown_source)\)?\s+!?~/);
+  });
+
+  it('compares upload ids in any letter case, and denies a file whose asset is gone', async () => {
+    const { sql } = await runSearch(makeActor('CLIENT_USER'));
+    expect(sql).toContain("lower(e.entry ->> 'uploadId') = u.id::text");
+    expect(sql).toContain('IN lower(COALESCE(a.content::text, a.markdown_source))');
+    expect(sql).toMatch(/SELECT 1 FROM assets a\s+WHERE a\.id = u\.attached_to_id AND a\.company_id = u\.company_id/);
+  });
+
+  it('never reads the audit log', async () => {
+    expect((await runSearch(makeActor('CLIENT_USER'))).sql).not.toContain('audit_log');
+  });
+
+  it('does not add the client upload rules for staff', async () => {
+    for (const role of ['OPERATOR', 'SUPER_ADMIN', 'CONTRACTOR'] as const) {
+      const { sql } = await runSearch(makeActor(role));
+      expect(sql).not.toContain('asset_field_values');
+      expect(sql).not.toContain('u.deleted_at IS NULL');
+    }
+  });
+
+  it('applies to pinned and unpinned, with and without archived entries', async () => {
+    const actor = makeActor('CLIENT_USER');
+    for (const req of [{ q: 'x' }, { q: 'x', companyId: COMPANY_ID, includeArchived: true }]) {
+      const { svc, queryRaw } = makeService();
+      await runWithTenantContext(makeCtx(actor), () => svc.search(actor, req));
+      expect(capturedSql(queryRaw).sql).toContain('asset_field_values');
+    }
+  });
+});
+
+describe('SearchService result order (deterministic paging)', () => {
+  it('ends ORDER BY with entity_type and entity_id so ties page stably', async () => {
+    const actor = makeActor('OPERATOR');
+    const { svc, queryRaw } = makeService();
+    await runWithTenantContext(makeCtx(actor), () => svc.search(actor, { q: 'gateway' }));
+    const { sql } = capturedSql(queryRaw);
+    expect(sql.replace(/\s+/g, ' ')).toContain(
+      'ORDER BY score DESC, si.updated_at DESC, si.entity_type, si.entity_id',
+    );
+  });
+});

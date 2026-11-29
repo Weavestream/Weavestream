@@ -141,8 +141,9 @@ export const passwordSummarySchema = z.object({
   requireReasonToView: z.boolean(),
   restrictedToUserIds: z.array(z.guid()),
   archivedAt: z.string().datetime({ offset: true }).nullable(),
-  createdBy: z.guid(),
-  updatedBy: z.guid(),
+  /** Null for a CLIENT_USER reader: staff user ids are not served to portal users. */
+  createdBy: z.guid().nullable(),
+  updatedBy: z.guid().nullable(),
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
 });
@@ -200,7 +201,8 @@ export type PasswordTotpResponse = z.infer<typeof passwordTotpResponseSchema>;
 export const passwordVersionSummarySchema = z.object({
   version: z.number().int().min(1),
   changedFields: z.array(z.string()),
-  changedBy: z.guid(),
+  /** Null for a CLIENT_USER reader. */
+  changedBy: z.guid().nullable(),
   changedByName: z.string().nullable(),
   changeReason: z.string().nullable(),
   createdAt: z.string().datetime({ offset: true }),

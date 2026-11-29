@@ -193,12 +193,15 @@ export class CompaniesService {
       slice.map((c) => c.id),
     );
 
+    // Staff-only text is not served to client users; keys stay
+    // present as null so client types hold.
+    const staff = actor.role !== 'CLIENT_USER';
     const resolved = await Promise.all(
       slice.map(async (c) => ({
         id: c.id,
         name: c.name,
         slug: c.slug,
-        notes: c.notes,
+        notes: staff ? c.notes : null,
         archivedAt: c.archivedAt,
         createdAt: c.createdAt,
         updatedAt: c.updatedAt,
@@ -251,20 +254,23 @@ export class CompaniesService {
       }),
     ]);
 
+    // Notes, quick notes, the sticky note and the creator's id are
+    // staff-only. Contact and address fields stay for every reader.
+    const staff = actor.role !== 'CLIENT_USER';
     return {
       id: company.id,
       name: company.name,
       slug: company.slug,
-      notes: company.notes,
+      notes: staff ? company.notes : null,
       archivedAt: company.archivedAt,
       createdAt: company.createdAt,
       updatedAt: company.updatedAt,
-      createdBy: company.createdBy,
+      createdBy: staff ? company.createdBy : null,
       memberCount: company._count.memberships,
       isStarred: !!star,
 
       type: company.type,
-      quickNotes: company.quickNotes,
+      quickNotes: staff ? company.quickNotes : null,
       parentCompanyId: company.parentCompanyId,
       parent: company.parent,
       childrenCount,
@@ -286,8 +292,8 @@ export class CompaniesService {
       postalCode: company.postalCode,
       country: company.country,
 
-      stickyNoteText: company.stickyNoteText,
-      stickyNoteSeverity: company.stickyNoteSeverity,
+      stickyNoteText: staff ? company.stickyNoteText : null,
+      stickyNoteSeverity: staff ? company.stickyNoteSeverity : null,
 
       logoUploadId: company.logoUploadId,
       logo,

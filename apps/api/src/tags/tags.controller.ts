@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -32,9 +33,11 @@ import { ZodBody } from '../common/zod-validation.pipe.js';
 import { requestMetaOf as meta } from '../common/request-meta.js';
 
 /**
- * Global Tag surface. List + upsert are `@AuthedOnly` so any user can pick
- * an existing tag or coin a new one while editing an asset; rename and
- * delete require `tag.manage.global` (TAG_MANAGE / SUPER_ADMIN).
+ * Global Tag surface. List + upsert are `@AuthedOnly` so any staff user can
+ * pick an existing tag or coin a new one while editing an asset (a
+ * CLIENT_USER gets an empty list and a 403 on create: the vocabulary is
+ * shared across companies); rename and delete require `tag.manage.global`
+ * (TAG_MANAGE / SUPER_ADMIN).
  */
 @Controller({ path: 'tags', version: '1' })
 export class TagsController {
@@ -43,10 +46,14 @@ export class TagsController {
   @Get()
   @AuthedOnly()
   async list(
+    @CurrentUser() actor: AuthedUser,
     @Query('q') q?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ) {
+    // The tag table is one global vocabulary across every company, so a
+    // portal user must not read it. The portal never calls this route.
+    if (actor.role === 'CLIENT_USER') return { items: [] };
     return {
       items: await this.tags.list({
         q,
@@ -64,6 +71,8 @@ export class TagsController {
     @Body(new ZodBody(createTagSchema)) dto: CreateTagInput,
     @Req() req: Request,
   ) {
+    // Coining a tag adds to the shared vocabulary; portal users are read-only.
+    if (actor.role === 'CLIENT_USER') throw new ForbiddenException();
     return this.tags.create(actor, dto.name, meta(req));
   }
 

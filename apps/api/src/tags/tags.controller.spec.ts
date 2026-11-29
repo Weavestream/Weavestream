@@ -1,12 +1,19 @@
 import { TagsController } from './tags.controller.js';
 import type { TagsService } from './tags.service.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
+import { ForbiddenException } from '@nestjs/common';
 import type { Request } from 'express';
 
 const ACTOR: AuthedUser = {
   id: 'u-1',
   email: 'op@example.com',
   role: 'OPERATOR',
+} as unknown as AuthedUser;
+
+const CLIENT: AuthedUser = {
+  id: 'u-client',
+  email: 'client@example.com',
+  role: 'CLIENT_USER',
 } as unknown as AuthedUser;
 
 function makeReq(): Request {
@@ -30,7 +37,7 @@ describe('TagsController', () => {
     const svc = makeService();
     (svc.list as jest.Mock).mockResolvedValue([{ id: 't-1', name: 'A' }]);
     const ctrl = new TagsController(svc);
-    const out = await ctrl.list('prod', '20', '40');
+    const out = await ctrl.list(ACTOR, 'prod', '20', '40');
     expect(svc.list).toHaveBeenCalledWith({ q: 'prod', limit: 20, offset: 40 });
     expect(out).toEqual({ items: [{ id: 't-1', name: 'A' }] });
   });
@@ -39,7 +46,7 @@ describe('TagsController', () => {
     const svc = makeService();
     (svc.list as jest.Mock).mockResolvedValue([]);
     const ctrl = new TagsController(svc);
-    await ctrl.list();
+    await ctrl.list(ACTOR);
     expect(svc.list).toHaveBeenCalledWith({
       q: undefined,
       limit: undefined,
@@ -111,5 +118,34 @@ describe('TagsController', () => {
       'X',
       expect.objectContaining({ ip: '10.0.0.1' }),
     );
+  });
+
+  it('GET /tags returns an empty list for a CLIENT_USER and never reads the tag table', async () => {
+    const svc = makeService();
+    (svc.list as jest.Mock).mockResolvedValue([{ id: 't-1', name: 'internal-only' }]);
+    const ctrl = new TagsController(svc);
+    await expect(ctrl.list(CLIENT, 'int', '8')).resolves.toEqual({ items: [] });
+    expect(svc.list).not.toHaveBeenCalled();
+  });
+
+  it('POST /tags is refused with 403 for a CLIENT_USER and creates nothing', async () => {
+    const svc = makeService();
+    const ctrl = new TagsController(svc);
+    await expect(ctrl.create(CLIENT, { name: 'x' }, makeReq())).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(svc.create).not.toHaveBeenCalled();
+  });
+
+  it('staff keep list and create', async () => {
+    const svc = makeService();
+    (svc.list as jest.Mock).mockResolvedValue([{ id: 't-1', name: 'A' }]);
+    (svc.create as jest.Mock).mockResolvedValue({ id: 't-2', name: 'B' });
+    const ctrl = new TagsController(svc);
+    await expect(ctrl.list(ACTOR)).resolves.toEqual({ items: [{ id: 't-1', name: 'A' }] });
+    await expect(ctrl.create(ACTOR, { name: 'B' }, makeReq())).resolves.toEqual({
+      id: 't-2',
+      name: 'B',
+    });
   });
 });
