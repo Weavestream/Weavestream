@@ -18,7 +18,8 @@ Throughout, replace the placeholders with your own values: `<tenant-id>`, `<clie
 ## Before you start
 
 1. In Weavestream, open **Admin → Settings → Single sign-on**.
-2. Copy the **Callback URL** (the **Copy** button). It looks like `<weavestream-api-url>/v1/auth/sso/callback`. You will paste it into Entra in step 2.
+2. Tick **Enable single sign-on**. The other fields appear only while it is ticked. Do not save yet.
+3. Copy the **Callback URL** (the **Copy** button). It looks like `<weavestream-api-url>/v1/auth/sso/callback`. You will paste it into Entra in step 2.
 
 If the callback URL looks wrong (for example `localhost`), the deployment's `API_URL` is not set to the public address. Fix that first, because Entra must send people back to a URL they can reach.
 
@@ -73,21 +74,22 @@ Someone who is not assigned is turned back at sign-in with "not allowed".
 
 In **Admin → Settings → Single sign-on**:
 
-1. Paste the **Directory (tenant) ID** into **Microsoft Entra tenant ID** and select **Use for Entra**. This fills in the **Issuer URL** (`https://login.microsoftonline.com/<tenant-id>/v2.0`) and, if it was empty, **Allowed tenant ID**.
-2. Paste the **Application (client) ID** into **Client ID**.
-3. Paste `<secret-value>` into **Client secret**.
-4. Set **Provider name** to what people should see, for example `Microsoft`. The button will read "Sign in with Microsoft".
-5. Leave **Scopes** as it is.
-6. Choose the account rules (you can change them later):
-   - **Link accounts by email**: turn on if your people already have Weavestream accounts and you added the `email` and `xms_edov` claims. Super admins and accounts with platform capabilities are never linked this way (step 8).
+1. Tick **Enable single sign-on** if it is not ticked, and leave the provider type on **Microsoft Entra ID**.
+2. Paste the **Directory (tenant) ID** into **Directory (tenant) ID**. The tab shows the issuer URL it builds from it (`https://login.microsoftonline.com/<tenant-id>/v2.0`) and also accepts sign-ins only from this tenant.
+3. Paste the **Application (client) ID** into **Client ID**.
+4. Paste `<secret-value>` into **Client secret**.
+5. Set **Provider name** to what people should see, for example `Microsoft`. The button will read "Sign in with Microsoft".
+6. Leave **Scopes** as it is.
+7. Choose the account rules (you can change them later):
+   - **Link accounts by email**: turn on if your people already have Weavestream accounts and you added the `email` and `xms_edov` claims. Super admins and accounts with platform capabilities are never linked this way (section 8).
    - **Create accounts automatically**: turn on only if anyone assigned in Entra should get an account. New accounts have no access until you grant it.
    - **Trust the provider's multi-factor sign-in**: turn on if Entra enforces MFA for these people (for example Conditional Access). Weavestream then skips its own two-factor code for those sessions. If Entra does not report MFA, Weavestream still asks for its own code.
-7. Leave **Allow password sign-in** on for now.
-8. Turn on **Enable single sign-on** and select **Save single sign-on settings**. Confirm with your usual two-factor code or password when asked.
+8. Leave **Allow password sign-in** on for now.
+9. Select **Save single sign-on settings**. Confirm with your usual two-factor code or password when asked.
 
 The tab refuses to save an incomplete or unsafe setup and tells you which field to fix.
 
-- If you change the **Issuer URL** or the **Client ID**, enter the client secret again. The saved secret belongs to the old application and is removed.
+- If you change the **Directory (tenant) ID** or the **Client ID**, enter the client secret again. The saved secret belongs to the old application and is removed.
 - If another administrator saved the tab after you opened it, your save is refused. Reload the page and make your change again.
 - A sign-in that is in progress when the issuer, client ID, tenant or scopes change is ended with "expired". The person signs in again.
 

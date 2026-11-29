@@ -44,6 +44,17 @@ const CONFIGURED: SsoSettings = {
   clientSecretSet: true,
 };
 
+const ENTRA_ISSUER = CONFIGURED.issuer!;
+
+// A saved setup at a provider other than Entra.
+const OIDC: SsoSettings = {
+  ...CONFIGURED,
+  providerName: 'Okta',
+  issuer: 'https://idp.example.test',
+};
+
+const ENABLED: Partial<SsoSettings> = { enabled: true };
+
 function renderForm(overrides: Partial<SsoSettings> = {}) {
   render(
     <ToastProvider>
@@ -165,25 +176,28 @@ describe('client secret is write-only', () => {
 
   it('sends an explicit clear, and Undo cancels it', async () => {
     renderForm({ ...CONFIGURED, enabled: false });
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
     await click('Clear');
     expect(screen.getByText('Secret will be removed when you save')).toBeInTheDocument();
     await click('Undo');
     expect(screen.getByText('Secret set')).toBeInTheDocument();
     await click('Clear');
+    // Hiding the fields keeps the pending clear.
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
     await click('Save single sign-on settings');
-    expect(lastBody()).toMatchObject({ clearClientSecret: true });
+    expect(lastBody()).toMatchObject({ enabled: false, clearClientSecret: true });
     expect(lastBody()).not.toHaveProperty('clientSecret');
   });
 
   it('uses a password input for entering the secret', () => {
-    renderForm();
+    renderForm(ENABLED);
     expect(screen.getByLabelText('Client secret value')).toHaveAttribute('type', 'password');
   });
 });
 
 describe('callback URL', () => {
   it('is shown read-only and copyable', async () => {
-    renderForm();
+    renderForm(ENABLED);
     const input = screen.getByLabelText('Callback URL');
     expect(input).toHaveValue(CALLBACK);
     expect(input).toHaveAttribute('readonly');
@@ -194,7 +208,7 @@ describe('callback URL', () => {
 
   it('says so when the copy fails', async () => {
     copyToClipboard.mockResolvedValueOnce(false);
-    renderForm();
+    renderForm(ENABLED);
     await click('Copy');
     expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
   });
@@ -211,16 +225,16 @@ describe('test connection', () => {
   });
 
   it('always tests the issuer on screen', async () => {
-    renderForm(CONFIGURED);
+    renderForm(OIDC);
     await click('Test connection');
-    expect(lastBody()).toEqual({ issuer: CONFIGURED.issuer });
+    expect(lastBody()).toEqual({ issuer: OIDC.issuer });
     type('Issuer URL', 'https://login.example.test/other/v2.0');
     await click('Test connection');
     expect(lastBody()).toEqual({ issuer: 'https://login.example.test/other/v2.0' });
   });
 
   it('clears a result when the issuer changes, and ignores a late answer for the old one', async () => {
-    renderForm(CONFIGURED);
+    renderForm(OIDC);
     await click('Test connection');
     expect(screen.getByText(/Connected/)).toBeInTheDocument();
     type('Issuer URL', 'https://login.example.test/other/v2.0');
@@ -259,12 +273,19 @@ describe('test connection', () => {
   });
 
   it('is disabled while there is no issuer', () => {
-    renderForm();
+    renderForm(ENABLED);
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
   });
 
+  it('tests the issuer built from the Entra tenant ID', async () => {
+    renderForm(ENABLED);
+    type('Directory (tenant) ID', TENANT);
+    await click('Test connection');
+    expect(lastBody()).toEqual({ issuer: ENTRA_ISSUER });
+  });
+
   it('clears a result when Reset puts the saved issuer back', async () => {
-    renderForm(CONFIGURED);
+    renderForm(OIDC);
     type('Issuer URL', 'https://login.example.test/other/v2.0');
     await click('Test connection');
     expect(screen.getByText(/Connected/)).toBeInTheDocument();
@@ -312,7 +333,8 @@ describe('validation messages (the same shared rules as the server)', () => {
     fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
     await click('Save single sign-on settings');
     const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('Issuer URL must be an absolute URL');
+    expect(alert).toHaveTextContent('Directory (tenant) ID is required');
+    expect(alert).not.toHaveTextContent('Issuer URL');
     expect(alert).toHaveTextContent('Client ID is required');
     expect(alert).toHaveTextContent('Client secret is required');
     expect(apiFetch).not.toHaveBeenCalled();
@@ -325,6 +347,7 @@ describe('validation messages (the same shared rules as the server)', () => {
   ])('refuses the issuer %s', async (issuer, message) => {
     renderForm();
     fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    fireEvent.click(screen.getByLabelText(/Other OpenID Connect provider/));
     type('Issuer URL', issuer);
     type('Client ID', 'c');
     await click('Replace').catch(() => undefined);
@@ -334,8 +357,24 @@ describe('validation messages (the same shared rules as the server)', () => {
     expect(apiFetch).not.toHaveBeenCalled();
   });
 
-  it('refuses a malformed allowed tenant ID', async () => {
+  it('refuses a malformed tenant ID', async () => {
     renderForm(CONFIGURED);
+    type('Directory (tenant) ID', 'contoso');
+    await click('Save single sign-on settings');
+    expect(screen.getByRole('alert')).toHaveTextContent('Directory (tenant) ID must be in the form');
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses the Microsoft personal-accounts tenant', async () => {
+    renderForm(CONFIGURED);
+    type('Directory (tenant) ID', '9188040d-6c67-4c5b-b112-36a304b66dad');
+    await click('Save single sign-on settings');
+    expect(screen.getByRole('alert')).toHaveTextContent('personal-accounts tenant');
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a malformed allowed tenant ID', async () => {
+    renderForm({ ...OIDC, allowedTenantId: TENANT });
     type('Allowed tenant ID', 'contoso');
     await click('Save single sign-on settings');
     expect(screen.getByRole('alert')).toHaveTextContent('Allowed tenant ID must be a tenant id');
@@ -354,17 +393,110 @@ describe('validation messages (the same shared rules as the server)', () => {
   });
 });
 
-describe('Microsoft Entra helper and local-login warning', () => {
-  it('turns a tenant ID into the issuer URL and fills the allowed tenant', async () => {
+describe('fields hidden until single sign-on is enabled', () => {
+  it('shows only the enable switch while SSO is off', () => {
     renderForm();
-    const use = screen.getByRole('button', { name: 'Use for Entra' });
-    expect(use).toBeDisabled();
-    type('Microsoft Entra tenant ID', TENANT);
-    await click('Use for Entra');
-    expect(screen.getByLabelText('Issuer URL')).toHaveValue(`https://login.microsoftonline.com/${TENANT}/v2.0`);
-    expect(screen.getByLabelText('Allowed tenant ID')).toHaveValue(TENANT);
+    expect(screen.getByLabelText(/Enable single sign-on/)).not.toBeChecked();
+    expect(screen.queryByLabelText('Provider name')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Callback URL')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Allow password sign-in/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save single sign-on settings' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument();
   });
 
+  it('hides the save buttons again when SSO is ticked and unticked with no change', () => {
+    renderForm();
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    expect(screen.getByRole('button', { name: 'Save single sign-on settings' })).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    expect(screen.queryByRole('button', { name: 'Save single sign-on settings' })).not.toBeInTheDocument();
+  });
+
+  it('keeps typed values when SSO is switched off and on again', () => {
+    renderForm();
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    type('Provider name', 'Contoso');
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    expect(screen.queryByLabelText('Provider name')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    expect(screen.getByLabelText('Provider name')).toHaveValue('Contoso');
+  });
+
+  it('says how to reach a hidden field that a save with SSO off refuses', async () => {
+    renderForm();
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    type('Directory (tenant) ID', 'contoso');
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    await click('Save single sign-on settings');
+    expect(screen.getByRole('alert')).toHaveTextContent('Turn on single sign-on to see and fix these fields.');
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it('saves with SSO off and keeps the saved values', async () => {
+    renderForm(CONFIGURED);
+    fireEvent.click(screen.getByLabelText(/Enable single sign-on/));
+    await click('Save single sign-on settings');
+    expect(lastBody()).toMatchObject({ enabled: false, issuer: ENTRA_ISSUER, clientId: 'client-id' });
+  });
+});
+
+describe('provider type', () => {
+  it('starts an empty setup as Microsoft Entra ID, with no issuer field', () => {
+    renderForm(ENABLED);
+    expect(screen.getByRole('radio', { name: /^Microsoft Entra ID/ })).toBeChecked();
+    expect(screen.getByLabelText('Directory (tenant) ID')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Issuer URL')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Allowed tenant ID')).not.toBeInTheDocument();
+  });
+
+  it('builds the issuer and the allowed tenant from the tenant ID', async () => {
+    renderForm(ENABLED);
+    type('Directory (tenant) ID', TENANT);
+    expect(screen.getByText(ENTRA_ISSUER)).toBeInTheDocument();
+    type('Client ID', 'c');
+    type('Client secret value', NEW_SECRET);
+    await click('Save single sign-on settings');
+    expect(lastBody()).toMatchObject({ issuer: ENTRA_ISSUER, allowedTenantId: TENANT, clientId: 'c' });
+  });
+
+  it('opens a saved Entra setup with its tenant ID filled in, and is not dirty', () => {
+    renderForm(CONFIGURED);
+    expect(screen.getByRole('radio', { name: /^Microsoft Entra ID/ })).toBeChecked();
+    expect(screen.getByLabelText('Directory (tenant) ID')).toHaveValue(TENANT);
+    expect(screen.getByRole('button', { name: 'Save single sign-on settings' })).toBeDisabled();
+  });
+
+  it('opens any other saved issuer as an OpenID Connect provider', () => {
+    renderForm(OIDC);
+    expect(screen.getByLabelText(/Other OpenID Connect provider/)).toBeChecked();
+    expect(screen.getByLabelText('Issuer URL')).toHaveValue(OIDC.issuer);
+    expect(screen.queryByLabelText('Directory (tenant) ID')).not.toBeInTheDocument();
+  });
+
+  it('opens an Entra issuer pinned to another tenant as OpenID Connect, so the pin stays visible', () => {
+    renderForm({ ...CONFIGURED, allowedTenantId: '99999999-2222-3333-4444-555555555555' });
+    expect(screen.getByLabelText(/Other OpenID Connect provider/)).toBeChecked();
+    expect(screen.getByLabelText('Allowed tenant ID')).toHaveValue('99999999-2222-3333-4444-555555555555');
+  });
+
+  it('starts the other type empty, and switching back restores the saved values', () => {
+    renderForm(CONFIGURED);
+    fireEvent.click(screen.getByLabelText(/Other OpenID Connect provider/));
+    expect(screen.getByLabelText('Issuer URL')).toHaveValue('');
+    expect(screen.queryByLabelText('Allowed tenant ID')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: /^Microsoft Entra ID/ }));
+    expect(screen.getByLabelText('Directory (tenant) ID')).toHaveValue(TENANT);
+    expect(screen.getByRole('button', { name: 'Save single sign-on settings' })).toBeDisabled();
+  });
+
+  it('is not offered in environment-managed mode', () => {
+    renderForm({ ...CONFIGURED, source: 'env', envKeysSet: ['SSO_OIDC_ISSUER'] });
+    expect(screen.queryByRole('radio', { name: /^Microsoft Entra ID/ })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Issuer URL')).toHaveValue(ENTRA_ISSUER);
+  });
+});
+
+describe('account switches and local-login warning', () => {
   it('warns when password sign-in is switched off', () => {
     renderForm(CONFIGURED);
     expect(screen.queryByText(/Everyone except super admins/)).not.toBeInTheDocument();

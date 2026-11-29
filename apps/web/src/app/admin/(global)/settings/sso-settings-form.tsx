@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   entraIssuerForTenant,
   isEntraTenantId,
+  isMultiTenantIssuer,
   problemMessage,
   validateSsoSettings,
   type SsoSettings,
@@ -18,6 +19,7 @@ import {
   Field,
   Input,
   Panel,
+  RadioOption,
   Tag,
   useToast,
 } from '../../../../components/ui';
@@ -30,12 +32,62 @@ const FIELD_LABEL: Record<SsoSettingsField, string> = {
   scopes: 'Scopes',
 };
 
+const TENANT_LABEL = 'Directory (tenant) ID';
+
 /**
- * Admin > Settings > Single sign-on. The client secret is write-only: the API
- * only says whether one is set, so this form shows "Secret set" with Replace
- * and Clear and never holds the stored value. When the environment configures
- * SSO (`source: 'env'`) everything is read-only. Saving goes through the
- * shared `apiFetch`, which raises the step-up prompt the API demands.
+ * How the form asks for the provider. The API stores only an issuer URL, so
+ * this is derived from it, never saved: `entra` asks for a tenant ID and
+ * builds the issuer; `oidc` takes any issuer URL.
+ */
+type ProviderKind = 'entra' | 'oidc';
+
+const PROVIDER_OPTIONS: { id: ProviderKind; label: string; hint: string }[] = [
+  {
+    id: 'entra',
+    label: 'Microsoft Entra ID',
+    hint: 'Work or school accounts in your Microsoft Entra tenant.',
+  },
+  {
+    id: 'oidc',
+    label: 'Other OpenID Connect provider',
+    hint: 'Any provider with an OpenID Connect issuer URL, such as Okta, Google or Authentik. Tested with Microsoft Entra ID only.',
+  },
+];
+
+/**
+ * The tenant ID when `issuer` is exactly the issuer the Entra option builds
+ * (`entraIssuerForTenant`), otherwise null. Government and China clouds
+ * do not match, so they open as an OpenID Connect provider.
+ */
+function entraTenantOf(issuer: string | null): string | null {
+  if (!issuer) return null;
+  const segment = issuer.split('/')[3] ?? '';
+  return isEntraTenantId(segment) && entraIssuerForTenant(segment) === issuer ? segment : null;
+}
+
+/**
+ * Which option a saved configuration opens with. Nothing saved yet: Entra.
+ * An Entra issuer whose allowed tenant ID is a different tenant opens as
+ * OpenID Connect, so that value stays visible.
+ */
+function providerKindOf(r: SsoSettings): ProviderKind {
+  if (r.source === 'env') return 'oidc';
+  if (!r.issuer) return 'entra';
+  const tenant = entraTenantOf(r.issuer);
+  if (!tenant) return 'oidc';
+  return !r.allowedTenantId || r.allowedTenantId.toLowerCase() === tenant.toLowerCase()
+    ? 'entra'
+    : 'oidc';
+}
+
+/**
+ * Admin > Settings > Single sign-on. The fields show only while "Enable
+ * single sign-on" is ticked; unticking hides them but keeps their values.
+ * The client secret is write-only: the API only says whether one is set, so
+ * this form shows "Secret set" with Replace and Clear and never holds the
+ * stored value. When the environment configures SSO (`source: 'env'`)
+ * everything is read-only. Saving goes through the shared `apiFetch`, which
+ * raises the step-up prompt the API demands.
  */
 export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
   const toast = useToast();
@@ -43,6 +95,8 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
   const readOnly = initial.source === 'env';
 
   const [enabled, setEnabled] = useState(initial.enabled);
+  const [kind, setKind] = useState<ProviderKind>(() => providerKindOf(initial));
+  const [tenant, setTenant] = useState(() => entraTenantOf(initial.issuer) ?? '');
   const [providerName, setProviderName] = useState(initial.providerName);
   const [issuer, setIssuer] = useState(initial.issuer ?? '');
   const [clientId, setClientId] = useState(initial.clientId ?? '');
@@ -56,7 +110,6 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
   const [autoProvision, setAutoProvision] = useState(initial.autoProvision);
   const [trustIdpMfa, setTrustIdpMfa] = useState(initial.trustIdpMfa);
   const [localLoginEnabled, setLocalLoginEnabled] = useState(initial.localLoginEnabled);
-  const [entraTenant, setEntraTenant] = useState('');
   const [problems, setProblems] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -65,10 +118,17 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
   const testRun = useRef(0);
 
   const b = baseline;
+  const entra = kind === 'entra';
+  const tenantValid = isEntraTenantId(tenant.trim());
+  // With Entra the issuer is built from the tenant ID; there is no issuer field.
+  const effectiveIssuer = entra ? (tenantValid ? entraIssuerForTenant(tenant) : '') : issuer;
+  // Shown for OpenID Connect only when it holds a value, so a saved tenant
+  // pin is never hidden; Entra keeps it equal to the tenant ID.
+  const showAllowedTenant = !entra && (b.allowedTenantId !== null || allowedTenantId.trim() !== '');
   const dirty =
     enabled !== b.enabled ||
     providerName.trim() !== b.providerName ||
-    clean(issuer) !== b.issuer ||
+    clean(effectiveIssuer) !== b.issuer ||
     clean(clientId) !== b.clientId ||
     scopes.trim() !== b.scopes ||
     clean(allowedTenantId) !== b.allowedTenantId ||
@@ -81,11 +141,10 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
 
   // The saved secret belongs to the saved issuer and client id. The server
   // drops it when either changes, so a new one must be entered with them.
-  const providerChanged = clean(issuer) !== b.issuer || clean(clientId) !== b.clientId;
+  const providerChanged = clean(effectiveIssuer) !== b.issuer || clean(clientId) !== b.clientId;
   const secretPresent = clearing
     ? false
     : secret.length > 0 || (secretSet && !providerChanged);
-  const entraTenantValid = isEntraTenantId(entraTenant.trim());
 
   // The issuer changed: a test result (or one still running) is about the
   // old issuer, so drop it.
@@ -95,39 +154,72 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     setResult(null);
   }
 
-  function useEntraTenant() {
-    const tenant = entraTenant.trim();
-    setIssuer(entraIssuerForTenant(tenant));
-    if (!allowedTenantId.trim()) setAllowedTenantId(tenant);
+  function changeTenant(value: string) {
+    setTenant(value);
+    // The tid pin follows the tenant, so the two can never disagree.
+    setAllowedTenantId(value.trim());
+    dropTestResult();
+  }
+
+  // Another provider type starts its provider fields empty, or with the
+  // saved values when the saved setup is of that type.
+  function chooseKind(next: ProviderKind) {
+    if (next === kind) return;
+    const saved = providerKindOf(b) === next;
+    setKind(next);
+    setIssuer(saved ? (b.issuer ?? '') : '');
+    setTenant(saved ? (entraTenantOf(b.issuer) ?? '') : '');
+    setAllowedTenantId(saved ? (b.allowedTenantId ?? '') : '');
     dropTestResult();
   }
 
   async function save() {
     setError(null);
-    const found = enabled
-      ? validateSsoSettings({
-          issuer,
-          clientId,
-          clientSecretPresent: secretPresent,
-          allowedTenantId,
-          scopes,
-        })
-      : validateSsoSettings({
-          issuer: clean(issuer) ?? 'https://placeholder.invalid',
-          clientId: 'x',
-          clientSecretPresent: true,
-          allowedTenantId,
-        }).filter((p) => p.field === 'issuer' || p.field === 'allowedTenantId');
-    const messages = found.map((p) => `${FIELD_LABEL[p.field]} ${p.message}`);
+    const messages: string[] = [];
+    const t = tenant.trim();
+    if (entra) {
+      if (!t) {
+        if (enabled) messages.push(`${TENANT_LABEL} is required`);
+      } else if (!isEntraTenantId(t)) {
+        messages.push(`${TENANT_LABEL} must be in the form 00000000-0000-0000-0000-000000000000`);
+      } else if (isMultiTenantIssuer(entraIssuerForTenant(t))) {
+        messages.push(
+          `${TENANT_LABEL} is the Microsoft personal-accounts tenant, which is refused. Use your organization's tenant ID`,
+        );
+      }
+    }
+    const found = (
+      enabled
+        ? validateSsoSettings({
+            issuer: effectiveIssuer,
+            clientId,
+            clientSecretPresent: secretPresent,
+            allowedTenantId,
+            scopes,
+          })
+        : validateSsoSettings({
+            issuer: clean(effectiveIssuer) ?? 'https://placeholder.invalid',
+            clientId: 'x',
+            clientSecretPresent: true,
+            allowedTenantId,
+          }).filter((p) => p.field === 'issuer' || p.field === 'allowedTenantId')
+    )
+      // With Entra both come from the tenant ID, which is checked above.
+      .filter((p) => !entra || (p.field !== 'issuer' && p.field !== 'allowedTenantId'));
+    messages.push(...found.map((p) => `${FIELD_LABEL[p.field]} ${p.message}`));
     if (!providerName.trim()) messages.push('Provider name is required');
     if (!scopes.trim()) messages.push('Scopes are required');
+    // The fields are hidden while single sign-on is off.
+    if (messages.length > 0 && !enabled) {
+      messages.push('Turn on single sign-on to see and fix these fields.');
+    }
     setProblems(messages);
     if (messages.length > 0) return;
 
     const payload: Record<string, unknown> = {
       enabled,
       providerName: providerName.trim(),
-      issuer: clean(issuer),
+      issuer: clean(effectiveIssuer),
       clientId: clean(clientId),
       scopes: scopes.trim(),
       allowedTenantId: clean(allowedTenantId),
@@ -171,7 +263,7 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
     setError(null);
     setTesting(true);
     setResult(null);
-    const typed = clean(issuer);
+    const typed = clean(effectiveIssuer);
     // Test exactly the issuer on screen (another admin may have saved a
     // different one meanwhile). In environment mode the server tests its own.
     const body = !readOnly && typed ? { issuer: typed } : {};
@@ -221,6 +313,8 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
 
   function fill(r: SsoSettings) {
     setEnabled(r.enabled);
+    setKind(providerKindOf(r));
+    setTenant(entraTenantOf(r.issuer) ?? '');
     setProviderName(r.providerName);
     setIssuer(r.issuer ?? '');
     setClientId(r.clientId ?? '');
@@ -279,258 +373,316 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
         disabled={readOnly}
       />
 
-      <Field label="Provider name" htmlFor="sso-provider-name" help='Shown on the button: "Sign in with …".'>
-        <Input
-          id="sso-provider-name"
-          value={providerName}
-          onChange={(e) => setProviderName(e.target.value)}
-          maxLength={60}
-          disabled={readOnly}
-        />
-      </Field>
+      {enabled && (
+        <>
+          {!readOnly && (
+            <fieldset
+              aria-label="Identity provider"
+              style={{
+                margin: 0,
+                padding: 0,
+                border: 0,
+                minWidth: 0,
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                gap: 10,
+              }}
+            >
+              {PROVIDER_OPTIONS.map((opt) => (
+                <RadioOption
+                  key={opt.id}
+                  name="sso-provider-kind"
+                  checked={kind === opt.id}
+                  onChange={() => chooseKind(opt.id)}
+                  label={opt.label}
+                  hint={opt.hint}
+                  disabled={pending}
+                />
+              ))}
+            </fieldset>
+          )}
 
-      <Field
-        label="Issuer URL"
-        htmlFor="sso-issuer"
-        help="For Microsoft Entra ID: https://login.microsoftonline.com/<tenant id>/v2.0. Multi-tenant endpoints (common, organizations, consumers) are refused."
-      >
-        <Input
-          id="sso-issuer"
-          value={issuer}
-          onChange={(e) => {
-            setIssuer(e.target.value);
-            dropTestResult();
-          }}
-          placeholder="https://login.microsoftonline.com/<tenant id>/v2.0"
-          maxLength={2048}
-          disabled={readOnly}
-        />
-      </Field>
-
-      {!readOnly && (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr auto',
-            gap: 10,
-            alignItems: 'end',
-            padding: 14,
-            background: 'var(--panel-2)',
-            border: '1px solid var(--line-2)',
-            borderRadius: 6,
-          }}
-        >
-          <Field
-            label="Microsoft Entra tenant ID"
-            htmlFor="sso-entra-tenant"
-            help="Paste your Directory (tenant) ID to fill in the issuer URL (and the allowed tenant ID, if empty)."
-          >
+          <Field label="Provider name" htmlFor="sso-provider-name" help='Shown on the button: "Sign in with …".'>
             <Input
-              id="sso-entra-tenant"
-              value={entraTenant}
-              onChange={(e) => setEntraTenant(e.target.value)}
-              placeholder="00000000-0000-0000-0000-000000000000"
-              maxLength={64}
+              id="sso-provider-name"
+              value={providerName}
+              onChange={(e) => setProviderName(e.target.value)}
+              maxLength={60}
+              disabled={readOnly}
             />
           </Field>
-          <Btn kind="outline" onClick={useEntraTenant} disabled={!entraTenantValid}>
-            Use for Entra
-          </Btn>
-        </div>
-      )}
 
-      <Field label="Client ID" htmlFor="sso-client-id" help="Application (client) ID from the provider.">
-        <Input
-          id="sso-client-id"
-          value={clientId}
-          onChange={(e) => setClientId(e.target.value)}
-          autoComplete="off"
-          maxLength={255}
-          disabled={readOnly}
-        />
-      </Field>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <span style={{ fontSize: 12.5, fontWeight: 600 }}>Client secret</span>
-        {secretSet && !replacing && !clearing ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Tag tone="ok">Secret set</Tag>
-            {!readOnly && (
-              <>
-                {/* Locked while a save runs: its answer resets these controls. */}
-                <Btn kind="outline" onClick={() => setReplacing(true)} disabled={pending}>
-                  Replace
-                </Btn>
-                <Btn kind="ghost" onClick={() => setClearing(true)} disabled={pending}>
-                  Clear
-                </Btn>
-              </>
-            )}
-          </div>
-        ) : clearing ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Tag tone="danger">Secret will be removed when you save</Tag>
-            <Btn kind="ghost" onClick={() => setClearing(false)} disabled={pending}>
-              Undo
-            </Btn>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            <Input
-              id="sso-client-secret"
-              aria-label="Client secret value"
-              type="password"
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              autoComplete="new-password"
-              maxLength={1024}
-              disabled={readOnly || pending}
-              style={{ flex: '1 1 260px' }}
-            />
-            {replacing && (
-              <Btn
-                kind="ghost"
-                onClick={() => {
-                  setReplacing(false);
-                  setSecret('');
-                }}
+          {entra ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <Field
+                label={TENANT_LABEL}
+                htmlFor="sso-entra-tenant"
+                help="From the Overview page of your app registration in the Microsoft Entra admin center."
               >
-                Cancel
-              </Btn>
-            )}
-          </div>
-        )}
-        <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-          Write-only: the saved secret is encrypted and is never shown again. Create it under
-          Certificates &amp; secrets at your provider and note its expiry date.
-        </span>
-      </div>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16 }}>
-        <Field label="Scopes" htmlFor="sso-scopes" help="Space separated. The default is right for almost every setup.">
-          <Input
-            id="sso-scopes"
-            value={scopes}
-            onChange={(e) => setScopes(e.target.value)}
-            maxLength={500}
-            disabled={readOnly}
-          />
-        </Field>
-        <Field
-          label="Allowed tenant ID"
-          htmlFor="sso-tenant"
-          help="Optional extra check: only accept sign-ins from this Entra tenant."
-        >
-          <Input
-            id="sso-tenant"
-            value={allowedTenantId}
-            onChange={(e) => setAllowedTenantId(e.target.value)}
-            placeholder="00000000-0000-0000-0000-000000000000"
-            maxLength={64}
-            disabled={readOnly}
-          />
-        </Field>
-      </div>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <CheckboxOption
-          label="Link accounts by email"
-          hint="The first time someone signs in with SSO, connect them to the existing active user with the same email. Only turn this on if your provider verifies email addresses (a single-tenant Entra directory does)."
-          checked={linkByEmail}
-          onChange={setLinkByEmail}
-          disabled={readOnly}
-        />
-        <CheckboxOption
-          label="Create accounts automatically"
-          hint="Someone with no matching user gets a new account with no access until an admin grants it. Off: they see 'no account'."
-          checked={autoProvision}
-          onChange={setAutoProvision}
-          disabled={readOnly}
-        />
-        <CheckboxOption
-          label="Trust the provider's multi-factor sign-in"
-          hint="If the provider reports that the person used MFA, skip Weavestream's own two-factor code for that session. Needs the provider to send the amr claim; otherwise Weavestream still asks for its own code."
-          checked={trustIdpMfa}
-          onChange={setTrustIdpMfa}
-          disabled={readOnly}
-        />
-        <CheckboxOption
-          label="Allow password sign-in"
-          hint="Turn this off to require SSO for everyone except super admins, who keep password sign-in as a break-glass way in. You can only turn it off after a super admin has signed in with SSO and linked their account."
-          checked={localLoginEnabled}
-          onChange={setLocalLoginEnabled}
-          disabled={readOnly}
-        />
-        {!localLoginEnabled && !readOnly && (
-          <Tag tone="warn" style={{ alignSelf: 'flex-start' }}>
-            Everyone except super admins will have to use single sign-on. Keep a super admin&apos;s
-            password and two-factor code safe in case the provider is unavailable.
-          </Tag>
-        )}
-      </div>
-
-      <Panel>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <Field
-            label="Callback URL"
-            htmlFor="sso-callback"
-            help="Register this exactly as a Web redirect URI at your provider. Weavestream cannot check that it is registered."
-          >
-            <div style={{ display: 'flex', gap: 10 }}>
-              <Input
-                id="sso-callback"
-                value={initial.callbackUrl}
-                readOnly
-                onFocus={(e) => e.currentTarget.select()}
-                style={{ flex: 1 }}
-              />
-              <Btn kind="outline" onClick={copyCallback}>
-                Copy
-              </Btn>
+                <Input
+                  id="sso-entra-tenant"
+                  value={tenant}
+                  onChange={(e) => changeTenant(e.target.value)}
+                  placeholder="00000000-0000-0000-0000-000000000000"
+                  autoComplete="off"
+                  maxLength={64}
+                  disabled={readOnly}
+                />
+              </Field>
+              {tenantValid && (
+                <span style={{ fontSize: 11.5, color: 'var(--muted)', overflowWrap: 'anywhere' }}>
+                  Issuer URL: <code>{effectiveIssuer}</code>
+                </span>
+              )}
             </div>
+          ) : (
+            <Field
+              label="Issuer URL"
+              htmlFor="sso-issuer"
+              help="Your provider's issuer, exactly as its discovery document states it (the address before /.well-known/openid-configuration). Must use https."
+            >
+              <Input
+                id="sso-issuer"
+                value={issuer}
+                onChange={(e) => {
+                  setIssuer(e.target.value);
+                  dropTestResult();
+                }}
+                placeholder="https://idp.example.com"
+                maxLength={2048}
+                disabled={readOnly}
+              />
+            </Field>
+          )}
+
+          <Field
+            label="Client ID"
+            htmlFor="sso-client-id"
+            help={
+              entra
+                ? 'Application (client) ID from the same Overview page.'
+                : 'The client ID your provider gave this application.'
+            }
+          >
+            <Input
+              id="sso-client-id"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              autoComplete="off"
+              maxLength={255}
+              disabled={readOnly}
+            />
           </Field>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Btn kind="outline" onClick={testConnection} loading={testing} disabled={!issuer.trim()}>
-              Test connection
-            </Btn>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <span style={{ fontSize: 12.5, fontWeight: 600 }}>Client secret</span>
+            {secretSet && !replacing && !clearing ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <Tag tone="ok">Secret set</Tag>
+                {!readOnly && (
+                  <>
+                    {/* Locked while a save runs: its answer resets these controls. */}
+                    <Btn kind="outline" onClick={() => setReplacing(true)} disabled={pending}>
+                      Replace
+                    </Btn>
+                    <Btn kind="ghost" onClick={() => setClearing(true)} disabled={pending}>
+                      Clear
+                    </Btn>
+                  </>
+                )}
+              </div>
+            ) : clearing ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <Tag tone="danger">Secret will be removed when you save</Tag>
+                <Btn kind="ghost" onClick={() => setClearing(false)} disabled={pending}>
+                  Undo
+                </Btn>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                <Input
+                  id="sso-client-secret"
+                  aria-label="Client secret value"
+                  type="password"
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  autoComplete="new-password"
+                  maxLength={1024}
+                  disabled={readOnly || pending}
+                  style={{ flex: '1 1 260px' }}
+                />
+                {replacing && (
+                  <Btn
+                    kind="ghost"
+                    onClick={() => {
+                      setReplacing(false);
+                      setSecret('');
+                    }}
+                  >
+                    Cancel
+                  </Btn>
+                )}
+              </div>
+            )}
             <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-              Checks the issuer&apos;s discovery document and signing keys. It does not sign anyone in.
+              Write-only: the saved secret is encrypted and is never shown again.{' '}
+              {entra
+                ? 'Create it under Certificates & secrets in the app registration and note its expiry date.'
+                : 'Create it at your provider and note its expiry date, if it has one.'}
             </span>
           </div>
-          {result && (
-            <div role="status" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <Tag tone={result.ok ? 'ok' : 'danger'} style={{ alignSelf: 'flex-start' }}>
-                {result.ok ? 'Connection OK' : 'Connection failed'}
-              </Tag>
-              <span style={{ fontSize: 12.5 }}>{result.message}</span>
-              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
-                <li>Discovery document: {result.discoveryReachable ? 'reachable' : 'not reachable'}</li>
-                {result.issuerMatches !== null && (
-                  <li>Issuer matches: {result.issuerMatches ? 'yes' : 'no'}</li>
-                )}
-                {result.authorizationEndpoint && <li>Authorization endpoint: {result.authorizationEndpoint}</li>}
-                {result.tokenEndpoint && <li>Token endpoint: {result.tokenEndpoint}</li>}
-                {result.jwksUri && <li>Signing keys: {result.jwksReachable ? 'reachable' : 'not reachable'}</li>}
-              </ul>
-            </div>
-          )}
-        </div>
-      </Panel>
 
-      <details>
-        <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 13 }}>Setup checklist</summary>
-        <ol style={{ fontSize: 12.5, lineHeight: 1.6, paddingLeft: 20 }}>
-          <li>At your provider, register a new web application (single tenant for Microsoft Entra).</li>
-          <li>Add the Callback URL above as a redirect URI.</li>
-          <li>Create a client secret and paste it here with the client ID and issuer.</li>
-          <li>
-            Optional claims (Entra: Token configuration): <code>email</code>, <code>xms_edov</code>{' '}
-            and <code>auth_time</code>.
-          </li>
-          <li>Save, then use Test connection.</li>
-          <li>Sign in with SSO, then link your own account from My account.</li>
-        </ol>
-      </details>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16 }}>
+            <Field label="Scopes" htmlFor="sso-scopes" help="Space separated. The default is right for almost every setup.">
+              <Input
+                id="sso-scopes"
+                value={scopes}
+                onChange={(e) => setScopes(e.target.value)}
+                maxLength={500}
+                disabled={readOnly}
+              />
+            </Field>
+            {showAllowedTenant && (
+              <Field
+                label="Allowed tenant ID"
+                htmlFor="sso-tenant"
+                help="Microsoft Entra only: accept sign-ins from this tenant only. Leave empty for other providers."
+              >
+                <Input
+                  id="sso-tenant"
+                  value={allowedTenantId}
+                  onChange={(e) => setAllowedTenantId(e.target.value)}
+                  placeholder="00000000-0000-0000-0000-000000000000"
+                  maxLength={64}
+                  disabled={readOnly}
+                />
+              </Field>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <CheckboxOption
+              label="Link accounts by email"
+              hint={
+                'The first time someone signs in with SSO, connect them to the existing active user with the same email. ' +
+                (entra
+                  ? 'Needs the optional xms_edov claim, which tells Weavestream that the email domain is verified.'
+                  : 'Only turn this on if your provider verifies email addresses and sends email_verified.')
+              }
+              checked={linkByEmail}
+              onChange={setLinkByEmail}
+              disabled={readOnly}
+            />
+            <CheckboxOption
+              label="Create accounts automatically"
+              hint="Someone with no matching user gets a new account with no access until an admin grants it. Off: they see 'no account'."
+              checked={autoProvision}
+              onChange={setAutoProvision}
+              disabled={readOnly}
+            />
+            <CheckboxOption
+              label="Trust the provider's multi-factor sign-in"
+              hint="If the provider reports that the person used MFA, skip Weavestream's own two-factor code for that session. Needs the provider to send the amr claim; otherwise Weavestream still asks for its own code."
+              checked={trustIdpMfa}
+              onChange={setTrustIdpMfa}
+              disabled={readOnly}
+            />
+            <CheckboxOption
+              label="Allow password sign-in"
+              hint="Turn this off to require SSO for everyone except super admins, who keep password sign-in as a break-glass way in. You can only turn it off after a super admin has signed in with SSO and linked their account."
+              checked={localLoginEnabled}
+              onChange={setLocalLoginEnabled}
+              disabled={readOnly}
+            />
+            {!localLoginEnabled && !readOnly && (
+              <Tag tone="warn" style={{ alignSelf: 'flex-start' }}>
+                Everyone except super admins will have to use single sign-on. Keep a super admin&apos;s
+                password and two-factor code safe in case the provider is unavailable.
+              </Tag>
+            )}
+          </div>
+
+          <Panel>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <Field
+                label="Callback URL"
+                htmlFor="sso-callback"
+                help="Register this exactly as a Web redirect URI at your provider. Weavestream cannot check that it is registered."
+              >
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <Input
+                    id="sso-callback"
+                    value={initial.callbackUrl}
+                    readOnly
+                    onFocus={(e) => e.currentTarget.select()}
+                    style={{ flex: 1 }}
+                  />
+                  <Btn kind="outline" onClick={copyCallback}>
+                    Copy
+                  </Btn>
+                </div>
+              </Field>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <Btn kind="outline" onClick={testConnection} loading={testing} disabled={!effectiveIssuer.trim()}>
+                  Test connection
+                </Btn>
+                <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                  Checks the issuer&apos;s discovery document and signing keys. It does not sign anyone in.
+                </span>
+              </div>
+              {result && (
+                <div role="status" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <Tag tone={result.ok ? 'ok' : 'danger'} style={{ alignSelf: 'flex-start' }}>
+                    {result.ok ? 'Connection OK' : 'Connection failed'}
+                  </Tag>
+                  <span style={{ fontSize: 12.5 }}>{result.message}</span>
+                  <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
+                    <li>Discovery document: {result.discoveryReachable ? 'reachable' : 'not reachable'}</li>
+                    {result.issuerMatches !== null && (
+                      <li>Issuer matches: {result.issuerMatches ? 'yes' : 'no'}</li>
+                    )}
+                    {result.authorizationEndpoint && <li>Authorization endpoint: {result.authorizationEndpoint}</li>}
+                    {result.tokenEndpoint && <li>Token endpoint: {result.tokenEndpoint}</li>}
+                    {result.jwksUri && <li>Signing keys: {result.jwksReachable ? 'reachable' : 'not reachable'}</li>}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </Panel>
+
+          <details>
+            <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 13 }}>Setup checklist</summary>
+            {entra ? (
+              <ol style={{ fontSize: 12.5, lineHeight: 1.6, paddingLeft: 20 }}>
+                <li>
+                  In the Microsoft Entra admin center, register a new application with{' '}
+                  <strong>Accounts in this organizational directory only (Single tenant)</strong>.
+                </li>
+                <li>Add the Callback URL above as a Web redirect URI.</li>
+                <li>Create a client secret under Certificates &amp; secrets.</li>
+                <li>
+                  Under Token configuration, add the optional ID-token claims <code>auth_time</code>,{' '}
+                  <code>email</code> and <code>xms_edov</code> (and <code>amr</code> to trust the
+                  provider&apos;s MFA).
+                </li>
+                <li>Paste the tenant ID, client ID and secret here, save, then use Test connection.</li>
+                <li>Sign in with SSO, then link your own account from My account.</li>
+              </ol>
+            ) : (
+              <ol style={{ fontSize: 12.5, lineHeight: 1.6, paddingLeft: 20 }}>
+                <li>At your provider, create a web application (confidential client) that uses the authorization code flow.</li>
+                <li>Add the Callback URL above as a redirect URI.</li>
+                <li>
+                  Make sure its ID tokens include <code>auth_time</code> (needed for step-up),{' '}
+                  <code>email</code> and <code>email_verified</code>.
+                </li>
+                <li>Paste the issuer URL, client ID and client secret here, save, then use Test connection.</li>
+                <li>Sign in with SSO, then link your own account from My account.</li>
+              </ol>
+            )}
+          </details>
+        </>
+      )}
 
       {problems.length > 0 && (
         <ul role="alert" style={{ margin: 0, paddingLeft: 18, color: 'var(--danger)', fontSize: 12.5 }}>
@@ -545,7 +697,9 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
         </Tag>
       )}
 
-      {!readOnly && (
+      {/* Hidden with the fields while SSO is off, but kept while there is a
+          change to save: unticking a saved setup must still be savable. */}
+      {!readOnly && (enabled || dirty) && (
         <div
           style={{
             display: 'flex',

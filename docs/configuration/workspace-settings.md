@@ -87,15 +87,23 @@ See [Managing Passwords](/guides/managing-passwords/#setting-a-global-password-a
 
 **Admin → Settings → Single sign-on** sets up sign-in with Microsoft Entra ID or another OpenID Connect provider without any environment variables. Only a `SUPER_ADMIN` sees this tab: it decides who can sign in and whether the provider's MFA replaces Weavestream's, so `SETTINGS_MANAGE` alone is not enough. Saving needs step-up authentication. For a full walkthrough, see [Set up Microsoft Entra single sign-on](/guides/sso-microsoft-entra/).
 
+The other fields show only while **Enable single sign-on** is ticked. Unticking it hides them but keeps their values, so a saved setup can be turned off and on again without entering it again.
+
+The provider type decides which fields you fill in. It is not stored: the tab picks it from the saved issuer URL.
+
+- **Microsoft Entra ID** (the default for a new setup): enter the **Directory (tenant) ID**. The tab builds the issuer URL `https://login.microsoftonline.com/<tenant-id>/v2.0` from it, shows it, and accepts sign-ins from that tenant only. The government and China clouds use **Other OpenID Connect provider**.
+- **Other OpenID Connect provider**: enter the **Issuer URL**. Sign-in is built on the OpenID Connect standard, but only Microsoft Entra ID has been tested.
+
 | Field | What it does |
 |---|---|
 | **Enable single sign-on** | Shows "Sign in with …" on the login page. Needs the issuer, client ID and client secret. |
 | **Provider name** | The name on the button. Up to 60 characters. |
-| **Issuer URL** | For Entra: `https://login.microsoftonline.com/<tenant-id>/v2.0`. Must be https. The multi-tenant endpoints (`common`, `organizations`, `consumers`) are refused. The **Microsoft Entra tenant ID** helper builds this for you. |
+| **Directory (tenant) ID** | Entra only. A GUID; the Microsoft personal-accounts tenant is refused. |
+| **Issuer URL** | Other providers only. Must be https. The Entra multi-tenant endpoints (`common`, `organizations`, `consumers`) are refused. |
 | **Client ID** | The application (client) ID from the provider. |
 | **Client secret** | Write-only. Once saved the tab shows **Secret set** with **Replace** and **Clear**; the value is encrypted at rest (the same key as the AI key) and never shown or returned again. Leaving it alone keeps it. |
 | **Scopes** | Space separated. Default `openid profile email`. |
-| **Allowed tenant ID** | Optional: only accept sign-ins from this Entra tenant. |
+| **Allowed tenant ID** | Shown for other providers only when it holds a value (for example an Entra government-cloud setup): only accept sign-ins from this Entra tenant. With **Microsoft Entra ID** it is set to the tenant ID. |
 | **Link accounts by email** | First SSO sign-in connects to the active user with the same verified email. Super admins are never linked this way. |
 | **Create accounts automatically** | Someone with no match gets an Operator account with no access until an admin grants it. |
 | **Trust the provider's multi-factor sign-in** | A session whose ID token says `mfa` skips Weavestream's own two-factor code. |
