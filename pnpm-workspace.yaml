@@ -116,6 +116,14 @@ overrides:
   # (pinojs/thread-stream#213). Drop once pino's lockfile entry resolves
   # >=4.1.0 on its own. Pinned exactly, for the same reason as postcss.
   thread-stream: 4.2.0
+  # Security advisories in handlebars 4.7.9, fixed in 4.7.10. Scope
+  # limiter, like nanoid above: ts-jest 29.4.14 declares handlebars
+  # ^4.7.9, so the range admits the fix, but `pnpm update handlebars -r`
+  # is wider than one package warrants. Dev-only: ts-jest is a
+  # devDependency of every workspace app and nothing in the application
+  # source imports handlebars. Drop once ts-jest's lockfile entry resolves
+  # >=4.7.10 on its own. Pinned exactly, for the same reason as postcss.
+  handlebars: 4.7.10
 
 supportedArchitectures:
   os:
