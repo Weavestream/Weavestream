@@ -461,7 +461,7 @@ export class SsoSettingsService {
     if (count === 0) {
       throw new ConflictException(
         'Local login cannot be turned off yet: no active super admin has linked their account to this ' +
-          'identity provider. Sign in with single sign-on as a super admin first (My account > link), then try again.',
+          'identity provider. Sign in with single sign-on as a super admin first (Profile > Security > Single sign-on), then try again.',
       );
     }
   }

@@ -27,7 +27,7 @@ const RESULT_MESSAGES: Record<SsoErrorCode, string> = {
 };
 
 /**
- * "Single sign-on" in My account → Security. Shown only when the instance has
+ * "Single sign-on" in Profile → Security. Shown only when the instance has
  * SSO on (the parent decides from `status.enabled`).
  *
  * Linking is a full page navigation to the API: the browser leaves for the

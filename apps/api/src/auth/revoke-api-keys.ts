@@ -18,7 +18,7 @@ export interface RevokedDelegatedAccess {
 export function assertDelegationAllowed(actor: { mfaEnforcementCompletedAt: Date | null }): void {
   if (actor.mfaEnforcementCompletedAt === null) {
     throw new ForbiddenException(
-      'Set up two-factor authentication in My account first: API keys and AI connections need it.',
+      'Set up two-factor authentication in Profile first: API keys and AI connections need it.',
     );
   }
 }

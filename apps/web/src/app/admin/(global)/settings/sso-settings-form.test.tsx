@@ -528,6 +528,15 @@ describe('provider type', () => {
     expect(lastBody()).toMatchObject({ issuer: OIDC.issuer, allowedTenantId: TENANT });
   });
 
+  it('asks for auth_time and amr only for trusted MFA in the other-provider checklist', () => {
+    renderForm(OIDC);
+    expect(screen.getByText('auth_time').closest('li')).toHaveTextContent(
+      /^Only if you trust the provider's MFA: .*amr and auth_time.*Google does not send them/,
+    );
+    expect(screen.getByText('email_verified').closest('li')).not.toHaveTextContent('auth_time');
+    expect(screen.getByText('Internal').closest('li')).toHaveTextContent(/Google Workspace/);
+  });
+
   it('is not offered in environment-managed mode', () => {
     renderForm({ ...CONFIGURED, source: 'env', envKeysSet: ['SSO_OIDC_ISSUER'] });
     expect(screen.queryByRole('radio', { name: /^Microsoft Entra ID/ })).not.toBeInTheDocument();

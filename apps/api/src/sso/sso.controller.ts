@@ -221,7 +221,7 @@ export class SsoController {
         : this.redirectError(res, outcome.code, outcome.returnTo);
     }
     if (outcome.kind === 'link') {
-      // A link creates no session and changes none: back to My account.
+      // A link creates no session and changes none: back to Profile.
       return res.redirect(302, this.landing('/me?sso=linked'));
     }
 

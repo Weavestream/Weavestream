@@ -11,7 +11,7 @@ import { AuthService, type LoginResult } from '../auth/auth.service.js';
 import { StepUpService } from '../auth/step-up/step-up.service.js';
 import { SSO_FLOW_MAX_AGE_MS } from '../auth/cookies.js';
 import type { RequestMeta } from '../common/request-meta.js';
-import { IdTokenError, type VerifiedIdToken } from './id-token.js';
+import { IdTokenError, type IdTokenDetail, type VerifiedIdToken } from './id-token.js';
 import {
   SsoOidcService,
   SsoProviderError,
@@ -182,6 +182,8 @@ class SsoRefusal extends Error {
   constructor(
     readonly reason: SsoFailureReason,
     readonly actorId: string | null = null,
+    /** `invalid_token` only: which check refused it. A fixed code. */
+    readonly detail?: IdTokenDetail,
   ) {
     super(reason);
   }
@@ -867,6 +869,8 @@ export class SsoService {
               : err.failure === 'tenant_mismatch'
                 ? 'tenant_mismatch'
                 : 'invalid_token',
+          null,
+          err.detail,
         );
       }
       throw new SsoRefusal('invalid_token');
@@ -905,9 +909,11 @@ export class SsoService {
   ): Promise<Extract<SsoCallbackOutcome, { ok: false }>> {
     let reason: SsoFailureReason;
     let actorId: string | null = null;
+    let detail: IdTokenDetail | undefined;
     if (err instanceof SsoRefusal) {
       reason = err.reason;
       actorId = err.actorId;
+      detail = err.detail;
     } else {
       reason = 'internal_error';
       // Name only: an error message could carry request or database detail.
@@ -915,7 +921,9 @@ export class SsoService {
         `SSO ${purpose} errored (${err instanceof Error ? err.name : 'unknown'}) req=${input.requestId ?? '-'}`,
       );
     }
-    this.logger.warn(`SSO ${purpose} refused: ${reason} req=${input.requestId ?? '-'}`);
+    this.logger.warn(
+      `SSO ${purpose} refused: ${reason}${detail ? ` (${detail})` : ''} req=${input.requestId ?? '-'}`,
+    );
     try {
       await this.audit.log({
         actorId,
@@ -927,6 +935,7 @@ export class SsoService {
         before: null,
         after: {
           reason,
+          ...(detail ? { detail } : {}),
           purpose,
           issuerHost: (claims ? hostOf(claims.issuer) : await this.oidc.issuerHost()),
           ...(await this.identityHashes(claims)),
@@ -963,7 +972,7 @@ export class SsoService {
  * The validated return path for a flow, or undefined. Applied when the flow
  * starts and again when it is read back: login accepts only what
  * `safeNextPath` accepts (the web pages use the same rule), step-up only the
- * fixed `STEP_UP_RETURN_PATHS`, and a link always returns to My account.
+ * fixed `STEP_UP_RETURN_PATHS`, and a link always returns to Profile.
  */
 function returnToOf(purpose: Flow['p'], raw: unknown): string | undefined {
   if (purpose === 'login') return safeNextPath(raw) ?? undefined;

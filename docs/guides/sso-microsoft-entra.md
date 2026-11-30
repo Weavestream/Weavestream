@@ -110,9 +110,9 @@ It does not sign anyone in, and it **cannot** check that the callback URL is reg
 Super admins and accounts with platform capabilities are never linked by email, so link yours yourself. This is also what makes it safe to turn off password sign-in later.
 
 1. Sign out, then on the login page choose **Sign in with Microsoft** to confirm the button appears and Microsoft's page loads. (If you are not yet linked you will see "no account". That is expected.)
-2. Sign in the usual way (password and two-factor code), then open **My account → Security → Single sign-on**.
+2. Sign in the usual way (password and two-factor code), then click your avatar and open **Profile → Security → Single sign-on**.
 3. Choose **Link Microsoft account**, confirm when asked, and pick your work account at Microsoft.
-4. You return to **My account** with a message that the account is linked.
+4. You return to **Profile** with a message that the account is linked.
 5. Sign out and use **Sign in with Microsoft** again. You should land in Weavestream.
 
 Other accounts with platform capabilities must link themselves the same way, while they can still sign in with a password. Everyone else is linked automatically on first sign-in (if you enabled **Link accounts by email**), or can link themselves from the same place.
@@ -147,8 +147,8 @@ Sign-in problems send the browser back to the login page with a short message. W
 | What you see | Likely cause | What to do |
 |---|---|---|
 | "Not allowed" (`not_allowed`) | The person is not assigned to the enterprise application (step 5), declined consent, the token came from a different tenant than **Allowed tenant ID**, the matching user is inactive or has an unaccepted invite, or the match is a super admin (see next rows). The audit log has the exact reason. | Assign them in Entra, check **Allowed tenant ID** matches your tenant, or fix the user. |
-| "No account" (`no_account`) | Nobody matches, and **Create accounts automatically** is off. Or **Link accounts by email** is off, or the `email` or `xms_edov` claim is missing. | Link the user from My account, ask an admin to create the user, or fix the claims and switch on linking or auto-create. |
-| Super admin gets "Not allowed", audit reason `privileged_account` | Super admins and accounts with platform capabilities are never linked by email, on purpose. | Link from **My account → Security → Single sign-on** (step 8). |
+| "No account" (`no_account`) | Nobody matches, and **Create accounts automatically** is off. Or **Link accounts by email** is off, or the `email` or `xms_edov` claim is missing. | Link the user from Profile, ask an admin to create the user, or fix the claims and switch on linking or auto-create. |
+| Super admin gets "Not allowed", audit reason `privileged_account` | Super admins and accounts with platform capabilities are never linked by email, on purpose. | Link from **Profile → Security → Single sign-on** (step 8). |
 | "expired" (`expired`) | The sign-in took longer than 10 minutes, the browser blocked cookies, or the page was reloaded. | Start again from the login page. |
 | "Failed" (`failed`), audit reason `token_exchange_failed` | Most often the client secret is wrong or has expired (the provider's reply is deliberately not recorded). | Create a new secret (step 3), then in the tab choose **Replace**, paste it, save. |
 | Microsoft shows "redirect URI does not match" | The redirect URI in Entra differs from the Callback URL. | Copy the Callback URL again into **Authentication → Web** (step 2). |

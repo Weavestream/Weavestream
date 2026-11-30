@@ -1,4 +1,4 @@
-import { SignJWT, generateKeyPair, type CryptoKey, type JWTPayload } from 'jose';
+import { SignJWT, createLocalJWKSet, generateKeyPair, type CryptoKey, type JWTPayload } from 'jose';
 import { IdTokenError, verifyIdToken, type IdTokenFailure } from './id-token.js';
 
 // A locally generated key pair stands in for the identity provider's keys.
@@ -182,6 +182,44 @@ describe('verifyIdToken', () => {
 
   it('rejects garbage', async () => {
     expect(await failureOf(verify('not-a-jwt'))).toBe('invalid_token');
+  });
+
+  describe('detail: which check refused the token (fixed codes)', () => {
+    const detailOf = async (token: string, key: Parameters<typeof verifyIdToken>[1] = getKey) => {
+      const err = await verifyIdToken(token, key, { issuer: ISSUER, clientId: CLIENT_ID, nonce: NONCE }).catch(
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(IdTokenError);
+      // Nothing from the token or the library's message is carried along.
+      expect((err as IdTokenError).message).toBe((err as IdTokenError).failure);
+      return (err as IdTokenError).detail;
+    };
+    const soon = () => Math.floor(Date.now() / 1000) + 3600;
+
+    it('names the claim check', async () => {
+      expect(await detailOf(await sign({}, { iss: 'accounts.google.com' }))).toBe('issuer');
+      expect(await detailOf(await sign({}, { aud: 'other' }))).toBe('audience');
+      expect(await detailOf(await sign({}, { aud: [CLIENT_ID, 'other'] }))).toBe('audience');
+      expect(await detailOf(await sign({ azp: 'other' }))).toBe('authorized_party');
+      expect(await detailOf(await sign({ nbf: soon() }))).toBe('not_before');
+    });
+
+    it('tells a bad signature, an unknown key and unreachable keys apart', async () => {
+      expect(await detailOf(await sign({}, { key: otherPrivateKey }))).toBe('signature');
+      expect(await detailOf(await sign(), createLocalJWKSet({ keys: [] }))).toBe('signing_key_not_found');
+      const down = async () => {
+        throw new TypeError('fetch failed: internal-host.example.test');
+      };
+      expect(await detailOf(await sign(), down)).toBe('signing_keys_unavailable');
+    });
+
+    it('names a refused algorithm and a malformed token', async () => {
+      const hs = await new SignJWT({ nonce: NONCE })
+        .setProtectedHeader({ alg: 'HS256' })
+        .sign(new TextEncoder().encode('x'.repeat(32)));
+      expect(await detailOf(hs)).toBe('algorithm');
+      expect(await detailOf('garbage')).toBe('malformed');
+    });
   });
 
   describe('tenant pin', () => {

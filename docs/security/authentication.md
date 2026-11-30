@@ -66,7 +66,7 @@ During the MFA challenge step at `/mfa/challenge`, enter any valid backup code i
 Existing backup codes **cannot be viewed**. Only the Argon2 hashes are stored, so
 the server cannot reproduce a code once it has been issued — the plaintext is
 shown exactly once, at the moment it is generated. If you no longer have your
-codes, replace them with a fresh set from **My Account → Security → MFA backup
+codes, replace them with a fresh set from **Profile → Security → MFA backup
 codes → Regenerate codes**.
 
 - Regenerating creates a fresh set of 10 codes, displayed once
@@ -100,7 +100,7 @@ Sessions are stored server-side in Redis and referenced by the session cookie. E
 
 Sessions can be revoked:
 
-- **By the user** — from **My Account → Sessions**, revoke any specific session
+- **By the user** — from **Profile → Sessions**, revoke any specific session
 - **By a SUPER_ADMIN** — from the user management page, revoke all sessions for a user
 
 Revocation is **immediate**. The revocation flag is set on the session row; the next API request with that session's token returns 401 and the session cookie is cleared.
@@ -125,12 +125,12 @@ The authorization server has no login form and never sees a password or an MFA c
 - **Tokens.** Authorization codes, access tokens and refresh tokens are random values stored only as SHA-256 hashes. Access tokens last one hour and are valid only for `https://<instance>/mcp`; the REST API refuses them. Refresh tokens rotate on every use, and a reused one, or a reused code, ends the connection. A connection lasts at most one year.
 - **Browser binding.** A consent link works only in the browser that started the authorization, so a link sent to someone else cannot be approved by them for another person's AI app.
 - **No second session.** The authorization server's own browser session is never used to skip consent: every authorization needs the person's live Weavestream session.
-- **Revocation.** The person revokes a connection under **Account → AI connections**; an administrator under **Security center → AI connections**. Every event that revokes API keys (password change, signing out other sessions, MFA reset, re-invite, deactivation, the recovery CLI commands) revokes AI connections too. Every `/mcp` request and every token refresh checks the connection, the person's account, the **Allow remote AI connections** switch and the client choice above, so a revocation takes effect on the next request.
+- **Revocation.** The person revokes a connection under **Profile → AI connections**; an administrator under **Security center → AI connections**. Every event that revokes API keys (password change, signing out other sessions, MFA reset, re-invite, deactivation, the recovery CLI commands) revokes AI connections too. Every `/mcp` request and every token refresh checks the connection, the person's account, the **Allow remote AI connections** switch and the client choice above, so a revocation takes effect on the next request.
 - **Containment.** A connection has the same limits as an API key on the REST API it reaches internally: no account, user, session or key management, no step-up actions, no password reveal, and read-only unless the person allowed changes.
 
 ## Single sign-on (OIDC)
 
-Weavestream can sign people in through an OpenID Connect identity provider, with Microsoft Entra ID as the first target. It is **off by default**. An admin turns it on under **Admin → Settings → Single sign-on** (see [Workspace Settings](../configuration/workspace-settings.md#single-sign-on) and the [Entra guide](/guides/sso-microsoft-entra/)), or by setting `SSO_OIDC_ISSUER` (and the client ID and secret) in the environment. **When `SSO_OIDC_ISSUER` is set the environment wins entirely** and the settings tab is read-only; see [Environment variables](../configuration/environment.md#single-sign-on-oidc). Password and TOTP sign-in keep working as a break-glass path.
+Weavestream can sign people in through an OpenID Connect identity provider, with Microsoft Entra ID as the first target. It is **off by default**. An admin turns it on under **Admin → Settings → Single sign-on** (see [Workspace Settings](../configuration/workspace-settings.md#single-sign-on) and the [Entra](/guides/sso-microsoft-entra/) and [Google Workspace](/guides/sso-google-workspace/) guides), or by setting `SSO_OIDC_ISSUER` (and the client ID and secret) in the environment. **When `SSO_OIDC_ISSUER` is set the environment wins entirely** and the settings tab is read-only; see [Environment variables](../configuration/environment.md#single-sign-on-oidc). Password and TOTP sign-in keep working as a break-glass path.
 
 ### Sign-in flow
 
@@ -195,9 +195,9 @@ Re-authenticating at the provider never stands in for TOTP: an account with TOTP
 
 Auto-linking by email is off by default and never applies to `SUPER_ADMIN` accounts or accounts with platform capabilities, so those people link their provider account themselves, signed in:
 
-1. Sign in (password and TOTP) and open **My account → Security → Single sign-on** (shown only when SSO is on).
+1. Sign in (password and TOTP) and open **Profile → Security → Single sign-on** (shown only when SSO is on).
 2. Choose **Link &lt;provider&gt; account**. Weavestream asks for a fresh step-up first (a TOTP or backup code if you have TOTP, otherwise your password).
-3. The browser goes to the provider (`GET /api/v1/auth/sso/link`, with `prompt=select_account` so you can pick the account) and returns to **My account** with the result.
+3. The browser goes to the provider (`GET /api/v1/auth/sso/link`, with `prompt=select_account` so you can pick the account) and returns to **Profile** with the result.
 
 Rules the API enforces:
 
@@ -216,7 +216,7 @@ To remove the link, choose **Unlink** (confirmation and a fresh step-up required
 | `auth.sso.login.success` | An SSO session was created (`after` carries `idpMfa`, `amrPresent` and `idpMfaAsserted` (did the provider send an `amr` claim at all, and was it accepted as MFA), `mfaPending`, `mfaSetupRequired`). |
 | `settings.sso.change` | An admin saved the Single sign-on tab. `after` lists the field names changed and whether the client secret was set, cleared or left alone; never a value. |
 | `settings.sso.test` | An admin ran Test connection (issuer host and outcome flags only). |
-| `auth.sso.login.failure` | Any refusal; `after.reason` is a fixed code. |
+| `auth.sso.login.failure` | Any refusal; `after.reason` is a fixed code. For `invalid_token`, `after.detail` names the check that refused the ID token, also a fixed code: `issuer`, `audience`, `authorized_party`, `not_before`, `claim_invalid`, `algorithm`, `signature`, `signing_key_not_found`, `signing_keys_unavailable` or `malformed`. Claim values are never recorded. |
 | `auth.sso.link` | A user was linked to a provider account: on first sign-in by email, or by the user themselves (`reason: self_service`). |
 | `auth.sso.unlink` | A user removed their link, or was refused because it would lock them out (`after.refused`). |
 | `auth.sso.provision` | First sign-in created a user. |

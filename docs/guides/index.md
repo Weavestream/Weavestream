@@ -22,6 +22,7 @@ Step-by-step guides for the most common Weavestream workflows.
 - [Permissions & RBAC](/guides/permissions/) — Assign roles and manage user access
 - [Security Center](/guides/security-center/) — Monitor login activity, sessions, lockouts, and security events
 - [Set up Microsoft Entra single sign-on](/guides/sso-microsoft-entra/) — Let people sign in with Microsoft, step by step, from the settings page
+- [Set up Google Workspace single sign-on](/guides/sso-google-workspace/) — Let people sign in with Google, step by step, from the settings page
 
 ## Operations
 

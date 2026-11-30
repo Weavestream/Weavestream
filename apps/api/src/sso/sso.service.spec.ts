@@ -744,6 +744,19 @@ describe('SsoService', () => {
       expect(m.auth.issueSession).not.toHaveBeenCalled();
     });
 
+    it('audits which check refused the token, and leaves detail out otherwise', async () => {
+      const m = make();
+      m.oidc.verifyIdToken.mockRejectedValue(new IdTokenError('invalid_token', 'audience'));
+      // The browser still gets only the generic code.
+      expect(await callback(m)).toEqual({ ok: false, code: 'failed' });
+      expect(failureAudit(m)).toMatchObject({ after: { reason: 'invalid_token', detail: 'audience' } });
+
+      const other = make();
+      other.oidc.exchangeCode.mockRejectedValue(new SsoProviderError('token_exchange_failed'));
+      await callback(other);
+      expect((failureAudit(other) as { after: object }).after).not.toHaveProperty('detail');
+    });
+
     it('an unexpected error gives failed, is audited, and never escapes', async () => {
       const m = make({ linked: { id: 'i-1', user: USER } });
       m.auth.issueSession.mockRejectedValue(new Error('db down'));
@@ -761,7 +774,7 @@ describe('SsoService', () => {
       const ok = make({ byEmail: USER });
       await callback(ok);
       const bad = make();
-      bad.oidc.verifyIdToken.mockRejectedValue(new IdTokenError('invalid_token'));
+      bad.oidc.verifyIdToken.mockRejectedValue(new IdTokenError('invalid_token', 'audience'));
       await callback(bad);
       for (const m of [ok, bad]) {
         const logged = JSON.stringify(m.audit.log.mock.calls);

@@ -1,4 +1,4 @@
-import { jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { errors, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { constantTimeEqual } from './sso-pkce.js';
 
 /**
@@ -15,11 +15,26 @@ export type IdTokenFailure =
   | 'nonce_mismatch'
   | 'tenant_mismatch';
 
+/**
+ * Which check refused the token, for an administrator fixing the setup. Fixed
+ * codes only, so it is safe to log and audit; never a claim value.
+ */
+export type IdTokenDetail =
+  | 'issuer'
+  | 'audience'
+  | 'authorized_party'
+  | 'not_before'
+  | 'claim_invalid'
+  | 'algorithm'
+  | 'signature'
+  | 'signing_key_not_found'
+  | 'signing_keys_unavailable'
+  | 'malformed';
+
 export class IdTokenError extends Error {
   constructor(
     readonly failure: IdTokenFailure,
-    /** jose error code (e.g. ERR_JWT_EXPIRED) when there is one; safe to log. */
-    readonly joseCode?: string,
+    readonly detail?: IdTokenDetail,
   ) {
     super(failure);
     this.name = 'IdTokenError';
@@ -65,6 +80,26 @@ const isTrue = (v: unknown): boolean => v === true || v === 'true';
 const asString = (v: unknown): string | undefined =>
   typeof v === 'string' && v.length > 0 ? v : undefined;
 
+const CLAIM_DETAIL: Record<string, IdTokenDetail> = {
+  iss: 'issuer',
+  aud: 'audience',
+  nbf: 'not_before',
+};
+
+/** Map a verification error to a fixed code; its message and values are dropped. */
+function detailOf(err: unknown, keyFailed: boolean): IdTokenDetail {
+  if (err instanceof errors.JWTClaimValidationFailed) {
+    return CLAIM_DETAIL[err.claim] ?? 'claim_invalid';
+  }
+  if (err instanceof errors.JWKSNoMatchingKey || err instanceof errors.JWKSMultipleMatchingKeys) {
+    return 'signing_key_not_found';
+  }
+  if (keyFailed) return 'signing_keys_unavailable';
+  if (err instanceof errors.JWSSignatureVerificationFailed) return 'signature';
+  if (err instanceof errors.JOSEAlgNotAllowed) return 'algorithm';
+  return 'malformed';
+}
+
 /**
  * Verify an ID token received from the token endpoint. Claims are untrusted
  * until this returns: signature (against the issuer's keys via `getKey`),
@@ -80,8 +115,17 @@ export async function verifyIdToken(
   opts: VerifyIdTokenOptions,
 ): Promise<VerifiedIdToken> {
   let payload;
+  let keyFailed = false;
+  const trackedGetKey: JWTVerifyGetKey = async (header, token) => {
+    try {
+      return await getKey(header, token);
+    } catch (err) {
+      keyFailed = true;
+      throw err;
+    }
+  };
   try {
-    ({ payload } = await jwtVerify(idToken, getKey, {
+    ({ payload } = await jwtVerify(idToken, trackedGetKey, {
       issuer: opts.issuer,
       audience: opts.clientId,
       algorithms: [...ALLOWED_ID_TOKEN_ALGS],
@@ -89,19 +133,22 @@ export async function verifyIdToken(
       requiredClaims: ['exp', 'iat', 'sub'],
     }));
   } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    const codeStr = typeof code === 'string' ? code : undefined;
-    throw new IdTokenError(codeStr === 'ERR_JWT_EXPIRED' ? 'expired' : 'invalid_token', codeStr);
+    if (err instanceof errors.JWTExpired) throw new IdTokenError('expired');
+    throw new IdTokenError('invalid_token', detailOf(err, keyFailed));
   }
 
   // OIDC Core 3.1.3.7: refuse a token that also names audiences this client
   // does not trust. Weavestream trusts no other audience, so `aud` must be
   // exactly this client (Entra always issues a single audience).
   const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-  if (aud.length !== 1 || aud[0] !== opts.clientId) throw new IdTokenError('invalid_token');
+  if (aud.length !== 1 || aud[0] !== opts.clientId) {
+    throw new IdTokenError('invalid_token', 'audience');
+  }
   // When present, `azp` must name this client too.
   const azp = asString(payload['azp']);
-  if (azp !== undefined && azp !== opts.clientId) throw new IdTokenError('invalid_token');
+  if (azp !== undefined && azp !== opts.clientId) {
+    throw new IdTokenError('invalid_token', 'authorized_party');
+  }
 
   const nonce = asString(payload['nonce']);
   if (nonce === undefined || !constantTimeEqual(nonce, opts.nonce)) {
@@ -116,7 +163,7 @@ export async function verifyIdToken(
   }
 
   const sub = asString(payload.sub);
-  if (sub === undefined) throw new IdTokenError('invalid_token');
+  if (sub === undefined) throw new IdTokenError('invalid_token', 'claim_invalid');
 
   const amrRaw = payload['amr'];
   const amr = Array.isArray(amrRaw) ? amrRaw.filter((v): v is string => typeof v === 'string') : [];

@@ -760,18 +760,27 @@ export function SsoSettingsForm({ initial }: { initial: SsoSettings }) {
                   provider&apos;s MFA).
                 </li>
                 <li>Paste the tenant ID, client ID and secret here, save, then use Test connection.</li>
-                <li>Sign in with SSO, then link your own account from My account.</li>
+                <li>Sign in with SSO, then link your own account from your Profile (Security tab).</li>
               </ol>
             ) : (
               <ol style={{ fontSize: 12.5, lineHeight: 1.6, paddingLeft: 20 }}>
                 <li>At your provider, create a web application (confidential client) that uses the authorization code flow.</li>
+                <li>
+                  Limit the application to your own organization. For Google Workspace, set the
+                  audience to <strong>Internal</strong>.
+                </li>
                 <li>Add the Callback URL above as a redirect URI.</li>
                 <li>
-                  Make sure its ID tokens include <code>auth_time</code> (needed for step-up),{' '}
-                  <code>email</code> and <code>email_verified</code>.
+                  Make sure its ID tokens include <code>email</code> and <code>email_verified</code>{' '}
+                  (Google sends both).
+                </li>
+                <li>
+                  Only if you trust the provider&apos;s MFA: its ID tokens must also include{' '}
+                  <code>amr</code> and <code>auth_time</code> (needed for step-up). Google does not
+                  send them to Weavestream, so leave that option off.
                 </li>
                 <li>Paste the issuer URL, client ID and client secret here, save, then use Test connection.</li>
-                <li>Sign in with SSO, then link your own account from My account.</li>
+                <li>Sign in with SSO, then link your own account from your Profile (Security tab).</li>
               </ol>
             )}
           </details>

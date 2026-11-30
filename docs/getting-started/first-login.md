@@ -61,7 +61,7 @@ Fill in the name and any relevant contact details. This creates your first tenan
 
 ## 5. Set up your profile
 
-Click your avatar in the bottom-left corner to access **My Account**. Here you can set:
+Click your avatar in the top-right corner and choose **Profile**. Here you can set:
 
 - Display name
 - Timezone (for date/time display throughout the app)

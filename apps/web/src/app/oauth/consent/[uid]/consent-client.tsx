@@ -173,7 +173,7 @@ export function ConsentClient({
 
       <p style={{ margin: 0, fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.5 }}>
         Never available to the app: passwords, TOTP codes and vault notes. It cannot delete
-        anything or manage users and permissions. Revoke it any time in Account → AI connections.
+        anything or manage users and permissions. Revoke it any time in Profile → AI connections.
       </p>
 
       {error && <ErrorBanner title="Not connected" detail={error} />}

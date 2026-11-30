@@ -13,6 +13,15 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+
+- **Google Workspace single sign-on guide.** [Set up Google Workspace single sign-on](/guides/sso-google-workspace/) walks through the Google Cloud and Weavestream settings step by step.
+- **The audit log says why a single sign-on token was refused.** An `auth.sso.login.failure` entry with the reason `invalid_token` now also has a `detail` code, such as `issuer`, `audience` or `signature`. It never holds values from the token.
+
+### Fixed
+
+- **The single sign-on setup checklist no longer asks every provider for `auth_time`.** It is needed only when you trust the provider's multi-factor sign-in, and Google does not send it. The checklist also says to limit the application to your own organization.
+
 ## [1.14.0] - 2026-11-29
 
 ### Added
