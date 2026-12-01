@@ -15,6 +15,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Added
 
+- **HaloPSA integration.** A one-way sync from HaloPSA brings in clients as companies, their sites, and their users as people. Users join the shared People layout by email, so one person stays a single record across Microsoft 365, HaloPSA and your other integrations. It adds company match suggestions you confirm before a company is created, an opt-in company profile fill that never overwrites a hand-edited field, and an "Open in Weavestream" link from a Halo record that is checked against the signed-in user's access. See [HaloPSA](/integrations/halopsa/).
 - **Google Workspace single sign-on guide.** [Set up Google Workspace single sign-on](/guides/sso-google-workspace/) walks through the Google Cloud and Weavestream settings step by step.
 - **The audit log says why a single sign-on token was refused.** An `auth.sso.login.failure` entry with the reason `invalid_token` now also has a `detail` code, such as `issuer`, `audience` or `signature`. It never holds values from the token.
 
