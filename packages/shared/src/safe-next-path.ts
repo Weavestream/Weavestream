@@ -25,15 +25,11 @@ export function nextQuery(next: string | null | undefined): string {
 }
 
 /**
- * Leaves the login or MFA page. A Halo link is a route handler, not a page,
- * so it needs a document request; everything else is a client navigation.
+ * True for an "Open in Weavestream" Halo link. A Halo link is a route
+ * handler, not a page, so leaving login or MFA for it needs a document
+ * request rather than a client navigation (see `leaveAuthPage` in the
+ * browser barrel). Lives here so the one allow-list regex stays in one place.
  */
-export function leaveAuthPage(
-  next: string | null | undefined,
-  push: (path: string) => void,
-  load: (path: string) => void = (path) => window.location.assign(path),
-): void {
-  const safe = safeNextPath(next);
-  if (safe && HALO_GO_PATH.test(safe)) load(safe);
-  else push(safe ?? '/');
+export function isHaloGoPath(path: string): boolean {
+  return HALO_GO_PATH.test(path);
 }

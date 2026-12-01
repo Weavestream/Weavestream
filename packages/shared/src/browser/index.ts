@@ -20,6 +20,7 @@ export * from './csrf.js';
 export * from './css-color.js';
 export * from './diagram-svg.js';
 export * from './diagram-theme.js';
+export * from './leave-auth-page.js';
 export * from './password-generator.js';
 export * from './upload-client.js';
 export * from './wordlist.js';

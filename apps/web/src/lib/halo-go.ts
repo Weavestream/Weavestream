@@ -1,7 +1,12 @@
 import { redirect } from 'next/navigation';
-import { MFA_CHALLENGE_REQUIRED_CODE, MFA_ENROLLMENT_REQUIRED_CODE, integrationResolveResultSchema } from '@weavestream/shared';
+import {
+  MFA_CHALLENGE_REQUIRED_CODE,
+  MFA_ENROLLMENT_REQUIRED_CODE,
+  integrationResolveResultSchema,
+  nextQuery,
+  safeNextPath,
+} from '@weavestream/shared';
 import { serverApiFetch } from './server-api/core';
-import { nextQuery, safeNextPath } from './safe-next-path';
 
 const NO_STORE = { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' };
 

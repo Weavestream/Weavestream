@@ -4,11 +4,11 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   isSsoErrorCode,
-  leaveAuthPage,
   nextQuery,
   type SsoConfig,
   type SsoErrorCode,
 } from '@weavestream/shared';
+import { leaveAuthPage } from '@weavestream/shared/browser';
 import { apiFetch } from '../../lib/api';
 import { Btn, btnStyle, ErrorBanner, Field, Input } from '../../components/ui';
 

@@ -9,7 +9,8 @@ import {
   copyBackupCodesToClipboard,
 } from '../../../components/auth/backup-code-list';
 import { Btn, Field, Input, useToast } from '../../../components/ui';
-import { leaveAuthPage, problemMessage } from '@weavestream/shared';
+import { problemMessage } from '@weavestream/shared';
+import { leaveAuthPage } from '@weavestream/shared/browser';
 
 /**
  * `qr` is an SVG path in module units, not a `data:` PNG.
