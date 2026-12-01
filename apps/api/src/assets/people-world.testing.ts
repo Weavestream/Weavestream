@@ -44,6 +44,7 @@ export function peopleWorld({ Service, coBindSources, oidUnmapped = [], writeOpt
   const assets = new Map<string, any>();
   const values: any[] = [];
   const records: any[] = [];
+  const versions: any[] = [];
   const lockKeys: string[] = [];
   let n = 0;
   const load = (a: any) => ({ ...a, fieldValues: values.filter((v) => v.assetId === a.id) });
@@ -80,6 +81,17 @@ export function peopleWorld({ Service, coBindSources, oidUnmapped = [], writeOpt
       },
       deleteMany: async ({ where }: any) => { for (let i = values.length - 1; i >= 0; i -= 1) if (values[i].assetId === where.assetId && values[i].assetFieldId === where.assetFieldId) values.splice(i, 1); },
       findFirst: async () => null,
+      findMany: async ({ where }: any) => values
+        .filter((v) => v.assetId === where.assetId && (where.companyId === undefined || v.companyId === where.companyId))
+        .map((v) => ({ assetFieldId: v.assetFieldId, value: v.value })),
+    },
+    assetVersion: {
+      aggregate: async ({ where }: any) => {
+        const mine = versions.filter((v) => v.assetId === where.assetId && (where.companyId === undefined || v.companyId === where.companyId));
+        return { _max: { version: mine.length ? mine.reduce((m, v) => (v.version > m ? v.version : m), 0) : null } };
+      },
+      createMany: async ({ data }: any) => { for (const row of data) versions.push({ ...row }); return { count: data.length }; },
+      create: async ({ data }: any) => { versions.push({ ...data }); return { ...data }; },
     },
     integrationSyncRecord: {
       findUnique: async ({ where }: any) => {
