@@ -3,6 +3,8 @@ import { openFromHalo } from './halo-go';
 
 const serverApiFetch = jest.fn();
 jest.mock('./server-api/core', () => ({ serverApiFetch: (...args: unknown[]) => serverApiFetch(...args) }));
+const getMe = jest.fn();
+jest.mock('./server-api/auth', () => ({ getMe: () => getMe() }));
 jest.mock('next/navigation', () => ({
   redirect: (path: string) => {
     throw new Error(`REDIRECT ${path}`);
@@ -14,18 +16,31 @@ const ASSET = '22222222-2222-4222-8222-222222222222';
 const answer = (status: number, data: unknown = null, networkError = false, problem?: unknown) =>
   serverApiFetch.mockResolvedValue({ ok: status < 400, status, data, networkError, problem });
 
-beforeEach(() => serverApiFetch.mockReset());
+const ADMIN = { role: 'OPERATOR', globalAccess: 'FULL', platformCapabilities: [] };
+beforeEach(() => {
+  serverApiFetch.mockReset();
+  getMe.mockReset();
+  getMe.mockResolvedValue(ADMIN);
+});
 
 describe('openFromHalo', () => {
   it('goes to the mapped company', async () => {
-    answer(200, { companyId: COMPANY, assetId: null });
+    answer(200, { companyId: COMPANY, companySlug: 'example-co', assetId: null });
     await expect(openFromHalo('client', '42')).rejects.toThrow(`REDIRECT /admin/companies/${COMPANY}`);
     expect(serverApiFetch).toHaveBeenCalledWith('/integrations/resolve?driver=halopsa&kind=client&externalId=42');
   });
 
   it('goes to the People asset of a user', async () => {
-    answer(200, { companyId: COMPANY, assetId: ASSET });
+    answer(200, { companyId: COMPANY, companySlug: 'example-co', assetId: ASSET });
     await expect(openFromHalo('user', '7')).rejects.toThrow(`REDIRECT /admin/companies/${COMPANY}/assets/${ASSET}`);
+  });
+
+  it('opens the portal page for a user without the admin shell', async () => {
+    getMe.mockResolvedValue({ role: 'CONTRACTOR', globalAccess: null, platformCapabilities: [] });
+    answer(200, { companyId: COMPANY, companySlug: 'example-co', assetId: ASSET });
+    await expect(openFromHalo('user', '7')).rejects.toThrow(`REDIRECT /portal/example-co/assets/${ASSET}`);
+    answer(200, { companyId: COMPANY, companySlug: 'example-co', assetId: null });
+    await expect(openFromHalo('client', '42')).rejects.toThrow('REDIRECT /portal/example-co');
   });
 
   it('sends a signed-out user to login and back', async () => {
@@ -71,14 +86,16 @@ describe('openFromHalo', () => {
     await record(await openFromHalo('client', '996'));
     answer(400);
     await record(await openFromHalo('client', '998'));
-    answer(200, { companyId: '//evil.example', assetId: null });
+    answer(200, { companyId: '//evil.example', companySlug: 'example-co', assetId: null });
+    await record(await openFromHalo('client', '995'));
+    answer(200, { companyId: COMPANY, companySlug: '//evil.example', assetId: null });
     await record(await openFromHalo('client', '997'));
     serverApiFetch.mockClear();
     for (const id of ['abc', '1%2f2', '../1', '1?x=1', '1234567890123', '', '1&kind=user']) {
       await record(await openFromHalo('client', id));
     }
     expect(serverApiFetch).not.toHaveBeenCalled();
-    expect(seen).toHaveLength(11);
+    expect(seen).toHaveLength(12);
     expect(new Set(seen.map((s) => JSON.stringify(s))).size).toBe(1);
     expect(seen[0]!.status).toBe(404);
   });

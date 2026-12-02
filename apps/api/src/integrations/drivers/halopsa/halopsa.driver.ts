@@ -603,7 +603,11 @@ export class HaloPsaDriver implements IntegrationDriver {
     const inactive = mine.length - own.length;
 
     let records: DriverRecord[];
-    let highWater = hw;
+    // The runner checks each page against the stored checkpoint, and Halo
+    // lists users in no time order: an incremental walk starts from that
+    // checkpoint (its `updatedSince`), so no page ever reports less.
+    const since = ctx.mode === 'incremental' ? ctx.updatedSince : null;
+    let highWater = hw ?? since;
     let email: EmailMode = page === 1 ? 'undecided' : at.email ?? 'list';
     let overBudget = 0;
     if (resourceKey === 'sites') {
@@ -616,7 +620,6 @@ export class HaloPsaDriver implements IntegrationDriver {
       }
       const detail = (id: string) => runCached(ctx, snapshotAt, `user:${org}:${id}`, () => this.userDetail(ctx, id));
       if (resourceKey === 'users' && email === 'undecided' && users.length > 0) email = await this.emailMode(users, detail);
-      const since = ctx.mode === 'incremental' ? ctx.updatedSince : null;
       const changed = since
         ? users.filter((u) => {
             const updated = haloTimestamp(u.lastupdate);
@@ -669,7 +672,9 @@ export class HaloPsaDriver implements IntegrationDriver {
       hasMore: next !== null,
       cursor: next,
       snapshotAt,
-      ...(resourceKey !== 'sites' && highWater ? { sourceHighWater: highWater } : {}),
+      // A full walk does not know the checkpoint, so it reports no high-water
+      // mark (one lower than the checkpoint would fail the run).
+      ...(resourceKey !== 'sites' && ctx.mode === 'incremental' && highWater ? { sourceHighWater: highWater } : {}),
       // A dependency notice keeps the run from marking unseen records stale.
       ...(notices.length > 0 ? { blockedInputs: notices } : {}),
       ...(resourceKey === 'users' && inactive > 0 ? { notes: [{ code: 'halo_inactive_users', count: inactive, message: 'inactive users were skipped.' }] } : {}),

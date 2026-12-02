@@ -52,6 +52,7 @@ function build(actor: User, memberOf: string[]) {
   const guard = (model: string, args: any) => assertTenantScope({ model, action: 'findMany', args }, ctx);
   const prisma = {
     membership: { findMany: async () => memberOf.map((companyId) => ({ companyId })) },
+    company: { findUnique: async ({ where }: any) => ({ slug: where.id === A ? 'company-a' : 'company-b' }) },
     integrationCompanyMapping: { findMany: async (args: any) => {
       guard('IntegrationCompanyMapping', args);
       const w = args.where;
@@ -84,17 +85,17 @@ async function failure(p: Promise<unknown>) {
 
 describe('IntegrationResolveService', () => {
   it('opens the company a member may read', async () => {
-    await expect(build(user(), [A]).resolve(user() as never, client('101'))).resolves.toEqual({ companyId: A, assetId: null });
+    await expect(build(user(), [A]).resolve(user() as never, client('101'))).resolves.toEqual({ companyId: A, companySlug: 'company-a', assetId: null });
   });
 
   it('opens it for global readers and super admins without a membership', async () => {
     for (const actor of [user({ globalAccess: 'READONLY' }), user({ role: 'SUPER_ADMIN', globalAccess: null })]) {
-      await expect(build(actor, []).resolve(actor as never, client('202'))).resolves.toEqual({ companyId: B, assetId: null });
+      await expect(build(actor, []).resolve(actor as never, client('202'))).resolves.toEqual({ companyId: B, companySlug: 'company-b', assetId: null });
     }
   });
 
   it('opens the People asset for a Halo user, by its exact namespaced id', async () => {
-    await expect(build(user(), [A]).resolve(user() as never, person('501'))).resolves.toEqual({ companyId: A, assetId: ASSET });
+    await expect(build(user(), [A]).resolve(user() as never, person('501'))).resolves.toEqual({ companyId: A, companySlug: 'company-a', assetId: ASSET });
     await failure(build(user(), [A]).resolve(user() as never, person('777')));
   });
 
@@ -116,7 +117,7 @@ describe('IntegrationResolveService', () => {
     const answers = await Promise.all(['999', '505', '606'].map((id) => failure(build(user(), [A]).resolve(user() as never, client(id)))));
     answers.push(await failure(build(user(), [A]).resolve(user() as never, person('551'))), await failure(build(user(), [A]).resolve(user() as never, person('661'))));
     expect(new Set(answers).size).toBe(1);
-    await expect(build(user(), [A]).resolve(user() as never, client('707'))).resolves.toEqual({ companyId: A, assetId: null });
+    await expect(build(user(), [A]).resolve(user() as never, client('707'))).resolves.toEqual({ companyId: A, companySlug: 'company-a', assetId: null });
   });
 
   it('answers the same 404 when several different records match and the user may read more than one', async () => {
@@ -128,9 +129,9 @@ describe('IntegrationResolveService', () => {
   });
 
   it('opens the one the user may read, and one company reached twice', async () => {
-    await expect(build(user(), [A]).resolve(user() as never, client('808'))).resolves.toEqual({ companyId: A, assetId: null });
-    await expect(build(user(), [A]).resolve(user() as never, person('881'))).resolves.toEqual({ companyId: A, assetId: ASSET });
-    await expect(build(user(), [A]).resolve(user() as never, client('909'))).resolves.toEqual({ companyId: A, assetId: null });
+    await expect(build(user(), [A]).resolve(user() as never, client('808'))).resolves.toEqual({ companyId: A, companySlug: 'company-a', assetId: null });
+    await expect(build(user(), [A]).resolve(user() as never, person('881'))).resolves.toEqual({ companyId: A, companySlug: 'company-a', assetId: ASSET });
+    await expect(build(user(), [A]).resolve(user() as never, client('909'))).resolves.toEqual({ companyId: A, companySlug: 'company-a', assetId: null });
   });
 
   it('looks a person up by the unique (mapping, resource, external id) key, never by a suffix', async () => {
@@ -167,8 +168,8 @@ describe('the real tenant guard on the resolver queries', () => {
     ['a full-access operator', user({ globalAccess: 'FULL' })],
     ['a read-only-everywhere operator', user({ globalAccess: 'READONLY' })],
   ])('accepts both queries without a company filter for %s with no membership', async (_label, actor) => {
-    await expect(build(actor, []).resolve(actor as never, client('101'))).resolves.toEqual({ companyId: A, assetId: null });
-    await expect(build(actor, []).resolve(actor as never, person('501'))).resolves.toEqual({ companyId: A, assetId: ASSET });
+    await expect(build(actor, []).resolve(actor as never, client('101'))).resolves.toEqual({ companyId: A, companySlug: 'company-a', assetId: null });
+    await expect(build(actor, []).resolve(actor as never, person('501'))).resolves.toEqual({ companyId: A, companySlug: 'company-a', assetId: ASSET });
     expect(recordQueries).toHaveLength(1);
     expect(recordQueries[0]).not.toHaveProperty('companyId');
   });

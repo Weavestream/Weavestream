@@ -8,6 +8,7 @@ import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import { EnvService } from '../config/env.service.js';
 import { normalizeWebsite } from '../companies/companies.service.js';
 import { IntegrationsService } from './integrations.service.js';
+import { containsSensitiveMaterial } from './sensitive-material.js';
 import { IntegrationDriverRegistry } from './drivers/integration-driver.registry.js';
 import {
   DriverAuthError,
@@ -43,15 +44,23 @@ export function profileChecksum(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 32);
 }
 
-/** A source value as the Company column stores it, or null when it is not valid there. */
+/**
+ * A source value as the Company column stores it, or null when it is not
+ * valid there or looks like a credential (a token in a website's query
+ * string): such a value is never stored, shown or audited.
+ */
 export function profileValue(column: ProfileFillColumn, raw: string | undefined): string | null {
   if (!raw) return null;
   const parsed = updateCompanySchema.safeParse({ [column]: raw });
   if (!parsed.success) return null;
   const value = (parsed.data as Record<string, unknown>)[column];
   if (typeof value !== 'string' || !value) return null;
-  return column === 'website' ? normalizeWebsite(value) : value;
+  const stored = column === 'website' ? normalizeWebsite(value) : value;
+  return stored && !containsSensitiveMaterial(stored) ? stored : null;
 }
+
+/** Thrown inside the fill transaction to roll back its baselines when the company changed meanwhile. */
+class CompanyChangedError extends Error {}
 
 /**
  * The preserve_manual decision for one column:
@@ -117,6 +126,15 @@ export class IntegrationCompanyProfileService {
     });
     if (!mapping || !mapping.enabled || !mapping.profileFillEnabled || mapping.company.archivedAt) return result;
     if (!this.supports(mapping.integration.driver)) return result;
+    // The same actor rule as the sync runner, which then refuses the
+    // mapping's resources (and says so on the run): no actor allowed to
+    // write this company, no company write.
+    if (!actorId) return result;
+    try {
+      await this.audit.assertIntegrationActor(actorId, mapping.companyId);
+    } catch {
+      return result;
+    }
     const driver = this.drivers.get(mapping.integration.driver);
 
     const loaded = await this.integrations.loadDriverContext(mapping.integrationId, { externalOrgId: mapping.externalOrgId });
@@ -148,45 +166,58 @@ export class IntegrationCompanyProfileService {
     actorId: string | null,
   ): Promise<ProfileFillResult> {
     const result: ProfileFillResult = { written: [], keptManual: [] };
-    await this.prisma.$transaction(async (tx) => {
-      const company = await tx.company.findUnique({
-        where: { id: companyId },
-        select: { id: true, archivedAt: true, updatedAt: true, ...Object.fromEntries(PROFILE_FILL_COLUMNS.map((c) => [c, true])) },
-      });
-      const mapping = await tx.integrationCompanyMapping.findFirst({
-        where: { id: mappingId, companyId },
-        select: { profileFillChecksums: true },
-      });
-      if (!company || company.archivedAt || !mapping) return;
-      const row = company as unknown as Record<ProfileFillColumn, string | null> & { updatedAt: Date };
-      const baselines = { ...((mapping.profileFillChecksums ?? {}) as Record<string, string>) };
-      const data: Partial<Record<ProfileFillColumn, string>> = {};
-      const before: Record<string, string | null> = {};
-      const after: Record<string, string> = {};
-      for (const column of PROFILE_FILL_COLUMNS) {
-        const source = profileValue(column, facts[column]);
-        const decision = decideProfileColumn(row[column] ?? null, source, baselines[column]);
-        if (decision === 'write') {
-          data[column] = source!;
-          before[column] = row[column] ?? null;
-          after[column] = source!;
-          baselines[column] = profileChecksum(source!);
-          result.written.push(column);
-        } else if (decision === 'keep') {
-          result.keptManual.push(column);
+    // Still opted in, still enabled: checked again here, because the source
+    // read ran outside this transaction.
+    const optedIn = { id: mappingId, companyId, enabled: true, profileFillEnabled: true };
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        const company = await tx.company.findUnique({
+          where: { id: companyId },
+          select: { id: true, archivedAt: true, updatedAt: true, ...Object.fromEntries(PROFILE_FILL_COLUMNS.map((c) => [c, true])) },
+        });
+        const mapping = await tx.integrationCompanyMapping.findFirst({
+          where: optedIn,
+          select: { profileFillChecksums: true },
+        });
+        if (!company || company.archivedAt || !mapping) return;
+        const row = company as unknown as Record<ProfileFillColumn, string | null> & { updatedAt: Date };
+        const baselines = { ...((mapping.profileFillChecksums ?? {}) as Record<string, string>) };
+        const data: Partial<Record<ProfileFillColumn, string>> = {};
+        const before: Record<string, string | null> = {};
+        const after: Record<string, string> = {};
+        for (const column of PROFILE_FILL_COLUMNS) {
+          const source = profileValue(column, facts[column]);
+          const decision = decideProfileColumn(row[column] ?? null, source, baselines[column]);
+          if (decision === 'write') {
+            data[column] = source!;
+            before[column] = row[column] ?? null;
+            after[column] = source!;
+            baselines[column] = profileChecksum(source!);
+            result.written.push(column);
+          } else if (decision === 'keep') {
+            result.keptManual.push(column);
+          }
         }
-      }
-      if (result.written.length > 0) {
-        // Pinned to the row read above: a hand edit in between wins, and the
-        // next sync decides again from the new value.
+        // A baseline changes only with a written column: a run that wrote none changes nothing.
+        if (result.written.length === 0) return;
+        // The baselines first: the write locks the mapping row, so an opt-out
+        // either committed before (no row matches, nothing is written) or waits
+        // for this transaction.
+        const locked = await tx.integrationCompanyMapping.updateMany({
+          where: optedIn,
+          data: { profileFillChecksums: baselines as Prisma.InputJsonValue },
+        });
+        if (locked.count !== 1) {
+          result.written = [];
+          return;
+        }
+        // Pinned to the row read above: a hand edit in between wins (the
+        // baselines roll back), and the next sync decides again from the new value.
         const updated = await tx.company.updateMany({
           where: { id: companyId, updatedAt: row.updatedAt, archivedAt: null },
           data,
         });
-        if (updated.count !== 1) {
-          result.written = [];
-          return;
-        }
+        if (updated.count !== 1) throw new CompanyChangedError();
         await this.audit.logWithClient(tx, {
           actorId,
           action: AUDIT_ACTIONS.integration.companyProfileFill,
@@ -198,14 +229,11 @@ export class IntegrationCompanyProfileService {
           before,
           after: { ...after, integrationId, integrationCompanyMappingId: mappingId },
         });
-      }
-      // A baseline changes only with a written column: a run that wrote none changes nothing.
-      if (result.written.length === 0) return;
-      await tx.integrationCompanyMapping.updateMany({
-        where: { id: mappingId, companyId },
-        data: { profileFillChecksums: baselines as Prisma.InputJsonValue },
       });
-    });
+    } catch (e) {
+      if (!(e instanceof CompanyChangedError)) throw e;
+      result.written = [];
+    }
     return result;
   }
 }

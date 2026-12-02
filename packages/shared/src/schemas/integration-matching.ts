@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { companySlugSchema } from './company.js';
 
 // ---------------------------------------------------------------------
 // Company match suggestions (Organizations tab)
@@ -109,6 +110,8 @@ export type IntegrationResolveQuery = z.infer<typeof integrationResolveQuerySche
 
 export const integrationResolveResultSchema = z.object({
   companyId: z.guid(),
+  /** For the portal pages, which use the slug. */
+  companySlug: companySlugSchema,
   /** Set for a user: the People asset. */
   assetId: z.guid().nullable(),
 });

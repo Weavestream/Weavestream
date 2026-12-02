@@ -8,6 +8,7 @@ import type { AuthedUser } from '../common/current-user.decorator.js';
 export const RESOLVE_NOT_FOUND = 'Not found.';
 
 type CompanyScope = { companyId?: { in: string[] } };
+type Candidate = Omit<IntegrationResolveResultDto, 'companySlug'>;
 
 /** Candidate (mapping, external id) pairs looked up per query. */
 const LOOKUP_BATCH = 500;
@@ -43,7 +44,7 @@ export class IntegrationResolveService {
     const candidates = query.kind === 'client'
       ? await this.clientCandidates(query, scope)
       : await this.userCandidates(query, scope);
-    const readable = new Map<string, IntegrationResolveResultDto>();
+    const readable = new Map<string, Candidate>();
     for (const candidate of candidates) {
       const company = await this.permissions.can(user, 'company.read', { companyId: candidate.companyId });
       if (!company.allowed) continue;
@@ -55,10 +56,13 @@ export class IntegrationResolveService {
     }
     const [only, ...more] = readable.values();
     if (!only || more.length > 0) throw new NotFoundException(RESOLVE_NOT_FOUND);
-    return only;
+    // The user may read this company (checked above); the slug is for the portal pages.
+    const company = await this.prisma.company.findUnique({ where: { id: only.companyId }, select: { slug: true } });
+    if (!company) throw new NotFoundException(RESOLVE_NOT_FOUND);
+    return { ...only, companySlug: company.slug };
   }
 
-  private async clientCandidates(query: IntegrationResolveQuery, scope: CompanyScope): Promise<IntegrationResolveResultDto[]> {
+  private async clientCandidates(query: IntegrationResolveQuery, scope: CompanyScope): Promise<Candidate[]> {
     const rows = await this.prisma.integrationCompanyMapping.findMany({
       where: {
         ...scope,
@@ -79,7 +83,7 @@ export class IntegrationResolveService {
    * the unique (mapping, resource, external id) key: one index probe per
    * mapping, no scan, and a suffix of another key never counts.
    */
-  private async userCandidates(query: IntegrationResolveQuery, scope: CompanyScope): Promise<IntegrationResolveResultDto[]> {
+  private async userCandidates(query: IntegrationResolveQuery, scope: CompanyScope): Promise<Candidate[]> {
     const mappings = await this.prisma.integrationCompanyMapping.findMany({
       where: { ...scope, integration: liveIntegration(query.driver), ...LIVE_MAPPING },
       select: { id: true, integrationId: true, externalOrgId: true },
@@ -96,7 +100,7 @@ export class IntegrationResolveService {
         ? [{ integrationCompanyMappingId: m.id, resourceId, externalId: `${m.externalOrgId}:users:${query.externalId}` }]
         : [];
     });
-    const found: IntegrationResolveResultDto[] = [];
+    const found: Candidate[] = [];
     for (let i = 0; i < pairs.length; i += LOOKUP_BATCH) {
       const rows = await this.prisma.integrationSyncRecord.findMany({
         where: {

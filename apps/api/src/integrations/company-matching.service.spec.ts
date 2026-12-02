@@ -35,6 +35,12 @@ describe('buildSuggestions', () => {
     expect(buildSuggestions([org('1', 'One')], companies, null)).toMatchObject({ suggestions: [], domainTier: false });
   });
 
+  it('marks a company that already holds another organization of this integration as needing review', () => {
+    const r = buildSuggestions([org('2', 'Example Ltd')], [company('a', 'Example')], null, new Set(['a']));
+    expect(pick(r)).toEqual([['2', 'a', 'name', true]]);
+    expect(r.suggestions[0]!.reason).toContain('already mapped');
+  });
+
   it('never matches empty folded names', () => {
     expect(buildSuggestions([org('1', '***')], [company('a', '***')], null).suggestions).toEqual([]);
   });

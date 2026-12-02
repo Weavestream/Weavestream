@@ -17,6 +17,7 @@ import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import { EnvService } from '../config/env.service.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { runInCompanyScope } from '../prisma/company-scope.js';
+import { containsSensitiveMaterial } from './sensitive-material.js';
 import { IntegrationsService } from './integrations.service.js';
 import { IntegrationDriverRegistry } from './drivers/integration-driver.registry.js';
 import {
@@ -137,9 +138,9 @@ export class IntegrationCompanyMatchingService {
     const { driver, ctx } = await this.context(integrationId);
     const { orgs, domains } = await this.sourceFacts(integrationId, driver, ctx);
     // Never cached: what is mapped, and which companies exist.
-    const mapped = await this.mappedOrgIds(integrationId);
+    const { orgIds: mapped, companyIds: occupied } = await this.mappingsOf(integrationId);
     const companies = await this.candidateCompanies();
-    return buildSuggestions(orgs.filter((o) => !mapped.has(o.externalId)), companies, domains);
+    return buildSuggestions(orgs.filter((o) => !mapped.has(o.externalId)), companies, domains, occupied);
   }
 
   /**
@@ -256,7 +257,9 @@ export class IntegrationCompanyMatchingService {
           checksums[column] = profileChecksum(value);
         }
       }
-      const name = org.name.trim().slice(0, 120) || `Organization ${externalOrgId}`;
+      // A name that looks like a credential is never stored as a company name.
+      const sourceName = org.name.trim().slice(0, 120);
+      const name = sourceName && !containsSensitiveMaterial(sourceName) ? sourceName : `Organization ${externalOrgId}`;
       // Company and mapping together: a mapping conflict leaves no company.
       // The actor has no membership on a company that does not exist yet, so
       // the transaction runs in the new company's scope.
@@ -357,14 +360,22 @@ export class IntegrationCompanyMatchingService {
   }
 
   private async mappedOrgIds(integrationId: string): Promise<Set<string>> {
-    // Every mapping of this integration (the caller holds integration.manage),
-    // whichever company: only the org ids, to say "already mapped".
+    return (await this.mappingsOf(integrationId)).orgIds;
+  }
+
+  /**
+   * Every mapping of this integration (the caller sees every company),
+   * whichever company: the org ids, to say "already mapped", and the
+   * companies that already hold one.
+   */
+  private async mappingsOf(integrationId: string): Promise<{ orgIds: Set<string>; companyIds: Set<string> }> {
     const companies = await this.prisma.company.findMany({ where: { integrationMappings: { some: { integrationId } } }, select: { id: true } });
-    if (companies.length === 0) return new Set();
-    const ids = companies.map((c) => c.id);
+    const companyIds = new Set(companies.map((c) => c.id));
+    if (companyIds.size === 0) return { orgIds: new Set(), companyIds };
+    const ids = [...companyIds];
     const rows = await runInCompanyScope(ids, () =>
       this.prisma.integrationCompanyMapping.findMany({ where: { integrationId, companyId: { in: ids } }, select: { externalOrgId: true } }));
-    return new Set(rows.map((r) => r.externalOrgId));
+    return { orgIds: new Set(rows.map((r) => r.externalOrgId)), companyIds };
   }
 
   /** Active companies; the caller sees every company (`assertEveryCompany`). */
@@ -387,6 +398,8 @@ export function buildSuggestions(
   orgs: SourceOrgDto[],
   companies: CandidateCompany[],
   domains: Map<string, string[]> | null,
+  /** Companies this integration already maps another organization to. */
+  occupied: ReadonlySet<string> = new Set(),
 ): CompanyMatchSuggestionsDto {
   const byName = new Map<string, CandidateCompany[]>();
   const byDomain = new Map<string, CandidateCompany[]>();
@@ -452,10 +465,17 @@ export function buildSuggestions(
     }
     unmatched.push({ externalOrgId: org.externalId, name: org.name });
   }
-  // Two organizations for one company: at most one of them is it.
+  // Two organizations for one company: at most one of them is it. A
+  // company already mapped to another organization counts as one of them.
   const perCompany = new Map<string, number>();
   for (const s of suggestions) perCompany.set(s.companyId, (perCompany.get(s.companyId) ?? 0) + 1);
-  for (const s of suggestions) if (perCompany.get(s.companyId)! > 1) s.ambiguous = true;
+  for (const s of suggestions) {
+    if (perCompany.get(s.companyId)! > 1) s.ambiguous = true;
+    if (occupied.has(s.companyId)) {
+      s.ambiguous = true;
+      s.reason = `${s.reason}; the company is already mapped to another organization`;
+    }
+  }
   return { suggestions, unmatched, domainTier: domains !== null };
 }
 

@@ -444,7 +444,8 @@ describe('fetchRecords: users', () => {
     expect(noEmail!.fields).toEqual({ name: 'No Email', email: null });
     expect(JSON.stringify(svc!.section)).toContain('Service account');
     for (const r of page.records as LegacyDriverRecord[]) expect(() => integrationSectionSchema.parse(r.section)).not.toThrow();
-    expect(page.sourceHighWater).toBe('2026-11-10T09:00:00.000Z');
+    // A full walk does not know the checkpoint, so it reports no high-water mark.
+    expect(page.sourceHighWater).toBeUndefined();
   });
 
   it('reads the detail of each user when the list leaves out the primary email', async () => {
@@ -484,11 +485,20 @@ describe('fetchRecords: users', () => {
       },
     }));
     const ctx = makeCtx();
-    const first = await driver.fetchRecords(fetchCtx(ctx, 'users'), null);
+    const incremental = { mode: 'incremental' as const, updatedSince: '2026-10-01T00:00:00.000Z' };
+    const first = await driver.fetchRecords(fetchCtx(ctx, 'users', incremental), null);
     expect(first.hasMore).toBe(true);
     expect(decodeCursor(first.cursor)).toEqual({ page: 2, hw: '2026-11-15T00:00:00.000Z' });
-    const second = await driver.fetchRecords(fetchCtx(ctx, 'users'), first.cursor);
+    const second = await driver.fetchRecords(fetchCtx(ctx, 'users', incremental), first.cursor);
     expect(second).toMatchObject({ hasMore: false, cursor: null, sourceHighWater: '2026-11-15T00:00:00.000Z' });
+  });
+
+  it('never reports a high-water mark below the checkpoint, whatever order Halo lists users in', async () => {
+    installFetchTable(table());
+    // The newest user of the last run is not on this page.
+    const updatedSince = '2026-11-20T00:00:00.000Z';
+    const page = await driver.fetchRecords(fetchCtx(makeCtx(), 'users', { mode: 'incremental', updatedSince }), null);
+    expect(page.sourceHighWater).toBe(updatedSince);
   });
 
   it('a malformed cursor restarts from the first page', () => {

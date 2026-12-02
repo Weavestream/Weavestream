@@ -27,22 +27,44 @@ describe('profileValue', () => {
     expect(profileValue('website', 'javascript:alert(1)')).toBeNull();
     expect(profileValue('city', '  ')).toBeNull();
   });
+
+  it('never keeps a value that looks like a credential', () => {
+    expect(profileValue('website', 'https://example.com/?access_token=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')).toBeNull();
+    expect(profileValue('city', 'Example Town')).toBe('Example Town');
+  });
 });
 
-function setup(over: { company?: Record<string, unknown>; checksums?: Record<string, string>; enabled?: boolean; fill?: boolean; archived?: boolean; raced?: boolean; facts?: Record<string, string> | null } = {}) {
+function setup(over: { company?: Record<string, unknown>; checksums?: Record<string, string>; enabled?: boolean; fill?: boolean; archived?: boolean; raced?: boolean; optedOutMeanwhile?: boolean; actorAllowed?: boolean; facts?: Record<string, string> | null } = {}) {
   const company: Record<string, any> = { id: 'co', archivedAt: null, updatedAt: new Date(1), phone: null, website: null, addressLine1: null, addressLine2: null, city: null, region: null, postalCode: null, country: null, ...over.company };
   const mapping: Record<string, any> = { profileFillChecksums: over.checksums ?? {} };
   const tx = {
     company: { findUnique: async () => ({ ...company }), updateMany: jest.fn(async ({ data }: any) => { if (over.raced) return { count: 0 }; Object.assign(company, data); return { count: 1 }; }) },
-    integrationCompanyMapping: { findFirst: async () => ({ ...mapping }), updateMany: jest.fn(async ({ data }: any) => { Object.assign(mapping, data); return { count: 1 }; }) },
+    integrationCompanyMapping: {
+      findFirst: async () => ({ ...mapping }),
+      // An opt-out that commits while the source is read: the row no longer matches.
+      updateMany: jest.fn(async ({ data }: any) => { if (over.optedOutMeanwhile) return { count: 0 }; Object.assign(mapping, data); return { count: 1 }; }),
+    },
   };
   const prisma = {
     integrationCompanyMapping: { findUnique: async () => ({ id: 'm', companyId: 'co', externalOrgId: '101', integrationId: 'int', enabled: over.enabled ?? true, profileFillEnabled: over.fill ?? true, integration: { driver: 'halopsa' }, company: { archivedAt: over.archived ? new Date() : null } }) },
-    $transaction: (cb: (t: unknown) => unknown) => cb(tx),
+    // Rolls back like the database: a throw restores what the callback changed.
+    $transaction: async (cb: (t: unknown) => unknown) => {
+      const saved = { company: { ...company }, mapping: { ...mapping } };
+      try {
+        return await cb(tx);
+      } catch (e) {
+        Object.assign(company, saved.company);
+        Object.assign(mapping, saved.mapping);
+        throw e;
+      }
+    },
   };
   const fetchCompanyProfile = jest.fn(async () => (over.facts === undefined ? { phone: '+442079460000', city: 'Example Town' } : over.facts));
   const drivers = { has: () => true, kindOf: () => 'pull', get: () => ({ descriptor: { capabilities: { companyProfile: true } }, fetchCompanyProfile }) };
-  const audit = { logWithClient: jest.fn() };
+  const audit = {
+    logWithClient: jest.fn(),
+    assertIntegrationActor: jest.fn(async () => { if (over.actorAllowed === false) throw new Error('not allowed'); }),
+  };
   const service = new IntegrationCompanyProfileService(prisma as never, { loadDriverContext: async () => ({ config: {}, secret: {} }) } as never, drivers as never, audit as never, { values: {} } as never);
   return { service, company, mapping, tx, audit, fetchCompanyProfile };
 }
@@ -101,6 +123,21 @@ describe('IntegrationCompanyProfileService', () => {
     expect(s.tx.company.updateMany.mock.calls[0]![0].where).toMatchObject({ id: 'co', updatedAt: new Date(1), archivedAt: null });
     expect(s.audit.logWithClient).not.toHaveBeenCalled();
     expect(s.mapping['profileFillChecksums']).toEqual({});
+  });
+
+  it('reads and writes nothing for an actor the sync runner would refuse', async () => {
+    for (const [s, actor] of [[setup({ actorAllowed: false }), 'actor'], [setup(), null]] as const) {
+      await expect(s.service.syncMapping('m', actor)).resolves.toEqual({ written: [], keptManual: [] });
+      expect(s.fetchCompanyProfile).not.toHaveBeenCalled();
+      expect(s.tx.company.updateMany).not.toHaveBeenCalled();
+    }
+  });
+
+  it('writes nothing when the fill is turned off while the source is read', async () => {
+    const s = setup({ optedOutMeanwhile: true });
+    await expect(s.service.syncMapping('m', 'actor')).resolves.toMatchObject({ written: [] });
+    expect(s.tx.company.updateMany).not.toHaveBeenCalled();
+    expect(s.audit.logWithClient).not.toHaveBeenCalled();
   });
 
   it('writes nothing when the source has no profile', async () => {

@@ -7,6 +7,8 @@ import {
   safeNextPath,
 } from '@weavestream/shared';
 import { serverApiFetch } from './server-api/core';
+import { getMe } from './server-api/auth';
+import { canAccessAdminShell } from './roles';
 
 const NO_STORE = { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' };
 
@@ -41,6 +43,10 @@ export async function openFromHalo(kind: 'client' | 'user', externalId: string):
   }
   const target = res.ok ? integrationResolveResultSchema.safeParse(res.data) : null;
   if (!target?.success) return notFoundResponse();
-  const { companyId, assetId } = target.data;
-  redirect(assetId ? `/admin/companies/${companyId}/assets/${assetId}` : `/admin/companies/${companyId}`);
+  const { companyId, companySlug, assetId } = target.data;
+  // The admin shell sends a user without it to the home page: such a user
+  // (a contractor, a client user, an operator with memberships only) opens
+  // the same record in the portal.
+  const base = canAccessAdminShell(await getMe()) ? `/admin/companies/${companyId}` : `/portal/${companySlug}`;
+  redirect(assetId ? `${base}/assets/${assetId}` : base);
 }
