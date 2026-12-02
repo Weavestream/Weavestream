@@ -26,11 +26,26 @@ interface AuditMeta {
 /**
  * Binding an external organization is cross-tenant by nature: every one of
  * them is another customer's data until it is mapped. So seeing the ones the
- * source lists, or mapping one, takes an actor who may see every company.
+ * source lists takes an actor who may see every company, and mapping one
+ * (`write`) an actor who may also write to every company, as the tenant
+ * guard requires for the insert.
  */
-export async function assertEveryCompany(prisma: PrismaService, actor: AuthedUser): Promise<void> {
+export async function assertEveryCompany(prisma: PrismaService, actor: AuthedUser, access: 'read' | 'write' = 'read'): Promise<void> {
   if ((await allowedCompanyIds(prisma, actor)) !== null) {
     throw new ForbiddenException('Mapping organizations requires access to every company.');
+  }
+  if (access === 'write' && actor.role !== 'SUPER_ADMIN' && actor.globalAccess !== 'FULL') {
+    throw new ForbiddenException('Mapping organizations requires full access to every company.');
+  }
+}
+
+/**
+ * The company already holds another organization of this integration, so a
+ * match accepted as exact (one-to-one) is not saved.
+ */
+export class MappingNotExclusiveError extends ConflictException {
+  constructor() {
+    super('The company is already mapped to another organization of this integration.');
   }
 }
 
@@ -49,7 +64,7 @@ export async function assertEveryCompany(prisma: PrismaService, actor: AuthedUse
  * they may reach: every read, update and delete here is limited to
  * companies the actor can see (`allowedCompanyIds`), and a mapping outside
  * that scope answers exactly like one that does not exist. Creating one
- * takes access to every company (`assertEveryCompany`).
+ * takes full access to every company (`assertEveryCompany`).
  */
 @Injectable()
 export class IntegrationCompanyMappingService {
@@ -86,8 +101,10 @@ export class IntegrationCompanyMappingService {
     integrationId: string,
     input: CreateIntegrationCompanyMappingInput,
     meta: AuditMeta,
+    /** Refuse (MappingNotExclusiveError) when the company holds another organization of this integration. */
+    options: { exclusive?: boolean } = {},
   ): Promise<IntegrationCompanyMappingDto> {
-    await assertEveryCompany(this.prisma, actor);
+    await assertEveryCompany(this.prisma, actor, 'write');
     const integration = await this.prisma.integration.findUnique({
       where: { id: integrationId },
     });
@@ -100,6 +117,13 @@ export class IntegrationCompanyMappingService {
     try {
       // The mapping and its audit row commit together.
       const row = await this.prisma.$transaction(async (tx) => {
+        // Every create for one (integration, company) takes this lock, so the
+        // exclusive check below sees every mapping committed before it.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`integration-mapping:${integrationId}:${input.companyId}`}, 0))`;
+        if (options.exclusive) {
+          const taken = await tx.integrationCompanyMapping.count({ where: { integrationId, companyId: input.companyId } });
+          if (taken > 0) throw new MappingNotExclusiveError();
+        }
         const created = await tx.integrationCompanyMapping.create({
           data: {
             integrationId,

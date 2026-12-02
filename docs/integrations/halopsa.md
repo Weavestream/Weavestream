@@ -39,7 +39,7 @@ Changing the base URL or the tenant asks for the credentials again, so a saved s
 
 ## Match clients to companies
 
-**Organizations > Suggest matches** compares unmapped Halo clients with your companies. Seeing Halo's clients and mapping one takes access to every company, because an unmapped client may be anyone's:
+**Organizations > Suggest matches** compares unmapped Halo clients with your companies. Suggestions and mapping a client take full access to every company, because an unmapped client may be anyone's:
 
 | Match | What is compared | Accepted by **Accept all exact** |
 |---|---|---|

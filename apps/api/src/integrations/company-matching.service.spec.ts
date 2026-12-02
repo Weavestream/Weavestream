@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, HttpExcepti
 import { Prisma } from '@prisma/client';
 import { DriverAuthError, DriverRateLimitError, DriverResourceUnavailableError } from './drivers/integration-driver.js';
 import { IntegrationCompanyMatchingService, buildSuggestions } from './company-matching.service.js';
+import { MappingNotExclusiveError } from './company-mapping.service.js';
 
 const company = (id: string, name: string, website: string | null = null, hosts: string[] = []) => ({ id, name, website, monitoredDomains: hosts.map((hostname) => ({ hostname })) });
 const org = (externalId: string, name: string, aliases?: string[]) => ({ externalId, name, ...(aliases ? { aliases } : {}) });
@@ -48,7 +49,7 @@ describe('buildSuggestions', () => {
 
 describe('IntegrationCompanyMatchingService', () => {
   const ALL = [company('a', 'Example'), company('b', 'Secret')];
-  function setup(opts: { memberOf?: string[]; mapped?: string[]; createFails?: boolean; domains?: Map<string, string[]> | null | 'fails'; version?: () => number; mappingConflict?: boolean; failFor?: string; optIn?: boolean; listFails?: () => Error | null; profileFor?: (id: string) => unknown; profile?: Record<string, string> | 'fails' } = {}) {
+  function setup(opts: { memberOf?: string[]; mapped?: string[]; createFails?: boolean | 'exclusive'; domains?: Map<string, string[]> | null | 'fails'; version?: () => number; mappingConflict?: boolean; failFor?: string; optIn?: boolean; listFails?: () => Error | null; profileFor?: (id: string) => unknown; profile?: Record<string, string> | 'fails' } = {}) {
     const created: any[] = [];
     const mappingRows: any[] = [];
     const reads = { orgs: 0, domains: 0 };
@@ -78,7 +79,7 @@ describe('IntegrationCompanyMatchingService', () => {
       ...(opts.profileFor ? { fetchCompanyProfile: async (_c: unknown, id: string) => opts.profileFor!(id) } : {}),
       ...(opts.profile ? { fetchCompanyProfile: async () => { if (opts.profile === 'fails') throw new Error('x'); return opts.profile; } } : {}),
     };
-    const mappings = { create: jest.fn(async () => { if (opts.createFails) throw new ConflictException(); return { id: 'm1' }; }) };
+    const mappings = { create: jest.fn(async () => { if (opts.createFails === 'exclusive') throw new MappingNotExclusiveError(); if (opts.createFails) throw new ConflictException(); return { id: 'm1' }; }) };
     const audit = { log: jest.fn(), logWithClient: jest.fn() };
     const service = new IntegrationCompanyMatchingService(
       prisma, { loadDriverContext: async (id: string) => ({ config: {}, secret: {}, integrationId: id, credentialVersion: opts.version?.() ?? 1 }) } as never,
@@ -101,10 +102,10 @@ describe('IntegrationCompanyMatchingService', () => {
     expect(created).toEqual([]);
   });
 
-  it('suggests every company to an actor who sees them all', async () => {
+  it('suggests every company to an actor with full access to them all', async () => {
     expect((await setup().service.suggest(admin, 'int')).suggestions.map((s) => s.companyId)).toEqual(['a', 'b']);
-    const readonly = { id: 'u', role: 'OPERATOR', globalAccess: 'READONLY' } as never;
-    expect((await setup().service.suggest(readonly, 'int')).suggestions.map((s) => s.companyId)).toEqual(['a', 'b']);
+    const full = { id: 'u', role: 'OPERATOR', globalAccess: 'FULL' } as never;
+    expect((await setup().service.suggest(full, 'int')).suggestions.map((s) => s.companyId)).toEqual(['a', 'b']);
   });
 
   it('leaves out organizations that are already mapped', async () => {
@@ -130,6 +131,16 @@ describe('IntegrationCompanyMatchingService', () => {
     expect(r.createdOrgIds).toEqual(['2']);
     expect(r.skipped).toEqual([{ externalOrgId: '1', reason: expect.stringContaining('Not an exact match') }]);
     expect(mappings.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('says why when another request mapped the company first (checked under the lock)', async () => {
+    const r = await setup({ createFails: 'exclusive' }).service.bulkCreate(admin, 'int', { mappings: [{ externalOrgId: '1', companyId: 'a', exclusive: true }] }, meta);
+    expect(r.skipped).toEqual([{ externalOrgId: '1', reason: expect.stringContaining('Not an exact match') }]);
+  });
+
+  it('refuses an operator who may only read every company', async () => {
+    const readonly = { id: 'u', role: 'OPERATOR', globalAccess: 'READONLY' } as never;
+    await expect(setup().service.suggest(readonly, 'int')).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('accepts one exact match per company in one request, never two', async () => {

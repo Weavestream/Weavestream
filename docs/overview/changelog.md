@@ -21,7 +21,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Changed
 
-- **Organization mappings follow company access.** An operator with **Configure integrations** but access to only some companies now sees and edits only the mappings of those companies. Listing a source's organizations and adding a mapping need access to every company.
+- **Organization mappings follow company access.** An operator with **Configure integrations** but access to only some companies now sees and edits only the mappings of those companies. Listing a source's organizations needs access to every company, and adding a mapping needs full access to every company.
 - **Microsoft 365 users can carry the Entra object ID.** Map it in the People layout to guard matches by email: a person whose stored Entra object ID differs is reported as an identity conflict and is not written.
 
 ### Fixed

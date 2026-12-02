@@ -488,7 +488,7 @@ describe('fetchRecords: users', () => {
     const incremental = { mode: 'incremental' as const, updatedSince: '2026-10-01T00:00:00.000Z' };
     const first = await driver.fetchRecords(fetchCtx(ctx, 'users', incremental), null);
     expect(first.hasMore).toBe(true);
-    expect(decodeCursor(first.cursor)).toEqual({ page: 2, hw: '2026-11-15T00:00:00.000Z' });
+    expect(decodeCursor(first.cursor)).toEqual({ page: 2, hw: '2026-11-15T00:00:00.000Z', n: 101 });
     const second = await driver.fetchRecords(fetchCtx(ctx, 'users', incremental), first.cursor);
     expect(second).toMatchObject({ hasMore: false, cursor: null, sourceHighWater: '2026-11-15T00:00:00.000Z' });
   });
@@ -579,6 +579,29 @@ describe('a page that cannot be trusted never ends the walk as complete', () => 
     ['no count sent', [listed(100), listed(2, 101)], undefined],
   ])('a right or absent count (%s) is complete', async (_label, pages, count) => {
     expect((await walkAll('users', pages, count)).notices).toEqual([]);
+  });
+
+  it('a list that changes between pages (the count moves) is not complete, even when the last page balances', async () => {
+    // A record of page 1 went away before page 2 was read: Halo counts 140,
+    // then 139, and the shifted page 2 still adds up to the new count.
+    installFetchTable(table({
+      [`${API}/Users?`]: (url) => {
+        const pageNo = Number(new URL(url).searchParams.get('page_no'));
+        return { body: pageNo === 1 ? { record_count: 140, users: listed(100) } : { record_count: 139, users: listed(39, 101) } };
+      },
+    }));
+    const ctx = makeCtx();
+    const first = await driver.fetchRecords(fetchCtx(ctx, 'users'), null);
+    expect(first.blockedInputs).toBeUndefined();
+    const last = await driver.fetchRecords(fetchCtx(ctx, 'users'), first.cursor);
+    expect(last.blockedInputs).toEqual([incomplete]);
+  });
+
+  it('never shows, matches on or stores a client name that looks like a credential', async () => {
+    installFetchTable(table({ [`${API}/Client?`]: { body: { record_count: 1, clients: [
+      { id: 7, name: 'ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', toplevel_name: 'ghp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
+    ] } } }));
+    await expect(driver.listSourceOrgs(makeCtx())).resolves.toEqual([{ externalId: '7', name: 'Client 7', hint: null }]);
   });
 
   it('the client list is never cut short by a wrong count', async () => {

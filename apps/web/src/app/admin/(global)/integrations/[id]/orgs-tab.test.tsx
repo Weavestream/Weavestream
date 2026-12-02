@@ -46,15 +46,20 @@ describe('OrgsTab', () => {
     const { unmount } = render(<OrgsTab integration={integration(true)} mappings={[]} driver={{ capabilities: { listSourceOrgs: true } } as never} />);
     expect(screen.queryByRole('button', { name: 'Suggest matches' })).not.toBeInTheDocument();
     unmount();
-    render(<OrgsTab integration={integration(true)} mappings={[]} driver={{ label: 'HaloPSA', capabilities: { listSourceOrgs: true, matchSuggestions: true } } as never} />);
+    render(<OrgsTab integration={integration(true)} mappings={[]} driver={{ label: 'HaloPSA', capabilities: { listSourceOrgs: true, matchSuggestions: true } } as never} canMapOrganizations />);
     expect(screen.queryByText('match suggestions')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Suggest matches' }));
     expect(screen.getByText('match suggestions')).toBeVisible();
   });
 
+  it('offers no match suggestions to a user without full access to every company', () => {
+    render(<OrgsTab integration={integration(true)} mappings={[]} driver={{ label: 'HaloPSA', capabilities: { listSourceOrgs: true, matchSuggestions: true } } as never} />);
+    expect(screen.queryByRole('button', { name: 'Suggest matches' })).not.toBeInTheDocument();
+  });
+
   it('reads the suggestions once, however often they are hidden and shown', () => {
     mockMounted.mockClear();
-    render(<OrgsTab integration={integration(true)} mappings={[]} driver={{ label: 'HaloPSA', capabilities: { listSourceOrgs: true, matchSuggestions: true } } as never} />);
+    render(<OrgsTab integration={integration(true)} mappings={[]} driver={{ label: 'HaloPSA', capabilities: { listSourceOrgs: true, matchSuggestions: true } } as never} canMapOrganizations />);
     fireEvent.click(screen.getByRole('button', { name: 'Suggest matches' }));
     for (let i = 0; i < 3; i += 1) {
       fireEvent.click(screen.getByRole('button', { name: 'Hide suggestions' }));

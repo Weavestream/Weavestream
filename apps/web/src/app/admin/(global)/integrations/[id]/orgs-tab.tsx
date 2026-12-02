@@ -28,11 +28,14 @@ export function OrgsTab({
   mappings,
   driver,
   canManageCompanies = false,
+  canMapOrganizations = false,
 }: {
   integration: IntegrationDto;
   mappings: IntegrationCompanyMappingDto[];
   driver: DriverDescriptor | null;
   canManageCompanies?: boolean;
+  /** Full access to every company: match suggestions are offered only then. */
+  canMapOrganizations?: boolean;
 }) {
   const router = useRouter();
   const [createOpen, setCreateOpen] = useState(false);
@@ -84,7 +87,7 @@ export function OrgsTab({
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {driver?.capabilities.matchSuggestions && (
+          {driver?.capabilities.matchSuggestions && canMapOrganizations && (
             <Btn size="sm" onClick={() => {
               setSuggestOpen((open) => !open);
               setSuggestLoaded(true);

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { assertTenantScope } from '../prisma/tenant-scoped-models.js';
-import { IntegrationCompanyMappingService } from './company-mapping.service.js';
+import { IntegrationCompanyMappingService, MappingNotExclusiveError } from './company-mapping.service.js';
 
 describe('IntegrationCompanyMappingService', () => {
   const actor = { id: 'actor', role: 'SUPER_ADMIN', globalAccess: null } as never;
@@ -14,7 +14,7 @@ describe('IntegrationCompanyMappingService', () => {
     company: { name: 'Company A' },
   };
 
-  function setup(opts: { memberOf?: string[]; companyManage?: boolean } = {}) {
+  function setup(opts: { memberOf?: string[]; companyManage?: boolean; companyTaken?: boolean } = {}) {
     const prisma = {
       membership: { findMany: jest.fn().mockResolvedValue((opts.memberOf ?? []).map((companyId) => ({ companyId }))) },
       integration: { findUnique: jest.fn().mockResolvedValue({ id: 'integration' }) },
@@ -24,7 +24,9 @@ describe('IntegrationCompanyMappingService', () => {
         findFirst: jest.fn(async ({ where }: any) => (!where.companyId || where.companyId.in.includes(existing.companyId) ? existing : null)),
         create: jest.fn().mockResolvedValue(existing),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        count: jest.fn().mockResolvedValue(opts.companyTaken ? 1 : 0),
       },
+      $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: async (cb: (tx: unknown) => unknown) => cb(prisma),
     };
     const audit = { log: jest.fn(), logChange: jest.fn(), logWithClient: jest.fn() };
@@ -105,9 +107,26 @@ describe('IntegrationCompanyMappingService', () => {
       }
     });
 
-    it.each([['FULL'], ['READONLY']])('lets an operator with %s access to every company map one', async (globalAccess) => {
+    it('lets an operator with full access to every company map one', async () => {
       const { service, prisma } = setup();
-      await service.create({ id: 'op', role: 'OPERATOR', globalAccess } as never, 'integration', { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} }, meta);
+      await service.create({ id: 'op', role: 'OPERATOR', globalAccess: 'FULL' } as never, 'integration', { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} }, meta);
+      expect(prisma.integrationCompanyMapping.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses an operator who may only read every company (the tenant guard would refuse the insert)', async () => {
+      const { service, prisma } = setup();
+      await expect(service.create({ id: 'op', role: 'OPERATOR', globalAccess: 'READONLY' } as never, 'integration', { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} }, meta)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.integrationCompanyMapping.create).not.toHaveBeenCalled();
+    });
+
+    it('locks the company for the integration, and refuses an exclusive mapping once the company holds one', async () => {
+      const { service, prisma } = setup({ companyTaken: true });
+      const input = { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} };
+      await expect(service.create(actor, 'integration', input, meta, { exclusive: true })).rejects.toBeInstanceOf(MappingNotExclusiveError);
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.integrationCompanyMapping.create).not.toHaveBeenCalled();
+      // A mapping the operator picked on purpose may share the company.
+      await service.create(actor, 'integration', input, meta);
       expect(prisma.integrationCompanyMapping.create).toHaveBeenCalledTimes(1);
     });
 

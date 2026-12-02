@@ -27,6 +27,7 @@ import {
   type StandardResourceSpec,
 } from '../standard-resources.js';
 import { evictRun, runCached } from '../run-cache.js';
+import { containsSensitiveMaterial } from '../../sensitive-material.js';
 import type { RelationReconstructionInput } from '../../reconstruction/reconstruction-target.js';
 import {
   HALO_FORBIDDEN_MESSAGE,
@@ -325,8 +326,11 @@ async function activeClients(ctx: IntegrationContext): Promise<SourceOrgDto[]> {
   for (const c of clients) {
     const id = haloId(c.id);
     if (!id || c.inactive === true) continue;
-    const name = typeof c.name === 'string' && c.name.trim() ? c.name.trim() : id;
-    const parent = typeof c.toplevel_name === 'string' && c.toplevel_name.trim() && c.toplevel_name.trim() !== name ? c.toplevel_name.trim() : undefined;
+    // A label that looks like a credential is never shown, matched on or stored.
+    const label = (value: unknown) => (typeof value === 'string' && value.trim() && !containsSensitiveMaterial(value.trim()) ? value.trim() : undefined);
+    const name = label(c.name) ?? `Client ${id}`;
+    const top = label(c.toplevel_name);
+    const parent = top && top !== name ? top : undefined;
     orgs.push({ externalId: id, name, hint: parent ?? null, ...(parent ? { aliases: [parent.slice(0, 200)] } : {}) });
   }
   return orgs;
@@ -415,18 +419,22 @@ interface RunCursor {
   hw: string | null;
   /** Absent: from the list. */
   email?: Exclude<EmailMode, 'list'>;
+  /** Halo's record count on the first page of the walk. */
+  n?: number;
 }
 
 const cursorSchema = z
   .object({
     page: z.number().int().min(2).max(MAX_PAGES),
     hw: z.string().datetime().nullable(),
+    /** Halo's record count on the first page: a later page that counts differently means the list changed. */
+    n: z.number().int().min(0).optional(),
     email: z.union([z.literal('undecided'), z.object({ details: z.number().int().min(0) }).strict()]).optional(),
   })
   .strict();
 
-export function encodeCursor(page: number, hw: string | null, email: EmailMode = 'list'): string {
-  return Buffer.from(JSON.stringify({ page, hw, ...(email === 'list' ? {} : { email }) }), 'utf8').toString('base64');
+export function encodeCursor(page: number, hw: string | null, email: EmailMode = 'list', total: number | null = null): string {
+  return Buffer.from(JSON.stringify({ page, hw, ...(email === 'list' ? {} : { email }), ...(total === null ? {} : { n: total }) }), 'utf8').toString('base64');
 }
 
 export function decodeCursor(cursor: string | null): RunCursor {
@@ -590,7 +598,13 @@ export class HaloPsaDriver implements IntegrationDriver {
     const { page, hw } = at;
     const path = resourceKey === 'sites' ? '/Site' : '/Users';
     const listKey = resourceKey === 'sites' ? 'sites' : 'users';
-    const { rows, hasMore, countMismatch } = await listPage(ctx, path, listKey, page, { client_id: org });
+    const listed = await listPage(ctx, path, listKey, page, { client_id: org });
+    const { rows, hasMore, total } = listed;
+    // A record added or removed between two pages shifts the rest by one, so
+    // one can be skipped while the final count still balances: compare every
+    // page's count with the first one's, not only the last.
+    const firstTotal = page === 1 ? total : at.n ?? null;
+    const countMismatch = listed.countMismatch || (total !== null && firstTotal !== null && total !== firstTotal);
     if (hasMore && page >= MAX_PAGES) throw new HaloRequestError('Halo kept returning pages past the limit of one sync.', 502);
     // Isolation backstop: only rows of the mapped client. A row that names no
     // client (or is no record at all) means the page cannot be trusted; one
@@ -646,7 +660,7 @@ export class HaloPsaDriver implements IntegrationDriver {
       }
     }
 
-    const next = hasMore ? encodeCursor(page + 1, highWater, resourceKey === 'users' ? email : 'list') : null;
+    const next = hasMore ? encodeCursor(page + 1, highWater, resourceKey === 'users' ? email : 'list', firstTotal) : null;
     if (next === null) evictRun(ctx, snapshotAt);
     const notices: DriverBlockedInput[] = [];
     if (overBudget > 0) {

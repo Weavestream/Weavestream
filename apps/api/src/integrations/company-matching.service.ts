@@ -28,7 +28,7 @@ import {
   type IntegrationContext,
   type IntegrationDriver,
 } from './drivers/integration-driver.js';
-import { IntegrationCompanyMappingService, assertEveryCompany } from './company-mapping.service.js';
+import { IntegrationCompanyMappingService, MappingNotExclusiveError, assertEveryCompany } from './company-mapping.service.js';
 import {
   IntegrationCompanyProfileService,
   PROFILE_FILL_COLUMNS,
@@ -111,7 +111,7 @@ interface SourceFacts {
  * (`capabilities.matchSuggestions`) gets the name tier; one that also reports email
  * domains (`listSourceOrgDomains`) gets the domain tier.
  *
- * Only for an actor who may see every company (`assertEveryCompany`): the
+ * Only for an actor with full access to every company (`assertEveryCompany`): the
  * source's organizations are other customers until they are mapped. A source
  * org id is accepted only when the driver lists it for this integration:
  * knowing an id is not access.
@@ -137,7 +137,7 @@ export class IntegrationCompanyMatchingService {
   ) {}
 
   async suggest(actor: AuthedUser, integrationId: string): Promise<CompanyMatchSuggestionsDto> {
-    await assertEveryCompany(this.prisma, actor);
+    await assertEveryCompany(this.prisma, actor, 'write');
     const { driver, ctx } = await this.context(integrationId);
     const { orgs, domains } = await this.sourceFacts(integrationId, driver, ctx);
     // Never cached: what is mapped, and which companies exist.
@@ -182,7 +182,7 @@ export class IntegrationCompanyMatchingService {
   }
 
   async bulkCreate(actor: AuthedUser, integrationId: string, input: BulkCreateMappingsInput, meta: AuditMeta): Promise<BulkMappingResultDto> {
-    await assertEveryCompany(this.prisma, actor);
+    await assertEveryCompany(this.prisma, actor, 'write');
     const { driver, ctx } = await this.context(integrationId);
     const orgs = new Map((await this.sourceOrgs(integrationId, driver, ctx, WRITE_MAX_AGE_MS)).map((o) => [o.externalId, o]));
     // Read now, not when the suggestions were shown: an exact match is
@@ -197,12 +197,18 @@ export class IntegrationCompanyMatchingService {
       if (!allowed.has(row.companyId)) { result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_MAPPED_REASON }); continue; }
       if (row.exclusive === true && occupied.has(row.companyId)) { result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_EXCLUSIVE_REASON }); continue; }
       try {
-        await this.mappings.create(actor, integrationId, { companyId: row.companyId, externalOrgId: org.externalId, externalOrgName: org.name, enabled: true, filter: {} }, meta);
+        await this.mappings.create(
+          actor, integrationId,
+          { companyId: row.companyId, externalOrgId: org.externalId, externalOrgName: org.name, enabled: true, filter: {} },
+          meta,
+          { exclusive: row.exclusive === true },
+        );
       } catch (e) {
-        // Conflict: mapped by someone else since the list was read. Anything
-        // else fails this row only; the ones before it stay reported.
+        // Conflict: mapped by someone else since the list was read (the org,
+        // or for an exact match the company). Anything else fails this row
+        // only; the ones before it stay reported.
         if (!(e instanceof ConflictException)) this.logger.error(`Mapping not created for integration ${integrationId}: ${e instanceof Error ? e.name : 'error'}`);
-        result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_MAPPED_REASON });
+        result.skipped.push({ externalOrgId: row.externalOrgId, reason: e instanceof MappingNotExclusiveError ? NOT_EXCLUSIVE_REASON : NOT_MAPPED_REASON });
         continue;
       }
       mapped.add(row.externalOrgId);
@@ -232,7 +238,7 @@ export class IntegrationCompanyMatchingService {
    * off until the operator turns it on.
    */
   async createFromSource(actor: AuthedUser, integrationId: string, input: CreateCompaniesFromSourceInput, meta: AuditMeta): Promise<BulkMappingResultDto> {
-    await assertEveryCompany(this.prisma, actor);
+    await assertEveryCompany(this.prisma, actor, 'write');
     const { driver, ctx } = await this.context(integrationId);
     const orgs = new Map((await this.sourceOrgs(integrationId, driver, ctx, WRITE_MAX_AGE_MS)).map((o) => [o.externalId, o]));
     const mapped = await this.mappedOrgIds(integrationId);

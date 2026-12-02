@@ -133,6 +133,7 @@ export default async function IntegrationDetailPage({
               driver={driver}
               canManageLayouts={hasCapability(me, 'LAYOUT_MANAGE')}
               canManageCompanies={hasCapability(me, 'COMPANY_MANAGE')}
+              canMapOrganizations={me.role === 'SUPER_ADMIN' || me.globalAccess === 'FULL'}
               differenceCount={differencesRes?.data?.total ?? null}
               syncHoldCount={holds.length}
             />
