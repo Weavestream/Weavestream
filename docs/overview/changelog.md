@@ -28,6 +28,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 - **The single sign-on setup checklist no longer asks every provider for `auth_time`.** It is needed only when you trust the provider's multi-factor sign-in, and Google does not send it. The checklist also says to limit the application to your own organization.
 
+### Security
+
+- **cross-spawn is updated to 7.1.2 and ws to 8.23.1.** This fixes GHSA-ghv9-86vm-4v8m (command injection when spawning batch files) and GHSA-37g9-w4hg-h9qr (memory exhaustion through automatic pong replies). The cross-spawn advisory applies only on Windows, and Weavestream runs on Linux. ws comes in through the article HTML renderer, which opens no WebSocket connections.
+
 ## [1.14.0] - 2026-11-29
 
 ### Added
