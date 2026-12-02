@@ -95,15 +95,17 @@ export function OrgsTab({
               {suggestOpen ? 'Hide suggestions' : 'Suggest matches'}
             </Btn>
           )}
-          <Btn
-            kind="primary"
-            size="sm"
-            icon={Icon.plus}
-            onClick={() => setCreateOpen(true)}
-            disabled={!ready}
-          >
-            Add mapping
-          </Btn>
+          {canMapOrganizations && (
+            <Btn
+              kind="primary"
+              size="sm"
+              icon={Icon.plus}
+              onClick={() => setCreateOpen(true)}
+              disabled={!ready}
+            >
+              Add mapping
+            </Btn>
+          )}
         </div>
       </header>
 

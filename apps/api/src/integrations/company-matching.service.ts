@@ -18,6 +18,7 @@ import { EnvService } from '../config/env.service.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { runInCompanyScope } from '../prisma/company-scope.js';
 import { containsSensitiveMaterial } from './sensitive-material.js';
+import { describeError } from '../common/describe-error.js';
 import { IntegrationsService } from './integrations.service.js';
 import { IntegrationDriverRegistry } from './drivers/integration-driver.registry.js';
 import {
@@ -62,7 +63,7 @@ export interface CandidateCompany {
 export const NOT_MAPPED_REASON = 'Could not be mapped. Reload the suggestions and try again.';
 
 /** The operator reviews it: the company already holds another organization of this integration. */
-const NOT_EXCLUSIVE_REASON = 'Not an exact match any more: the company was mapped to another organization meanwhile. Reload the suggestions to review it.';
+const NOT_EXCLUSIVE_REASON = 'Not an exact match any more (the company was renamed, or mapped or matched elsewhere, meanwhile). Reload the suggestions to review it.';
 
 const NOT_CREATED_REASON = 'It could not be created. Try it again; if it fails again, check the API log.';
 const RATE_LIMITED_REASON = 'Not tried: the source is rate limiting requests. Wait a minute, then try again.';
@@ -189,13 +190,22 @@ export class IntegrationCompanyMatchingService {
     // refused once its company holds another organization.
     const { orgIds: mapped, companyIds: occupied } = await this.mappingsOf(integrationId);
     const allowed = await this.activeCompanies(input.mappings.map((m) => m.companyId));
+    // An exact match is decided again from today's names: a company renamed,
+    // or a second company of the same name added, since the suggestions were
+    // shown makes it a match to review.
+    const exact = input.mappings.some((m) => m.exclusive === true)
+      ? exactPairs(buildSuggestions([...orgs.values()].filter((o) => !mapped.has(o.externalId)), await this.candidateCompanies(), null, occupied))
+      : new Set<string>();
     const result: BulkMappingResultDto = { created: 0, createdOrgIds: [], skipped: [] };
     for (const row of input.mappings) {
       const org = orgs.get(row.externalOrgId);
       if (!org) { result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_MAPPED_REASON }); continue; }
       if (mapped.has(row.externalOrgId)) { result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_MAPPED_REASON }); continue; }
       if (!allowed.has(row.companyId)) { result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_MAPPED_REASON }); continue; }
-      if (row.exclusive === true && occupied.has(row.companyId)) { result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_EXCLUSIVE_REASON }); continue; }
+      if (row.exclusive === true && (occupied.has(row.companyId) || !exact.has(`${row.externalOrgId}:${row.companyId}`))) {
+        result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_EXCLUSIVE_REASON });
+        continue;
+      }
       try {
         await this.mappings.create(
           actor, integrationId,
@@ -216,16 +226,22 @@ export class IntegrationCompanyMatchingService {
       result.created += 1;
       result.createdOrgIds.push(row.externalOrgId);
     }
-    await this.audit.log({
-      actorId: actor.id,
-      action: AUDIT_ACTIONS.integration.companyMappingBulkCreate,
-      entityType: 'Integration',
-      entityId: integrationId,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      after: { requested: input.mappings.length, created: result.created, skipped: result.skipped.length },
-    });
+    // A summary only: every mapping above committed with its own audit row,
+    // so a failure here must not report those mappings as unsaved.
+    try {
+      await this.audit.log({
+        actorId: actor.id,
+        action: AUDIT_ACTIONS.integration.companyMappingBulkCreate,
+        entityType: 'Integration',
+        entityId: integrationId,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        after: { requested: input.mappings.length, created: result.created, skipped: result.skipped.length },
+      });
+    } catch (e) {
+      this.logger.error(`Bulk mapping summary not audited for integration ${integrationId}: ${describeError(e)}`);
+    }
     return result;
   }
 
@@ -490,6 +506,11 @@ export function buildSuggestions(
     }
   }
   return { suggestions, unmatched, domainTier: domains !== null };
+}
+
+/** `org:company` of every exact (one-to-one, by name) suggestion. */
+function exactPairs(suggestions: CompanyMatchSuggestionsDto): Set<string> {
+  return new Set(suggestions.suggestions.filter((s) => s.tier === 'name' && !s.ambiguous).map((s) => `${s.externalOrgId}:${s.companyId}`));
 }
 
 /** A free kebab-case slug for a new company (3 to 40 characters). */

@@ -143,13 +143,21 @@ describe('IntegrationCompanyMatchingService', () => {
     await expect(setup().service.suggest(readonly, 'int')).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('accepts one exact match per company in one request, never two', async () => {
+  it('decides an exact match again from today\'s names, and saves only what still is one', async () => {
     const { service } = setup();
+    // "Secret" does not match company "Example" (say it was renamed since the
+    // suggestions were shown): refused as exact, though the ids still exist.
     const r = await service.bulkCreate(admin, 'int', { mappings: [
       { externalOrgId: '1', companyId: 'a', exclusive: true }, { externalOrgId: '2', companyId: 'a', exclusive: true },
     ] }, meta);
     expect(r.createdOrgIds).toEqual(['1']);
-    expect(r.skipped.map((s) => s.externalOrgId)).toEqual(['2']);
+    expect(r.skipped).toEqual([{ externalOrgId: '2', reason: expect.stringContaining('Not an exact match') }]);
+  });
+
+  it('still reports the saved mappings when the summary audit row fails', async () => {
+    const s = setup();
+    s.audit.log.mockRejectedValueOnce(new Error('audit down'));
+    await expect(s.service.bulkCreate(admin, 'int', { mappings: [{ externalOrgId: '1', companyId: 'a' }] }, meta)).resolves.toMatchObject({ created: 1, createdOrgIds: ['1'] });
   });
 
   it('reports a mapping someone else created meanwhile as skipped', async () => {

@@ -151,11 +151,19 @@ export function normalizeCompanyName(raw: string): string {
   return tokens.join(' ');
 }
 
-/** The registrable-looking host of an email address or URL, lowercased; null when none. */
+/**
+ * The registrable-looking host of an email address or URL, lowercased; null
+ * when none. A value with a scheme or a path is a URL: an `@` in its query
+ * or path ("?to=ops@other.example") is not its host.
+ */
 export function domainOf(value: string): string | null {
   const trimmed = value.trim().toLowerCase();
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//;
+  const isUrl = scheme.test(trimmed) || trimmed.includes('/');
   const at = trimmed.lastIndexOf('@');
-  let host = at >= 0 ? trimmed.slice(at + 1) : trimmed.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split(/[/?#:]/)[0] ?? '';
+  let host = !isUrl && at >= 0
+    ? trimmed.slice(at + 1)
+    : (trimmed.replace(scheme, '').split(/[/?#]/)[0] ?? '').replace(/^.*@/, '').split(':')[0] ?? '';
   host = host.replace(/^www\./, '').replace(/\.$/, '');
   return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) ? host : null;
 }
