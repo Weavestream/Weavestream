@@ -19,6 +19,7 @@ import type {
   SyncRunConflict,
   SyncRunTotals,
 } from '@weavestream/shared';
+import { lockIdentityAssets, lockableMatchValue } from '../assets/identity-lock.js';
 import type { MatchFirstIndexCache } from '../assets/assets.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuditLogService, type AuditEntry } from '../audit/audit.service.js';
@@ -30,6 +31,7 @@ import {
   DriverResourceUnavailableError,
   DriverSourceVersionHoldError,
   type DriverFetchPage,
+  type DriverNote,
   type DriverRedaction,
   type DriverBlockedInput,
   type DriverObservedField,
@@ -125,6 +127,8 @@ export interface ValidatedDriverFetchPage {
   observedFields: DriverObservedField[] | null;
   /** Records synced with values withheld; malformed entries are dropped. */
   redactions: DriverRedaction[];
+  /** Informational counts for the run; malformed entries are dropped. */
+  notes: DriverNote[];
 }
 
 export function validateDriverFetchPage(
@@ -208,7 +212,19 @@ export function validateDriverFetchPage(
     terminal,
     observedFields: validateObservedFields(page.observedFields),
     redactions: validateRedactions(page.redactions),
+    notes: validateNotes(page.notes),
   };
+}
+
+function validateNotes(notes: unknown): DriverNote[] {
+  if (!Array.isArray(notes)) return [];
+  return notes.slice(0, MAX_DRIVER_NOTES).flatMap((note: Partial<DriverNote> | null) =>
+    note && typeof note.code === 'string' && note.code.length > 0 && note.code.length <= 64 &&
+    typeof note.message === 'string' && note.message.length > 0 && note.message.length <= 200 &&
+    Number.isSafeInteger(note.count) && note.count! > 0
+      ? [{ code: note.code, count: note.count!, message: note.message }]
+      : [],
+  );
 }
 
 function isSanitizedBlockedInput(blocked: DriverBlockedInput, at: string): boolean {
@@ -421,6 +437,7 @@ export class IntegrationSyncRunnerService {
     ) ?? false;
     // One lowercased match-first index per run, shared by every record.
     const matchFirstIndexes: MatchFirstIndexCache = new Map();
+    const notes = new Map<string, DriverNote>();
     // Several integrations on one asset: match-first may co-bind to assets
     // owned by drivers that also fill standard fields (legacy drivers keep
     // their own assets), and the priority order, read once per run, decides
@@ -431,8 +448,24 @@ export class IntegrationSyncRunnerService {
         .filter((d) => d.resources.some((r) => (r.standardFields?.length ?? 0) > 0))
         .map((d) => d.key)
       : [];
+    const resourceDescriptor = driver.descriptor?.resources?.find((candidate) => candidate.key === resource.resourceKey);
+    const activeMappings = resource.fieldMappings.filter((field) => field.targetField && field.targetField.archivedAt === null);
     const integrationPriority = recordFieldDiffs
-      ? { driver: mapping.integration.driver, order: await loadIntegrationPriority(this.prisma, this.drivers) }
+      ? withFieldOrders(
+        { driver: mapping.integration.driver, order: await loadIntegrationPriority(this.prisma, this.drivers) },
+        activeMappings,
+        this.drivers.list(),
+      )
+      : undefined;
+    // The identity rules of the resource (see IntegrationAssetWriteInput.identityGuard).
+    const identityGuardFieldId = resourceDescriptor?.identityGuardField
+      ? activeMappings.find((field) => field.sourceField === resourceDescriptor.identityGuardField)?.targetField?.id
+      : undefined;
+    const identityGuard = resourceDescriptor?.identityGuardField || resourceDescriptor?.unverifiedFillsBlanksOnly
+      ? {
+          ...(identityGuardFieldId ? { fieldId: identityGuardFieldId } : {}),
+          unverifiedFillsBlanksOnly: resourceDescriptor.unverifiedFillsBlanksOnly === true,
+        }
       : undefined;
     // OAuth drivers: only the connection of this mapping's own tenant.
     const loaded = await this.integrations.loadDriverContext(mapping.integrationId, {
@@ -625,6 +658,17 @@ export class IntegrationSyncRunnerService {
               observedAt,
             });
           }
+          if (identityGuard && !input.dryRun && !holdPage) {
+            await lockIdentityAssets(tx, {
+              companyId: mapping.companyId,
+              integrationCompanyMappingId: mapping.id,
+              resourceId: resource.id,
+              ...identityLockInputs(page.records, resource, mapping.externalOrgId),
+            });
+            // Built before the locks were held: it may miss what another
+            // integration has committed since.
+            matchFirstIndexes.clear();
+          }
           // Field drift: the source stopped sending a field that was always
           // present. Write nothing from this page (no record, binding, gap,
           // or "seen" refresh), so a renamed key never reads as an empty
@@ -802,6 +846,7 @@ export class IntegrationSyncRunnerService {
               ...(recordFieldDiffs ? { recordFieldDiffs: true, keptLocal: keptLocalFingerprints(existing?.fieldResolutions) } : {}),
               ...(coBindSources.length > 0 ? { coBindSources } : {}),
               ...(integrationPriority ? { integrationPriority } : {}),
+              ...(identityGuard ? { identityGuard } : {}),
               resolveBinding: (ref) => this.resolveBinding(tx, mapping.id, mapping.companyId, mapping.integrationId, ref),
             };
             const writer = this.writers.get(reconstruction.targetKind) as ReconstructionWriter<ReconstructionInput>;
@@ -1096,9 +1141,17 @@ export class IntegrationSyncRunnerService {
           await this.prisma.$transaction(async (tx) => processPage(tx), { timeout: 60_000 });
         }
         traversalAuthoritative = traversalAuthoritative && pageAuthoritative;
+        for (const note of page.notes) {
+          const known = notes.get(note.code);
+          if (known) known.count += note.count;
+          else if (notes.size < MAX_DRIVER_NOTES) notes.set(note.code, { ...note });
+        }
         mergePageOutcome(totals, conflicts, pageTotals, pageConflicts);
         for (const path of fieldDrift) driftWarned.add(presenceKey(path));
         if (page.terminal) {
+          for (const note of notes.values()) {
+            if (conflicts.length < MAX_RUN_CONFLICTS) conflicts.push({ kind: 'note', externalId: '', message: `${note.count} ${note.message}` });
+          }
           // The walk finished, but some records carried a gap (unreadable,
           // withheld, or a link target that is not synced). The resource still
           // succeeds so its dependents run, and the gaps are warnings in the
@@ -1474,9 +1527,18 @@ export class IntegrationSyncRunnerService {
       if (gap.kind === 'secret_blocked') totals.secretBlocked += 1;
       if (gap.kind === 'missing_dependency') totals.missingDependency += 1;
       conflicts.push({
-        kind: conflictKindForGap(gap.kind),
+        kind: gap.details?.reasonCode === 'identity_conflict' ? 'identity_conflict' : conflictKindForGap(gap.kind),
         externalId,
         message: gap.message.slice(0, 500),
+      });
+    }
+    if (outcome.sameIdentityCandidates?.length) {
+      // A suggestion only: the record was written as its own asset.
+      conflicts.push({
+        kind: 'ambiguous_match',
+        externalId,
+        message: SAME_IDENTITY_SUGGESTION,
+        candidateAssetIds: outcome.sameIdentityCandidates.slice(0, 5),
       });
     }
   }
@@ -1675,6 +1737,73 @@ function conflictKindForGap(kind: DriverBlockedInput['kind']): SyncRunConflict['
   return 'validation_error';
 }
 
+/**
+ * What the page's records can point at, for `lockIdentityAssets`: their
+ * binding ids (current and legacy form) and their match-key values.
+ * Transforms are not applied: a value they change is locked, without
+ * waiting, when the record is written.
+ */
+function identityLockInputs(
+  records: readonly DriverRecord[],
+  resource: ResourceForReconstruction,
+  externalOrgId: string,
+): { externalIds: string[]; matchKeys: Array<{ fieldId: string; values: string[] }> } {
+  const externalIds = new Set<string>();
+  const keys = resource.matchKeyFieldIds.map((fieldId) => ({
+    fieldId,
+    source: resource.fieldMappings.find((field) => field.targetField?.id === fieldId)?.sourceField,
+    values: new Set<string>(),
+  }));
+  for (const record of records) {
+    if (record.reconstructionInput !== undefined) continue;
+    const safe = stripNul(record);
+    externalIds.add(`${externalOrgId}:${resource.resourceKey}:${safe.externalId}`);
+    externalIds.add(safe.externalId);
+    for (const key of keys) {
+      const value = key.source === undefined ? null : lockableMatchValue(safe.fields[key.source]);
+      if (value !== null) key.values.add(value);
+    }
+  }
+  return { externalIds: [...externalIds], matchKeys: keys.map(({ fieldId, values }) => ({ fieldId, values: [...values] })) };
+}
+
+/** Run-viewer text for a "probably the same person" suggestion (no values). */
+export const SAME_IDENTITY_SUGGESTION =
+  'Probably the same person as an existing asset: the Entra object id matches but the email differs. Nothing was merged; review the candidates and link them by hand if they are one person.';
+
+/**
+ * Per-field priority for the standard facts a driver owns by default
+ * (`preferredFields`, e.g. Halo for a person's phone): on the layout field
+ * this resource maps the fact to, those drivers move ahead of the order,
+ * keeping their relative order; everyone else keeps theirs. Both sides of
+ * a shared asset compute the same order, because both map the same fact
+ * to the same layout field.
+ */
+export function withFieldOrders(
+  priority: { driver: string; order: readonly string[] },
+  fieldMappings: ReadonlyArray<{ sourceField: string; targetField: { id: string } | null }>,
+  descriptors: ReadonlyArray<{ key: string; resources?: ReadonlyArray<{ preferredFields?: readonly string[] }> }>,
+): { driver: string; order: readonly string[]; fieldOrders?: Record<string, readonly string[]> } {
+  const preferredBy = new Map<string, Set<string>>();
+  for (const d of descriptors) {
+    for (const r of d.resources ?? []) {
+      for (const fact of r.preferredFields ?? []) {
+        const set = preferredBy.get(fact) ?? new Set<string>();
+        set.add(d.key);
+        preferredBy.set(fact, set);
+      }
+    }
+  }
+  const fieldOrders: Record<string, readonly string[]> = {};
+  for (const field of fieldMappings) {
+    const owners = preferredBy.get(field.sourceField);
+    if (!owners || !field.targetField) continue;
+    const full = [...priority.order, ...[...owners].filter((key) => !priority.order.includes(key)).sort()];
+    fieldOrders[field.targetField.id] = [...full.filter((key) => owners.has(key)), ...full.filter((key) => !owners.has(key))];
+  }
+  return Object.keys(fieldOrders).length > 0 ? { ...priority, fieldOrders } : priority;
+}
+
 function isNonAuthoritativeGap(kind: DriverBlockedInput['kind']): boolean {
   return kind === 'validation' || kind === 'missing_dependency' || kind === 'synchronization_error';
 }
@@ -1827,6 +1956,7 @@ function migrationProvenance(
   });
 }
 
+const MAX_DRIVER_NOTES = 8;
 const MAX_RUN_CONFLICTS = RECONSTRUCTION_RUNTIME_LIMITS.conflictsPerRun;
 
 type JsonColumn = Prisma.InputJsonValue | Prisma.NullTypes.DbNull;

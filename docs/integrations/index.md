@@ -41,7 +41,9 @@ One real person or device is one asset, even when several integrations know it (
 - **Match-first links to assets other integrations created.** When no asset you created yourself matches, a record whose match value (email, serial number) equals **exactly one** asset that another integration already syncs joins that asset instead of creating a second one. Text matching ignores upper and lower case. The asset keeps its name and stays owned by the integration that created it; the asset page shows one section per integration. Two or more matches are reported on the run and nothing is linked. An asset is never shared with another record of the same integration, and assets from integrations that do not fill layout fields (Action1, NinjaOne, UniFi, Breeze) are never shared.
 - **A priority order decides whose values win.** Under **Admin > Settings > Integrations**, drag the integrations (or use **Up** and **Down**) into the order whose values should win. For each standard field, the highest integration that has a value fills it, following the usual rules (your own edits are never overwritten). A lower integration only fills a field while it is empty; when its value differs, it is listed as a difference in **its** section ("Microsoft 365 value" next to the Weavestream value) with **Use <source> value** and **Keep ours**, and on its **Differences** tab. A value one integration does not have never clears what another provides. A new order applies from each integration's next sync. Saving the order needs the settings permission and a fresh MFA step-up, and is audited.
 - **Use <source> value from a lower integration** writes that value once, like an edit of yours: the higher integration does not overwrite it, and lists its own value as a difference instead. To make a lower integration win for good, move it up the order.
-- **Default order:** Level RMM, NinjaOne, Action1, Breeze, Microsoft 365, Google Workspace, UniFi, Cloudflare, then any other integration.
+- **Default order:** Level RMM, NinjaOne, Action1, Breeze, Microsoft 365, Google Workspace, HaloPSA, UniFi, Cloudflare, then any other integration.
+- **Verified people (Microsoft 365 and HaloPSA).** A person joined by email is verified only while both sides hold the same **Entra object ID**. Until then, HaloPSA only fills empty fields and updates its own values, whatever the priority order says. Microsoft 365 always follows the order. Different ids are an identity conflict: nothing is written.
+- **Facts an integration owns.** For a verified person's phone, HaloPSA goes before the others whatever the order, because the service desk keeps it current. Name and job title follow the order.
 - Domains are not affected: they are matched by name in Domains monitoring.
 
 ## Available Integrations
@@ -57,6 +59,8 @@ Select an integration below for provider-specific setup guides, resource capabil
 [!card title="Custom API" text="Read records from any JSON-over-HTTPS API that has no built-in integration: describe the API in a form, test each part, and sync its records into the asset layout you pick (read-only)." icon="plug" layout="compact"](/integrations/custom-api/)
 
 [!card title="Google Workspace" text="One-click connect per customer to sync users, licences, storage, groups, domains and devices (read-only)." icon="plug" layout="compact"](/integrations/google-workspace/)
+
+[!card title="HaloPSA" text="Sync the sites and users of each Halo client, suggest which company each client belongs to, and open Weavestream from Halo (read-only)." icon="plug" layout="compact"](/integrations/halopsa/)
 
 [!card title="Level RMM" text="Sync Level RMM devices per top-level group: hardware, OS and network facts fill your layout fields; status, storage, security, patches and alerts show on the asset (read-only)." icon="plug" layout="compact"](/integrations/level/)
 

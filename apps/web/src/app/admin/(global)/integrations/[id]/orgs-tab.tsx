@@ -9,6 +9,7 @@ import type {
 } from '@weavestream/shared';
 import { Btn, Icon, Tag } from '../../../../../components/ui';
 import { credentialsReady } from '../integration-credentials';
+import { MatchSuggestions } from './match-suggestions';
 import { CreateMappingDialog } from './create-mapping-dialog';
 import { MappingDetailDialog } from './mapping-detail-dialog';
 
@@ -26,13 +27,20 @@ export function OrgsTab({
   integration,
   mappings,
   driver,
+  canManageCompanies = false,
+  canMapOrganizations = false,
 }: {
   integration: IntegrationDto;
   mappings: IntegrationCompanyMappingDto[];
   driver: DriverDescriptor | null;
+  canManageCompanies?: boolean;
+  /** Full access to every company: match suggestions are offered only then. */
+  canMapOrganizations?: boolean;
 }) {
   const router = useRouter();
   const [createOpen, setCreateOpen] = useState(false);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestLoaded, setSuggestLoaded] = useState(false);
   const [editing, setEditing] = useState<IntegrationCompanyMappingDto | null>(null);
 
   // Phase 11.1 — layout / match-key / field-mappings live per resource.
@@ -78,15 +86,27 @@ export function OrgsTab({
             resource.
           </p>
         </div>
-        <Btn
-          kind="primary"
-          size="sm"
-          icon={Icon.plus}
-          onClick={() => setCreateOpen(true)}
-          disabled={!ready}
-        >
-          Add mapping
-        </Btn>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {driver?.capabilities.matchSuggestions && canMapOrganizations && (
+            <Btn size="sm" onClick={() => {
+              setSuggestOpen((open) => !open);
+              setSuggestLoaded(true);
+            }} disabled={!ready}>
+              {suggestOpen ? 'Hide suggestions' : 'Suggest matches'}
+            </Btn>
+          )}
+          {canMapOrganizations && (
+            <Btn
+              kind="primary"
+              size="sm"
+              icon={Icon.plus}
+              onClick={() => setCreateOpen(true)}
+              disabled={!ready}
+            >
+              Add mapping
+            </Btn>
+          )}
+        </div>
       </header>
 
       {!ready && (
@@ -102,6 +122,13 @@ export function OrgsTab({
           layout and project upstream fields. Syncs run only for resources with
           at least one field mapping.
         </Tag>
+      )}
+
+      {suggestLoaded && driver && (
+        // Hidden, not unmounted: showing it again reads nothing again.
+        <div style={{ display: suggestOpen ? 'block' : 'none' }}>
+          <MatchSuggestions integrationId={integration.id} driverLabel={driver.label} canCreateCompanies={canManageCompanies} changedAction={() => router.refresh()} />
+        </div>
       )}
 
       {mappings.length === 0 ? (
@@ -205,6 +232,8 @@ export function OrgsTab({
         <MappingDetailDialog
           integration={integration}
           mapping={editing}
+          driver={driver}
+          canManageCompanies={canManageCompanies}
           closeAction={() => setEditing(null)}
           changedAction={() => {
             setEditing(null);

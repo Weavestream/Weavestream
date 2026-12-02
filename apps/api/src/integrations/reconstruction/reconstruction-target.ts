@@ -217,7 +217,14 @@ export interface ReconstructionWriteContext {
   /** Runner-set with match-first: asset sources this record may co-bind to (see AssetsService). */
   coBindSources?: readonly string[];
   /** Runner-set with `recordFieldDiffs`: the integration priority order and this driver. */
-  integrationPriority?: { driver: string; order: readonly string[] };
+  integrationPriority?: {
+    driver: string;
+    order: readonly string[];
+    /** AssetField.id -> order for facts some driver owns by default (`preferredFields`). */
+    fieldOrders?: Readonly<Record<string, readonly string[]>>;
+  };
+  /** Runner-set when the resource declares an identity rule; `fieldId` only when it is mapped. */
+  identityGuard?: { fieldId?: string; unverifiedFillsBlanksOnly: boolean };
   resolveBinding(
     ref: ReconstructionDependencyRef,
   ): Promise<ResolvedReconstructionTarget | null>;
@@ -235,6 +242,8 @@ export interface ReconstructionWriteOutcome {
   fieldDiffs?: Record<string, IntegrationFieldDiff>;
   /** The write adopted an operator-created asset (match-first). */
   adopted?: boolean;
+  /** A created asset that probably duplicates these (same identity fact): a suggestion, never a merge. */
+  sameIdentityCandidates?: string[];
 }
 
 export interface ReconstructionWriter<T extends ReconstructionInput> {
@@ -251,6 +260,7 @@ export interface NativeIntegrationWriteResult {
   fieldChecksums?: Record<string, string>;
   fieldDiffs?: Record<string, IntegrationFieldDiff>;
   adopted?: boolean;
+  sameIdentityCandidates?: string[];
 }
 
 export function validated<T extends ReconstructionInput>(input: T): ValidatedReconstructionInput<T> {
@@ -582,6 +592,7 @@ export function completedOutcome(
     ...(result.fieldChecksums ? { fieldChecksums: result.fieldChecksums } : {}),
     ...(result.fieldDiffs ? { fieldDiffs: result.fieldDiffs } : {}),
     ...(result.adopted ? { adopted: true } : {}),
+    ...(result.sameIdentityCandidates?.length ? { sameIdentityCandidates: result.sameIdentityCandidates.slice(0, 5) } : {}),
   };
 }
 

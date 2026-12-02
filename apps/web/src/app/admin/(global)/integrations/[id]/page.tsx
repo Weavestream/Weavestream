@@ -9,7 +9,7 @@ import type {
   IntegrationSyncHoldDto,
   IntegrationSyncRunDto,
 } from '@weavestream/shared';
-import { requireMe } from '../../../../../lib/server-api/auth';
+import { requireMe, type Me } from '../../../../../lib/server-api/auth';
 import {
   serverApiFetch,
   throwUnlessFound,
@@ -132,6 +132,8 @@ export default async function IntegrationDetailPage({
               runs={runs}
               driver={driver}
               canManageLayouts={hasCapability(me, 'LAYOUT_MANAGE')}
+              canManageCompanies={hasCapability(me, 'COMPANY_MANAGE')}
+              canMapOrganizations={canMapEveryCompany(me)}
               differenceCount={differencesRes?.data?.total ?? null}
               syncHoldCount={holds.length}
             />
@@ -140,4 +142,16 @@ export default async function IntegrationDetailPage({
       </PageBody>
     </>
   );
+}
+
+/**
+ * The rule the API applies to new mappings (`assertEveryCompany` write):
+ * full access to every company. A membership overrides the global level
+ * for its company, so one read-only membership rules it out.
+ */
+function canMapEveryCompany(me: Me): boolean {
+  if (me.role === 'SUPER_ADMIN') return true;
+  if (me.globalAccess !== 'FULL') return false;
+  const now = Date.now();
+  return !me.memberships.some((m) => m.role !== 'FULL' && (m.expiresAt === null || Date.parse(m.expiresAt) > now));
 }

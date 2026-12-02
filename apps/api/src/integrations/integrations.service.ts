@@ -287,10 +287,11 @@ export class IntegrationsService {
 
   async create(
     actor: AuthedUser,
-    input: CreateIntegrationInput,
+    request: CreateIntegrationInput,
     meta: AuditMeta,
   ): Promise<IntegrationDto> {
-    const descriptor = this.drivers.describe(input.driver);
+    const descriptor = this.drivers.describe(request.driver);
+    const input = this.withNormalizedConfig(request.driver, request);
     this.assertNoSecretForOAuth(descriptor, input.secret, false);
     this.validateDriverPayload(descriptor, input.config, input.secret);
     this.validateDriverConfiguration(input.driver, input.config, input.secret);
@@ -380,7 +381,7 @@ export class IntegrationsService {
   async update(
     actor: AuthedUser,
     id: string,
-    input: UpdateIntegrationInput,
+    request: UpdateIntegrationInput,
     meta: AuditMeta,
   ): Promise<IntegrationDto> {
     // The driver never changes, so this read only picks the descriptor;
@@ -391,6 +392,7 @@ export class IntegrationsService {
     });
     if (!existing) throw new NotFoundException(`Integration ${id} not found`);
     const descriptor = this.drivers.describe(existing.driver);
+    const input = this.withNormalizedConfig(existing.driver, request);
     this.assertNoSecretForOAuth(descriptor, input.secret, input.clearSecret === true);
 
     if (input.config) {
@@ -1644,6 +1646,25 @@ export class IntegrationsService {
     }
   }
 
+  /** The request with its config as the driver stores it; the request itself for drivers without that hook. */
+  private withNormalizedConfig<T extends { config?: Record<string, unknown> | null }>(driverKey: string, request: T): T {
+    if (!request.config || this.drivers.kindOf(driverKey) !== 'pull') return request;
+    const driver = this.drivers.get(driverKey);
+    return driver.normalizeConfig ? { ...request, config: driver.normalizeConfig(request.config) } : request;
+  }
+
+  /** True when the saved secret would go somewhere else (the driver's own comparison, or the bound origins). */
+  private secretDestinationChanged(
+    descriptor: DriverDescriptor,
+    before: Record<string, unknown>,
+    after: Record<string, unknown>,
+  ): boolean {
+    const driver = this.drivers.kindOf(descriptor.key) === 'pull' ? this.drivers.get(descriptor.key) : null;
+    if (!driver?.secretDestination) return secretBoundOriginsChanged(descriptor, before, after);
+    const previous = driver.secretDestination(before);
+    return previous === null || previous !== driver.secretDestination(after);
+  }
+
   private validateDriverConfiguration(
     driverKey: string,
     config: Record<string, unknown> | null | undefined,
@@ -1678,7 +1699,7 @@ export class IntegrationsService {
     if (
       !input.secret &&
       !input.clearSecret &&
-      secretBoundOriginsChanged(descriptor, savedConfig, effectiveConfig) &&
+      this.secretDestinationChanged(descriptor, savedConfig, effectiveConfig) &&
       // With no saved credential values there is nothing to send to the new host.
       Object.keys(readSavedSecret() ?? {}).length > 0
     ) {

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="HaloPSA">
+  <rect x="6" y="12" width="52" height="40" rx="6" stroke="#64748b" stroke-width="4"/>
+  <circle cx="23" cy="29" r="6" stroke="#64748b" stroke-width="4"/>
+  <path d="M13 44c2-5 6-7 10-7s8 2 10 7" stroke="#64748b" stroke-width="4" stroke-linecap="round"/>
+  <path d="M39 26h12M39 34h12M39 42h7" stroke="#64748b" stroke-width="4" stroke-linecap="round"/>
+</svg>

@@ -25,6 +25,39 @@ describe('safeNextPath', () => {
     expect(safeNextPath(raw)).toBeNull();
   });
 
+  it.each(['/admin/go/halo/client/1', '/admin/go/halo/user/42', '/admin/go/halo/client/123456789012'])('accepts the Halo link %s', (raw) => {
+    expect(safeNextPath(raw)).toBe(raw);
+  });
+
+  it.each([
+    'https://evil.example/admin/go/halo/client/1',
+    '//evil.example/admin/go/halo/client/1',
+    '/\\evil.example/admin/go/halo/client/1',
+    '///admin/go/halo/client/1',
+    '/admin/go/halo/client/1/../../../../evil',
+    '/admin/go/halo/client/..',
+    '/admin/go/halo/client/1?next=//evil.example',
+    '/admin/go/halo/client/1#x',
+    '/admin/go/halo/client/1/',
+    '/admin/go/halo/client/1\n',
+    '\n/admin/go/halo/client/1',
+    '/admin/go/halo/client/%31',
+    '/admin/go/halo/client/1%2f..',
+    '/admin/go/halo/client/abc',
+    '/admin/go/halo/client/-1',
+    '/admin/go/halo/client/1234567890123',
+    '/admin/go/halo/client/\u0661',
+    '/admin/go/halo/client/',
+    '/admin/go/halo/site/1',
+    '/admin/go/other/client/1',
+    '/admin/go//halo/client/1',
+    '/ADMIN/go/halo/client/1',
+    '/admin/go/halo/client\\1',
+    ' /admin/go/halo/client/1',
+  ])('rejects the Halo look-alike %j', (raw) => {
+    expect(safeNextPath(raw)).toBeNull();
+  });
+
   it('rejects non-strings', () => {
     expect(safeNextPath(undefined)).toBeNull();
     expect(safeNextPath(['/oauth/consent/' + UID])).toBeNull();

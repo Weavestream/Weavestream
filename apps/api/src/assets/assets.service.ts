@@ -22,6 +22,7 @@ import type {
   UserRole,
 } from '@weavestream/shared';
 import { ASSET_EXPORT_MAX_ROWS } from '@weavestream/shared';
+import { foldMatchValue, lockableMatchValue, tryLockIdentityAsset, tryLockIdentityKey } from './identity-lock.js';
 import { toCsv } from '../common/csv.js';
 import type { FieldType, IntegrationTargetProvenance } from '@weavestream/shared';
 import { readTargetProvenance } from '../integrations/reconstruction/integration-provenance.service.js';
@@ -157,7 +158,30 @@ export interface IntegrationAssetWriteInput {
    * the highest-priority one that provides a value owns a standard field;
    * a lower one only fills it when empty and otherwise reports a difference.
    */
-  priority?: { driver: string; order: readonly string[] };
+  priority?: {
+    driver: string;
+    order: readonly string[];
+    /**
+     * Per-field order (AssetField.id -> driver keys, highest first) for the
+     * standard facts some driver owns by default (`preferredFields`);
+     * fields not listed follow `order`.
+     */
+    fieldOrders?: Readonly<Record<string, readonly string[]>>;
+  };
+  /**
+   * Set when the resource declares an identity rule (the identity fact is
+   * the Entra object id). Decided again on every write, bound records
+   * included.
+   *   - Different ids on the two sides are a conflict: nothing is written.
+   *   - With `unverifiedFillsBlanksOnly`, a record that shares the asset
+   *     without proof (both sides hold the same id) only fills empty fields
+   *     and updates its own values.
+   */
+  identityGuard?: {
+    /** The layout field holding the fact; absent when it is not mapped. */
+    fieldId?: string;
+    unverifiedFillsBlanksOnly: boolean;
+  };
   fieldValues: Array<{
     targetFieldId: string;
     value: unknown;
@@ -205,14 +229,16 @@ function isEmptyFieldValue(value: unknown): boolean {
 
 /** Another integration's binding on the same asset, as the write policy sees it. */
 interface CoBinding {
-  /** Index in the priority order (lower wins); unknown drivers rank last. */
-  rank: number;
+  /** The bound integration's driver; its rank is read per field. */
+  driver: string;
   /** AssetField.id -> checksum of the value that integration last wrote. */
   checksums: Record<string, string>;
+  /** False for a blocked binding: its recorded values no longer prove anything. */
+  active: boolean;
 }
 
-function priorityRank(priority: IntegrationAssetWriteInput['priority'], driver: string): number {
-  const order = priority?.order ?? [];
+function priorityRank(priority: IntegrationAssetWriteInput['priority'], driver: string, fieldId?: string): number {
+  const order = (fieldId !== undefined ? priority?.fieldOrders?.[fieldId] : undefined) ?? priority?.order ?? [];
   const index = order.indexOf(driver);
   return index === -1 ? order.length : index;
 }
@@ -221,8 +247,89 @@ function providesValue(checksum: string | undefined): boolean {
   return checksum !== undefined && !EMPTY_FIELD_CHECKSUMS.has(checksum);
 }
 
-function foldMatchValue(value: string): string {
-  return value.trim().toLowerCase();
+/** The record's identity-fact value (folded), or null when it has none. */
+function identityValue(
+  input: Pick<IntegrationAssetWriteInput, 'identityGuard'>,
+  layout: LayoutWithFields,
+  values: Record<string, unknown>,
+): { field: AssetField; value: string } | null {
+  const field = input.identityGuard?.fieldId ? layout.fields.find((f) => f.id === input.identityGuard!.fieldId) : undefined;
+  const raw = field ? values[field.slug] : undefined;
+  return field && typeof raw === 'string' && raw.trim() ? { field, value: foldMatchValue(raw) } : null;
+}
+
+/** The stored id is one a person typed and the source agrees with it. */
+function claimedByPerson(
+  stored: unknown,
+  sourceValue: unknown,
+  previousChecksum: string | undefined,
+  storedChecksum: string,
+  otherCount: number,
+): boolean {
+  return (
+    otherCount === 0 && previousChecksum !== storedChecksum &&
+    typeof stored === 'string' && typeof sourceValue === 'string' && foldMatchValue(stored) === foldMatchValue(sourceValue)
+  );
+}
+
+/** Where a record stands towards the asset it shares (see `identityGuard`). */
+interface IdentityStanding {
+  /** The record's id differs from one the asset or another integration holds. */
+  conflict: boolean;
+  /** The record has an id, and nothing contradicts or lacks it on the other side. */
+  verified: boolean;
+  /** Fill-blanks-only applies: joined without proof. */
+  restricted: boolean;
+  /** Both this record and that integration hold the same id. */
+  verifiedWith: (other: CoBinding) => boolean;
+}
+
+/**
+ * The stored id alone never proves a match: a joining record may have
+ * written it. Proof is another integration that recorded the same id, or a
+ * stored id this integration did not write (a person, or the owner).
+ */
+function identityStanding(
+  input: IntegrationAssetWriteInput,
+  layout: LayoutWithFields,
+  values: Record<string, unknown>,
+  target: (Asset & { fieldValues: AssetFieldValue[] }) | null,
+  claimed: boolean,
+  others: CoBinding[],
+): IdentityStanding {
+  const guard = input.identityGuard;
+  if (!guard) return { conflict: false, verified: false, restricted: false, verifiedWith: () => false };
+  const incoming = identityValue(input, layout, values);
+  const ownChecksum = incoming ? assetFieldChecksum(values[incoming.field.slug]) : null;
+  const verifiedWith = (other: CoBinding) =>
+    incoming !== null && other.active && other.checksums[incoming.field.id] === ownChecksum;
+  if (!target) return { conflict: false, verified: false, restricted: false, verifiedWith };
+
+  const joined =
+    claimed ||
+    input.keepTargetName === true ||
+    (target.externalSource !== null &&
+      target.externalSource !== (input.externalSource ?? null) &&
+      target.externalSource !== legacyIntegrationExternalSource(input));
+  let conflict = false;
+  let verified = false;
+  if (incoming) {
+    const otherIds = others
+      .filter((other) => other.active)
+      .map((other) => other.checksums[incoming.field.id])
+      .filter(providesValue);
+    const raw = target.fieldValues.find((v) => v.assetFieldId === incoming.field.id)?.value;
+    const stored = typeof raw === 'string' && raw.trim() ? foldMatchValue(raw) : null;
+    const storedIsOwn = input.previousFieldChecksums[incoming.field.id] === assetFieldChecksum(raw);
+    // A bound record under the usual precedence answers to other
+    // integrations only: a hand-edited id follows the sync direction.
+    const answersToStored = claimed || (joined && guard.unverifiedFillsBlanksOnly);
+    conflict =
+      otherIds.some((id) => id !== ownChecksum) ||
+      (answersToStored && stored !== null && stored !== incoming.value && !storedIsOwn);
+    verified = !conflict && (otherIds.includes(ownChecksum!) || (stored === incoming.value && !storedIsOwn));
+  }
+  return { conflict, verified, restricted: guard.unverifiedFillsBlanksOnly && joined && !verified, verifiedWith };
 }
 
 function legacyIntegrationExternalSource(
@@ -288,6 +395,12 @@ export interface IntegrationAssetWriteResult {
   fieldDiffs?: Record<string, IntegrationFieldDiff>;
   /** This write adopted an operator-created asset (match-first). */
   adopted?: boolean;
+  /**
+   * A created asset whose identity fact (`identityGuard`) equals
+   * that of these existing assets: probably the same person under another
+   * email. A suggestion for the run viewer only; nothing was merged.
+   */
+  sameIdentityCandidates?: string[];
   gap?: {
     kind: 'missing_dependency' | 'validation' | 'ambiguous' | 'synchronization_error';
     message: string;
@@ -1847,6 +1960,30 @@ export class AssetsService {
       input.tx ? callback(input.tx) : this.prisma.$transaction(callback);
     const readClient = input.tx ?? this.prisma;
     const { layout, fieldById, directionByFieldId, writableBySlug, normalizedForMatch } = prepared;
+    const guardTx = input.identityGuard && !input.dryRun ? input.tx : undefined;
+    const lockBusy = (targetId = '') =>
+      // Rolls the page back: a binding must not be marked blocked for this,
+      // because only an active one proves its object id to the others.
+      integrationAssetBlocked(
+        input.companyId,
+        'synchronization_error',
+        'Another integration is writing one of these assets right now. Nothing was written; the next sync reads this page again.',
+        'identity_lock_busy',
+        targetId,
+      );
+    if (guardTx) {
+      // Before matching: whoever creates or joins an asset for this match
+      // value holds its lock, so the match below sees what they committed.
+      const keys = input.matchKeyFieldIds.flatMap((fieldId) => {
+        const value = lockableMatchValue(normalizedForMatch[fieldById.get(fieldId)!.slug]);
+        return value === null ? [] : [{ fieldId, value }];
+      });
+      for (const { fieldId, value } of keys) {
+        const lock = await tryLockIdentityKey(guardTx, input.companyId, fieldId, value);
+        if (lock === 'busy') return lockBusy(input.existingTargetId ?? '');
+        if (lock === 'acquired') input.matchFirstIndexes?.clear();
+      }
+    }
     const resolution = await this.resolveIntegrationAssetTarget(
       input,
       layout,
@@ -1872,6 +2009,9 @@ export class AssetsService {
     const target = resolution.target;
     const claimed = resolution.claimed === true;
     const coBound = resolution.coBound === true;
+    const sameIdentityCandidates = !target
+      ? await this.sameIdentityAssets(input, layout, normalizedForMatch, readClient)
+      : [];
     if (input.existingTargetId && !target) {
       return integrationAssetBlocked(
         input.companyId,
@@ -1887,6 +2027,30 @@ export class AssetsService {
     if (target && target.assetLayoutId !== input.assetLayoutId) {
       return integrationAssetBlocked(input.companyId, 'validation', 'The bound asset uses a different layout.', 'target_layout_mismatch', target.id);
     }
+    if (target && guardTx) {
+      // Everything below compares identities: only under the asset's identity
+      // lock, and only from what is committed once it is held.
+      if ((await tryLockIdentityAsset(guardTx, target.id)) === 'busy') return lockBusy(target.id);
+      const fresh = await readClient.asset.findUnique({ where: { id: target.id }, select: { updatedAt: true } });
+      if (fresh?.updatedAt.getTime() !== target.updatedAt.getTime()) return 'revision_conflict';
+    }
+    // Other integrations bound to the same asset (standard-field resources
+    // only): the priority order decides who owns each field.
+    const others = input.recordFieldDiffs === true && target
+      ? await this.coBindings(input, target.id, readClient)
+      : [];
+    const identity = identityStanding(input, layout, normalizedForMatch, target, claimed, others);
+    if (target && identity.conflict) {
+      return integrationAssetBlocked(
+        input.companyId,
+        'ambiguous',
+        'This record shares its key with an asset that belongs to a different directory account (the Entra object ids differ). Nothing was written; correct the id in the source, or link this record manually if it is the same person.',
+        'identity_conflict',
+        target.id,
+      );
+    }
+    const guardFieldId = input.identityGuard?.fieldId;
+    const fillsBlanksOnly = input.identityGuard?.unverifiedFillsBlanksOnly === true;
 
     const normalized = this.validateValues(
       layout,
@@ -1904,12 +2068,7 @@ export class AssetsService {
     // field newly mapped onto it has no baseline of its own, but the value
     // it holds was put there by a person, not by this integration.
     const establishedBinding = input.recordFieldDiffs === true && !!input.existingTargetId;
-    // Other integrations bound to the same asset (standard-field resources
-    // only): the priority order decides who owns each field.
-    const others = input.recordFieldDiffs === true && target
-      ? await this.coBindings(input, target.id, readClient)
-      : [];
-    const ownRank = priorityRank(input.priority, input.priority?.driver ?? '');
+    const ownDriver = input.priority?.driver ?? '';
     for (const [fieldId, entry] of directionByFieldId) {
       const field = fieldById.get(fieldId)!;
       const stored = existingValues[field.slug];
@@ -1935,6 +2094,32 @@ export class AssetsService {
         if (sourceFingerprint === storedChecksum) fieldChecksums[fieldId] = storedChecksum;
         else fieldDiffs[fieldId] = { sourceValue, sourceFingerprint, localFingerprint: storedChecksum };
       };
+      if (fillsBlanksOnly && fieldId === guardFieldId && target) {
+        // Not the source's to write: on an asset it joined, an unverified record
+        // must not plant the id others would later be checked against, and an id
+        // a person typed stays theirs, so it keeps proving the match.
+        if (identity.restricted || claimedByPerson(stored, sourceValue, previousChecksum, storedChecksum, others.length)) continue;
+      }
+      if (identity.restricted) {
+        const ownValue =
+          providesValue(previousChecksum) &&
+          previousChecksum === storedChecksum &&
+          !others.some((other) => other.checksums[fieldId] === storedChecksum);
+        const kept = input.keptLocal?.[fieldId] === sourceFingerprint;
+        if (isEmptyFieldValue(stored) ? isEmptyFieldValue(sourceValue) : !ownValue || (kept && entry.syncDirection === 'preserve_manual')) {
+          keepBaseline();
+          // Equal values (or a key that differs only in case) are no
+          // difference, and never become this source's own.
+          const same = typeof stored === 'string' && typeof sourceValue === 'string'
+            ? foldMatchValue(stored) === foldMatchValue(sourceValue)
+            : sourceFingerprint === storedChecksum;
+          if (!same) reportDifference();
+          continue;
+        }
+        valuesToWrite[field.slug] = sourceValue;
+        fieldChecksums[fieldId] = sourceFingerprint;
+        continue;
+      }
       if (others.length > 0) {
         const providers = others.filter((other) => providesValue(other.checksums[fieldId]));
         // An empty source value never clears what another integration put there.
@@ -1944,7 +2129,17 @@ export class AssetsService {
         }
         // A higher-priority integration provides this field: this one only
         // fills it while empty, and otherwise records a difference.
-        if (!storedEmpty && providers.some((other) => other.rank < ownRank)) {
+        // `preferredFields` counts only between verified records.
+        const outranks = (other: CoBinding): boolean => {
+          const byField = identity.verifiedWith(other) ? fieldId : undefined;
+          return priorityRank(input.priority, other.driver, byField) < priorityRank(input.priority, ownDriver, byField);
+        };
+        // The asset is this record's own, but it cannot prove it is the same
+        // person as the integration that joined: what that one wrote stays.
+        const othersUnproven =
+          fillsBlanksOnly && !identity.verified && previousChecksum !== storedChecksum &&
+          others.some((other) => other.checksums[fieldId] === storedChecksum);
+        if (!storedEmpty && (othersUnproven || providers.some(outranks))) {
           keepBaseline();
           reportDifference();
           continue;
@@ -1991,6 +2186,11 @@ export class AssetsService {
       if (!directionByFieldId.has(fieldId) && fieldById.has(fieldId) && fieldChecksums[fieldId] === undefined) {
         fieldChecksums[fieldId] = checksum;
       }
+    }
+    // A joined or shared asset: a record that does not prove its id must not
+    // count as proof for the other integrations, now or later.
+    if (guardFieldId && (identity.restricted || (others.length > 0 && !identityValue(input, layout, normalizedForMatch)))) {
+      delete fieldChecksums[guardFieldId];
     }
     await this.assertUniqueValues(
       layout,
@@ -2077,6 +2277,7 @@ export class AssetsService {
         fieldChecksums,
         ...(input.recordFieldDiffs ? { fieldDiffs } : {}),
         ...(claimed ? { adopted: true } : {}),
+        ...(sameIdentityCandidates.length > 0 ? { sameIdentityCandidates } : {}),
       };
     }
 
@@ -2324,6 +2525,7 @@ export class AssetsService {
       fieldChecksums,
       ...(input.recordFieldDiffs ? { fieldDiffs } : {}),
       ...(claimed ? { adopted: true } : {}),
+      ...(sameIdentityCandidates.length > 0 ? { sameIdentityCandidates } : {}),
     };
   }
 
@@ -3212,7 +3414,42 @@ export class AssetsService {
     return own === null;
   }
 
-  /** Bindings of OTHER integrations on the asset (live ones only), ranked. */
+  /**
+   * "Probably the same" candidates for a record about to create an asset:
+   * live assets of this company and layout whose identity fact equals the
+   * record's. Company-scoped like every match. Read-only; at most five.
+   */
+  private async sameIdentityAssets(
+    input: IntegrationAssetWriteInput,
+    layout: LayoutWithFields,
+    values: Record<string, unknown>,
+    client: Pick<Prisma.TransactionClient, 'asset'> | PrismaService,
+  ): Promise<string[]> {
+    const incoming = identityValue(input, layout, values);
+    if (!incoming) return [];
+    const rows = await client.asset.findMany({
+      where: {
+        companyId: input.companyId,
+        assetLayoutId: input.assetLayoutId,
+        archivedAt: null,
+        fieldValues: {
+          some: {
+            companyId: input.companyId,
+            assetFieldId: incoming.field.id,
+            OR: expandMatchValueVariants(incoming.field.fieldType, incoming.value).map((variant) => ({
+              value: { equals: variant as Prisma.InputJsonValue },
+            })),
+          },
+        },
+      },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+      take: 5,
+    });
+    return rows.map((r) => r.id);
+  }
+
+  /** Bindings of OTHER integrations on the asset (live ones only), with their driver. */
   private async coBindings(
     input: IntegrationAssetWriteInput,
     targetId: string,
@@ -3227,6 +3464,7 @@ export class AssetsService {
         companyMapping: { integrationId: { not: input.integrationId } },
       },
       select: {
+        state: true,
         lastSyncedFieldChecksums: true,
         companyMapping: { select: { integration: { select: { driver: true } } } },
       },
@@ -3234,8 +3472,9 @@ export class AssetsService {
       // bounded by the integrations bound to this one asset.
     });
     return rows.map((row) => ({
-      rank: priorityRank(input.priority, row.companyMapping.integration.driver),
+      driver: row.companyMapping.integration.driver,
       checksums: (row.lastSyncedFieldChecksums ?? {}) as Record<string, string>,
+      active: row.state === 'active',
     }));
   }
 

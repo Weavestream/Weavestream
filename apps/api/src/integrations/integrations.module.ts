@@ -19,6 +19,9 @@ import {
 import { IntegrationDifferencesService } from './integration-differences.service.js';
 import { IntegrationPriorityController } from './integration-priority.controller.js';
 import { IntegrationPriorityService } from './integration-priority.service.js';
+import { IntegrationCompanyMatchingController, IntegrationResolveController } from './integration-company-matching.controller.js';
+import { IntegrationCompanyMatchingService } from './company-matching.service.js';
+import { IntegrationResolveService } from './integration-resolve.service.js';
 
 /**
  * Phase 11 — universal integration framework module (API side).
@@ -43,6 +46,8 @@ import { IntegrationPriorityService } from './integration-priority.service.js';
     IntegrationDifferencesController,
     AssetIntegrationDifferencesController,
     IntegrationPriorityController,
+    IntegrationCompanyMatchingController,
+    IntegrationResolveController,
   ],
   providers: [
     IntegrationSyncQueueRegistrar,
@@ -50,6 +55,8 @@ import { IntegrationPriorityService } from './integration-priority.service.js';
     IntegrationMatchFieldService,
     IntegrationDifferencesService,
     IntegrationPriorityService,
+    IntegrationCompanyMatchingService,
+    IntegrationResolveService,
   ],
   exports: [IntegrationsCoreModule],
 })

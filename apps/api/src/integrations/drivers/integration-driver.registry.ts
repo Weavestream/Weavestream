@@ -11,6 +11,7 @@ import { GoogleWorkspaceDriver } from './google-workspace/google-workspace.drive
 import { LevelDriver } from './level/level.driver.js';
 import { Microsoft365Driver } from './microsoft-365/microsoft-365.driver.js';
 import { CustomApiDriver } from './custom-api/custom-api.driver.js';
+import { HaloPsaDriver } from './halopsa/halopsa.driver.js';
 
 /**
  * Phase 11 — global registry of every available integration driver.
@@ -45,6 +46,7 @@ export class IntegrationDriverRegistry {
       new LevelDriver(),
       new Microsoft365Driver(),
       new CustomApiDriver(),
+      new HaloPsaDriver(),
     ];
     const securityDrivers: CloudflareDriver[] = [new CloudflareDriver(new CloudflareApiClient())];
 
