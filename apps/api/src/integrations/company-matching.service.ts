@@ -161,18 +161,14 @@ export class IntegrationCompanyMatchingService {
   /**
    * The suggestions as `suggest` would make them now: every unmapped
    * organization (a shared top-level name stays shared), today's companies
-   * and mappings, and the email domains when a suggestion read already holds
-   * them. A write never reads the domains itself.
+   * and mappings, and the email domains when `domains` is given.
    */
   private async todaysSuggestions(
-    integrationId: string,
-    ctx: IntegrationContext,
     orgs: ReadonlyMap<string, SourceOrgDto>,
     mapped: ReadonlySet<string>,
     occupied: ReadonlySet<string>,
+    domains: Map<string, string[]> | null,
   ): Promise<CompanyMatchSuggestionsDto> {
-    const read = this.factsCache.get(cacheKey(integrationId, ctx));
-    const domains = read && read.readAt !== null ? (await read.value).domains : null;
     return buildSuggestions([...orgs.values()].filter((o) => !mapped.has(o.externalId)), await this.candidateCompanies(), domains, occupied);
   }
 
@@ -213,7 +209,8 @@ export class IntegrationCompanyMatchingService {
     // or a second company of the same name added, since the suggestions were
     // shown makes it a match to review.
     const exact = input.mappings.some((m) => m.exclusive === true)
-      ? exactPairs(await this.todaysSuggestions(integrationId, ctx, orgs, mapped, occupied))
+      // Exact is the name tier only: no domains needed.
+      ? exactPairs(await this.todaysSuggestions(orgs, mapped, occupied, null))
       : new Set<string>();
     const result: BulkMappingResultDto = { created: 0, createdOrgIds: [], skipped: [] };
     for (const row of input.mappings) {
@@ -280,7 +277,10 @@ export class IntegrationCompanyMatchingService {
     // "No matching company" is decided again from today's companies, by the
     // rules of the suggestions: one created or renamed since they loaded is
     // reviewed, not duplicated. Names created by this request count too.
-    const nowMatched = new Set((await this.todaysSuggestions(integrationId, ctx, orgs, mapped, occupied)).suggestions.map((s) => s.externalOrgId));
+    // The same domain evidence as the suggestions: one read shared by a
+    // series of requests, made here when this process has none.
+    const { domains } = await cached(this.factsCache, cacheKey(integrationId, ctx), WRITE_MAX_AGE_MS, () => this.readSource(integrationId, driver, ctx));
+    const nowMatched = new Set((await this.todaysSuggestions(orgs, mapped, occupied, domains)).suggestions.map((s) => s.externalOrgId));
     const createdNames = new Set<string>();
     const result: BulkMappingResultDto = { created: 0, createdOrgIds: [], skipped: [] };
     for (const [index, externalOrgId] of input.externalOrgIds.entries()) {

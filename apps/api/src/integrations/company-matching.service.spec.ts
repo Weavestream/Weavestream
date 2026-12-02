@@ -194,11 +194,11 @@ describe('IntegrationCompanyMatchingService', () => {
     for (const s of r.skipped) expect(s.reason).toContain('rate limiting');
   });
 
-  it('lists the source organizations once for a whole series of requests, and reads no domains for them', async () => {
+  it('reads the source once for a whole series of requests, and the domains only for creating companies', async () => {
     const { service, reads } = setup({ domains: new Map(), companies: [] });
     for (const id of ['1', '2']) await service.createFromSource(admin, 'int', { externalOrgIds: [id], confirm: true }, meta);
     await service.bulkCreate(admin, 'int', { mappings: [{ externalOrgId: '3', companyId: 'a' }] }, meta);
-    expect(reads).toEqual({ orgs: 1, domains: 0 });
+    expect(reads).toEqual({ orgs: 1, domains: 1 });
   });
 
   it('refuses a driver that did not opt in to match suggestions, before reading the source', async () => {
@@ -244,7 +244,7 @@ describe('IntegrationCompanyMatchingService', () => {
     await expect(one.service.createFromSource(admin, 'int', { externalOrgIds: ['5'], confirm: true }, meta)).resolves.toMatchObject({ createdOrgIds: ['5'] });
 
     const byDomain = setup({ orgs: [org('7', 'Seventh')], companies: [company('d', 'Other Name', 'https://seventh.example')], domains: new Map([['7', ['seventh.example']]]) });
-    await byDomain.service.suggest(admin, 'int');
+    // No suggestion read on this process: the create reads the domains itself.
     const r = await byDomain.service.createFromSource(admin, 'int', { externalOrgIds: ['7'], confirm: true }, meta);
     expect(r).toMatchObject({ created: 0, skipped: [{ externalOrgId: '7', reason: expect.stringContaining('now matches') }] });
   });
