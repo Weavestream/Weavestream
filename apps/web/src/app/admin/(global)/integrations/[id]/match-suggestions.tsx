@@ -17,6 +17,7 @@ type UnmatchedRow = { id: string; name: string };
 const MAPPINGS_PER_REQUEST = 500;
 /** Small on purpose: each company takes a source read, and a failure loses at most one answer. */
 const COMPANIES_PER_REQUEST = 25;
+const UNREACHABLE = 'Could not reach Weavestream. Check the connection and try again.';
 
 /** A one-to-one match on the organization's own name: safe to accept in one press. */
 const isExact = (row: SuggestionRow) => row.tier === 'name' && !row.ambiguous;
@@ -64,8 +65,13 @@ export function MatchSuggestions({
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const res = await apiFetch<CompanyMatchSuggestionsDto>(`/admin/integrations/${integrationId}/mapping-suggestions`);
+      // apiFetch rethrows network failures: shown, never a stuck "Reading".
+      const res = await apiFetch<CompanyMatchSuggestionsDto>(`/admin/integrations/${integrationId}/mapping-suggestions`).catch(() => null);
       if (cancelled) return;
+      if (!res) {
+        setError(UNREACHABLE);
+        return;
+      }
       if (!res.ok || !res.data) {
         setError(failureText(res, 'Could not load suggestions.'));
         return;
@@ -125,11 +131,16 @@ export function MatchSuggestions({
         if (failed !== null) missed.push(...orgIds.map((externalOrgId) => ({ externalOrgId, reason: failed! })));
         continue;
       }
+      // A network failure stops here like a refused batch: what the batches
+      // before it saved is still reported.
       const res = await apiFetch<BulkMappingResultDto>(`/admin/integrations/${integrationId}/${path}`, {
         method: 'POST',
         body: JSON.stringify(body),
-      });
-      if (res.ok && res.data) {
+      }).catch(() => null);
+      if (!res) {
+        failed = UNREACHABLE;
+        missed.push(...orgIds.map((externalOrgId) => ({ externalOrgId, reason: UNREACHABLE })));
+      } else if (res.ok && res.data) {
         for (const id of res.data.createdOrgIds) saved.add(id);
         missed.push(...res.data.skipped);
       } else if (res.stepUpCancelled) {

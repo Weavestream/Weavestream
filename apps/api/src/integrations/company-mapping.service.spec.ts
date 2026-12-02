@@ -14,7 +14,7 @@ describe('IntegrationCompanyMappingService', () => {
     company: { name: 'Company A' },
   };
 
-  function setup(opts: { memberOf?: string[]; companyManage?: boolean; companyTaken?: boolean; readonlyMemberships?: number } = {}) {
+  function setup(opts: { memberOf?: string[]; companyManage?: boolean; companyWrite?: boolean; companyTaken?: boolean; readonlyMemberships?: number } = {}) {
     const prisma = {
       membership: {
         findMany: jest.fn().mockResolvedValue((opts.memberOf ?? []).map((companyId) => ({ companyId }))),
@@ -33,7 +33,7 @@ describe('IntegrationCompanyMappingService', () => {
       $transaction: async (cb: (tx: unknown) => unknown) => cb(prisma),
     };
     const audit = { log: jest.fn(), logChange: jest.fn(), logWithClient: jest.fn() };
-    const permissions = { can: jest.fn(async () => ({ allowed: opts.companyManage ?? true })) };
+    const permissions = { can: jest.fn(async (_actor: unknown, action: string) => ({ allowed: action === 'company.manage' ? (opts.companyManage ?? true) : (opts.companyWrite ?? true) })) };
     return {
       permissions,
       service: new IntegrationCompanyMappingService(prisma as never, audit as never, permissions as never),
@@ -146,6 +146,14 @@ describe('IntegrationCompanyMappingService', () => {
       expect(prisma.integrationCompanyMapping.updateMany).toHaveBeenCalledTimes(1);
     });
 
+    it('refuses to change or delete the mapping of a company the actor may only read', async () => {
+      const { service, prisma, permissions } = setup({ memberOf: ['company-a'], companyWrite: false });
+      await expect(service.update(limited, 'integration', 'mapping', { enabled: false }, meta)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.delete(limited, 'integration', 'mapping', meta)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(permissions.can).toHaveBeenCalledWith(limited, 'asset.write', { companyId: 'company-a' });
+      expect(prisma.integrationCompanyMapping.updateMany).not.toHaveBeenCalled();
+    });
+
     it('hides, and refuses to change or delete, a mapping of a company outside the scope', async () => {
       const { service, prisma } = setup({ memberOf: ['company-b'] });
       await expect(service.update(limited, 'integration', 'mapping', { enabled: false }, meta)).rejects.toBeInstanceOf(NotFoundException);
@@ -204,7 +212,7 @@ describe('IntegrationCompanyMappingService', () => {
     it('does not ask for it when the setting does not change', async () => {
       const { service, prisma, permissions } = setup({ memberOf: ['company-a'], companyManage: false });
       await service.update(limited, 'integration', 'mapping', { enabled: false, profileFillEnabled: false }, meta);
-      expect(permissions.can).not.toHaveBeenCalled();
+      expect(permissions.can).not.toHaveBeenCalledWith(expect.anything(), 'company.manage', expect.anything());
       expect(prisma.integrationCompanyMapping.updateMany).toHaveBeenCalledTimes(1);
       // An unchanged value is not written, so it cannot undo an opt-out saved meanwhile.
       expect(prisma.integrationCompanyMapping.updateMany.mock.calls[0]![0].data.profileFillEnabled).toBeUndefined();

@@ -324,6 +324,8 @@ async function activeClients(ctx: IntegrationContext): Promise<SourceOrgDto[]> {
   const clients = await listAll<HaloClient>(ctx, '/Client', 'clients', {});
   const orgs: SourceOrgDto[] = [];
   for (const c of clients) {
+    // A row that is no record is skipped, never a failed list (tolerant consumer).
+    if (!isRecord(c)) continue;
     const id = haloId(c.id);
     if (!id || c.inactive === true) continue;
     // A label that looks like a credential is never shown, matched on or stored.
@@ -556,6 +558,7 @@ export class HaloPsaDriver implements IntegrationDriver {
     }
     const byClient = new Map<string, Set<string>>();
     for (const u of users) {
+      if (!isRecord(u)) continue;
       const client = haloId(u.client_id);
       if (!client || u.inactive === true) continue;
       for (const email of [u.emailaddress, u.email2, u.email3]) {
@@ -633,7 +636,10 @@ export class HaloPsaDriver implements IntegrationDriver {
         if (updated && updated <= snapshotAt && (!highWater || updated > highWater)) highWater = updated;
       }
       const detail = (id: string) => runCached(ctx, snapshotAt, `user:${org}:${id}`, () => this.userDetail(ctx, id));
-      if (resourceKey === 'users' && email === 'undecided' && users.length > 0) email = await this.emailMode(users, detail);
+      // What the probe read stays true whichever mode it picks: a probed user
+      // Halo says is gone or another client's is not written from the list.
+      const probed = new Map<string, 'foreign' | 'gone'>();
+      if (resourceKey === 'users' && email === 'undecided' && users.length > 0) email = await this.emailMode(users, detail, probed);
       const changed = since
         ? users.filter((u) => {
             const updated = haloTimestamp(u.lastupdate);
@@ -654,9 +660,10 @@ export class HaloPsaDriver implements IntegrationDriver {
           if (full === 'foreign') foreign += 1;
           else if (full) read.push({ ...u, ...full });
         }
-        records = this.userRecords(read, 'detail');
+        records = this.userRecords(read, 'detail', snapshotAt);
       } else {
-        records = this.userRecords(changed, 'list');
+        foreign += changed.filter((u) => probed.get(haloId(u.id)!) === 'foreign').length;
+        records = this.userRecords(changed.filter((u) => !probed.has(haloId(u.id)!)), 'list', snapshotAt);
       }
     }
 
@@ -708,11 +715,17 @@ export class HaloPsaDriver implements IntegrationDriver {
   }
 
   /** Decides once per run where primary emails come from (see the file comment). */
-  private async emailMode(users: HaloUser[], detail: (id: string) => Promise<HaloUser | 'foreign' | null>): Promise<EmailMode> {
+  private async emailMode(
+    users: HaloUser[],
+    detail: (id: string) => Promise<HaloUser | 'foreign' | null>,
+    probed: Map<string, 'foreign' | 'gone'>,
+  ): Promise<EmailMode> {
     if (users.some((u) => Object.hasOwn(u, 'emailaddress'))) return 'list';
     for (const u of users.slice(0, EMAIL_PROBES)) {
-      const full = await detail(haloId(u.id)!);
-      if (full && full !== 'foreign' && normalizeEmail(full.emailaddress)) return { details: 0 };
+      const id = haloId(u.id)!;
+      const full = await detail(id);
+      if (full === null || full === 'foreign') probed.set(id, full === null ? 'gone' : 'foreign');
+      else if (normalizeEmail(full.emailaddress)) return { details: 0 };
     }
     return 'list';
   }
@@ -730,9 +743,13 @@ export class HaloPsaDriver implements IntegrationDriver {
     }
   }
 
-  private userRecords(users: HaloUser[], emailSource: 'list' | 'detail'): LegacyDriverRecord[] {
+  private userRecords(users: HaloUser[], emailSource: 'list' | 'detail', snapshotAt: string): LegacyDriverRecord[] {
     return users.map((u) => {
       const id = haloId(u.id)!;
+      // A time past the snapshot (Halo's clock ahead of ours) is not carried:
+      // the runner may keep a record's time as the checkpoint, and a
+      // checkpoint past the next snapshot would fail every run until then.
+      const updated = haloTimestamp(u.lastupdate);
       const email = normalizeEmail(u.emailaddress);
       const name = userDisplayName(u) ?? email ?? `Halo user ${id}`;
       return {
@@ -742,7 +759,7 @@ export class HaloPsaDriver implements IntegrationDriver {
         // by its Halo id inside this company, never by key across companies.
         fields: { name, email: email ?? null, ...userStandardFields(u) },
         section: buildUserSection(u, email ? emailSource : 'none'),
-        updatedAt: haloTimestamp(u.lastupdate),
+        updatedAt: updated && updated <= snapshotAt ? updated : null,
       };
     });
   }

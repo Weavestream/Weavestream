@@ -324,6 +324,15 @@ describe('listSourceOrgs', () => {
     ]);
   });
 
+  it('skips a row that is no record, in the client list and in the domain read', async () => {
+    installFetchTable(table({
+      [`${API}/Client?`]: { body: { record_count: 2, clients: [null, { id: 303, name: 'Kept' }] } },
+      [`${API}/Users?`]: { body: { record_count: 2, users: [null, { id: 1, client_id: 303, emailaddress: 'a@kept.example' }] } },
+    }));
+    await expect(driver.listSourceOrgs(makeCtx())).resolves.toEqual([{ externalId: '303', name: 'Kept', hint: null }]);
+    await expect(driver.listSourceOrgDomains(makeCtx())).resolves.toEqual(new Map([['303', ['kept.example']]]));
+  });
+
   it('walks every page', async () => {
     const calls = installFetchTable(table({
       [`${API}/Client?`]: (url) => {
@@ -499,6 +508,28 @@ describe('fetchRecords: users', () => {
     const updatedSince = '2026-11-20T00:00:00.000Z';
     const page = await driver.fetchRecords(fetchCtx(makeCtx(), 'users', { mode: 'incremental', updatedSince }), null);
     expect(page.sourceHighWater).toBe(updatedSince);
+  });
+
+  it('carries no record time past the snapshot (Halo clock ahead), so it never becomes the checkpoint', async () => {
+    installFetchTable(table({
+      [`${API}/Users?`]: { body: { record_count: 1, users: [{ id: 900, name: 'Ahead', client_id: 101, emailaddress: 'ahead@example.com', lastupdate: '2026-11-20T12:05:00' }] } },
+    }));
+    const page = await driver.fetchRecords(fetchCtx(makeCtx(), 'users', { mode: 'incremental', updatedSince: null }), null);
+    expect((page.records as LegacyDriverRecord[]).map((r) => [r.externalId, r.updatedAt])).toEqual([['900', null]]);
+    expect(page.sourceHighWater).toBeUndefined();
+  });
+
+  it('does not write from the list a user the email probe found gone or moved', async () => {
+    const listed = [501, 502, 503].map((id) => ({ id, name: `User ${id}`, client_id: 101, lastupdate: '2026-11-01T00:00:00' }));
+    installFetchTable(table({
+      [`${API}/Users?`]: { body: { record_count: 3, users: listed } },
+      [`${API}/Users/501`]: { status: 404, body: {} },
+      [`${API}/Users/502`]: { body: { id: 502, client_id: 202, emailaddress: '' } },
+      [`${API}/Users/503`]: { body: { id: 503, client_id: 101, emailaddress: '' } },
+    }));
+    const page = await driver.fetchRecords(fetchCtx(makeCtx(), 'users'), null);
+    expect((page.records as LegacyDriverRecord[]).map((r) => r.externalId)).toEqual(['503']);
+    expect(page.blockedInputs).toEqual([expect.objectContaining({ details: { reasonCode: 'halo_foreign_client', candidateCount: 1 } })]);
   });
 
   it('a malformed cursor restarts from the first page', () => {

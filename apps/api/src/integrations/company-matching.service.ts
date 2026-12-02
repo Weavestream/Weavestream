@@ -158,6 +158,24 @@ export class IntegrationCompanyMatchingService {
     return cached(this.factsCache, cacheKey(integrationId, ctx), SUGGEST_MAX_AGE_MS, () => this.readSource(integrationId, driver, ctx));
   }
 
+  /**
+   * The suggestions as `suggest` would make them now: every unmapped
+   * organization (a shared top-level name stays shared), today's companies
+   * and mappings, and the email domains when a suggestion read already holds
+   * them. A write never reads the domains itself.
+   */
+  private async todaysSuggestions(
+    integrationId: string,
+    ctx: IntegrationContext,
+    orgs: ReadonlyMap<string, SourceOrgDto>,
+    mapped: ReadonlySet<string>,
+    occupied: ReadonlySet<string>,
+  ): Promise<CompanyMatchSuggestionsDto> {
+    const read = this.factsCache.get(cacheKey(integrationId, ctx));
+    const domains = read && read.readAt !== null ? (await read.value).domains : null;
+    return buildSuggestions([...orgs.values()].filter((o) => !mapped.has(o.externalId)), await this.candidateCompanies(), domains, occupied);
+  }
+
   /** The source's organizations. A series of writes shares one read (`WRITE_MAX_AGE_MS`). */
   private sourceOrgs(integrationId: string, driver: IntegrationDriver, ctx: IntegrationContext, maxAgeMs: number): Promise<SourceOrgDto[]> {
     return cached(this.orgsCache, cacheKey(integrationId, ctx), maxAgeMs, async () => {
@@ -195,7 +213,7 @@ export class IntegrationCompanyMatchingService {
     // or a second company of the same name added, since the suggestions were
     // shown makes it a match to review.
     const exact = input.mappings.some((m) => m.exclusive === true)
-      ? exactPairs(buildSuggestions([...orgs.values()].filter((o) => !mapped.has(o.externalId)), await this.candidateCompanies(), null, occupied))
+      ? exactPairs(await this.todaysSuggestions(integrationId, ctx, orgs, mapped, occupied))
       : new Set<string>();
     const result: BulkMappingResultDto = { created: 0, createdOrgIds: [], skipped: [] };
     for (const row of input.mappings) {
@@ -258,12 +276,11 @@ export class IntegrationCompanyMatchingService {
     await assertEveryCompany(this.prisma, actor, 'write');
     const { driver, ctx } = await this.context(integrationId);
     const orgs = new Map((await this.sourceOrgs(integrationId, driver, ctx, WRITE_MAX_AGE_MS)).map((o) => [o.externalId, o]));
-    const mapped = await this.mappedOrgIds(integrationId);
-    // "No matching company" is decided again from today's companies: one
-    // created or renamed since the suggestions loaded is reviewed, not
-    // duplicated. Names created by this request count too.
-    const requested = input.externalOrgIds.map((id) => orgs.get(id)).filter((o): o is SourceOrgDto => !!o);
-    const nowMatched = new Set(buildSuggestions(requested, await this.candidateCompanies(), null).suggestions.map((s) => s.externalOrgId));
+    const { orgIds: mapped, companyIds: occupied } = await this.mappingsOf(integrationId);
+    // "No matching company" is decided again from today's companies, by the
+    // rules of the suggestions: one created or renamed since they loaded is
+    // reviewed, not duplicated. Names created by this request count too.
+    const nowMatched = new Set((await this.todaysSuggestions(integrationId, ctx, orgs, mapped, occupied)).suggestions.map((s) => s.externalOrgId));
     const createdNames = new Set<string>();
     const result: BulkMappingResultDto = { created: 0, createdOrgIds: [], skipped: [] };
     for (const [index, externalOrgId] of input.externalOrgIds.entries()) {
@@ -399,10 +416,6 @@ export class IntegrationCompanyMatchingService {
         correlationId: randomUUID(),
       },
     };
-  }
-
-  private async mappedOrgIds(integrationId: string): Promise<Set<string>> {
-    return (await this.mappingsOf(integrationId)).orgIds;
   }
 
   /**

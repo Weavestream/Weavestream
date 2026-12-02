@@ -263,6 +263,8 @@ describeIfDb('HaloPSA people, companies and profile fill (PostgreSQL)', () => {
   it('profile fill fills once, and leaves a field a person cleared empty', async () => {
     const w = await seed();
     const side = w.sides.get('halopsa')!;
+    // The fill is opt-in per mapping.
+    await prisma.integrationCompanyMapping.updateMany({ where: { id: side.mappingId, companyId: w.company.id }, data: { profileFillEnabled: true } });
     const service = new IntegrationCompanyProfileService(prisma as never, {} as never, registry, audit, { values: {} } as never);
     const apply = (phone: string) => service.apply(side.mappingId, w.company.id, side.integrationId, { phone, city: 'Example Town' }, w.actor.id);
     await expect(apply('+442079460000')).resolves.toEqual({ written: ['phone', 'city'], keptManual: [] });

@@ -237,6 +237,18 @@ describe('IntegrationCompanyMatchingService', () => {
     expect(created.map((c) => c.name)).toEqual(['Brand New Co']);
   });
 
+  it('judges "no matching company" by the rules of the suggestions: shared top-level names, and known domains', async () => {
+    const shared = [org('5', 'North Site', ['Group']), org('6', 'South Site', ['Group'])];
+    const one = setup({ orgs: shared, companies: [company('g', 'Group')] });
+    // Only one of the two is picked: the top-level name stays shared, so no match.
+    await expect(one.service.createFromSource(admin, 'int', { externalOrgIds: ['5'], confirm: true }, meta)).resolves.toMatchObject({ createdOrgIds: ['5'] });
+
+    const byDomain = setup({ orgs: [org('7', 'Seventh')], companies: [company('d', 'Other Name', 'https://seventh.example')], domains: new Map([['7', ['seventh.example']]]) });
+    await byDomain.service.suggest(admin, 'int');
+    const r = await byDomain.service.createFromSource(admin, 'int', { externalOrgIds: ['7'], confirm: true }, meta);
+    expect(r).toMatchObject({ created: 0, skipped: [{ externalOrgId: '7', reason: expect.stringContaining('now matches') }] });
+  });
+
   it('still creates the company by name when the profile cannot be read', async () => {
     const { service, created } = setup({ profile: 'fails' });
     await expect(service.createFromSource(admin, 'int', { externalOrgIds: ['3'], confirm: true }, meta)).resolves.toMatchObject({ created: 1 });

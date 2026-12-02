@@ -182,6 +182,7 @@ export class IntegrationCompanyMappingService {
     meta: AuditMeta,
   ): Promise<IntegrationCompanyMappingDto> {
     const existing = await this.loadMapping(actor, integrationId, mappingId);
+    await this.assertCompanyWrite(actor, existing.companyId);
 
     if (input.companyId && input.companyId !== existing.companyId) {
       throw new BadRequestException(
@@ -260,6 +261,7 @@ export class IntegrationCompanyMappingService {
     meta: AuditMeta,
   ): Promise<void> {
     const existing = await this.loadMapping(actor, integrationId, mappingId);
+    await this.assertCompanyWrite(actor, existing.companyId);
 
     const records = await this.prisma.integrationSyncRecord.findMany({
       where: { integrationCompanyMappingId: mappingId, companyId: existing.companyId },
@@ -362,6 +364,18 @@ export class IntegrationCompanyMappingService {
       );
     }
     return row;
+  }
+
+  /**
+   * A mapping writes synced data into its company (and deleting it unlinks
+   * that company's assets), so changing it takes write access there: a
+   * READONLY membership is in the read scope but may not change it.
+   */
+  private async assertCompanyWrite(actor: AuthedUser, companyId: string): Promise<void> {
+    const decision = await this.permissions.can(actor, 'asset.write', { companyId });
+    if (!decision.allowed) {
+      throw new ForbiddenException('Changing this mapping requires write access to the company.');
+    }
   }
 
   private async assertCompany(companyId: string): Promise<void> {

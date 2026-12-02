@@ -137,6 +137,29 @@ describe('MatchSuggestions', () => {
     expect(screen.queryByRole('checkbox', { name: 'Example Eight' })).toBeNull();
   });
 
+  it('shows a network failure instead of reading for ever, and keeps what a batch before it saved', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(<ToastProvider><MatchSuggestions integrationId="i1" driverLabel="HaloPSA" canCreateCompanies changedAction={changed} /></ToastProvider>);
+    expect(await screen.findByText(/Could not reach Weavestream/)).toBeInTheDocument();
+
+    setup(Array.from({ length: 30 }, (_, i) => ({ externalOrgId: `x${i}`, name: `Example ${i}` })));
+    const selectAll = await screen.findAllByRole('button', { name: 'Select all' });
+    fireEvent.click(selectAll[selectAll.length - 1]!);
+    const read = fetchMock.getMockImplementation()!;
+    let post = 0;
+    fetchMock.mockImplementation(async (path, init) => {
+      if (init?.method !== 'POST') return read(path, init);
+      post += 1;
+      if (post === 2) throw new TypeError('Failed to fetch');
+      const ids = (JSON.parse(String(init.body)) as { externalOrgIds: string[] }).externalOrgIds;
+      return { ok: true, status: 200, data: { created: ids.length, createdOrgIds: ids, skipped: [] } } as never;
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create companies (30)' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Create and map' }));
+    expect(await screen.findByRole('button', { name: 'Create companies (5)' })).toBeEnabled();
+    expect(changed).toHaveBeenCalled();
+  });
+
   it('shows the reason when suggestions cannot be read', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 502, data: null, problem: { detail: 'Could not reach the source.' } } as never);
     render(<ToastProvider><MatchSuggestions integrationId="i1" driverLabel="HaloPSA" canCreateCompanies changedAction={changed} /></ToastProvider>);

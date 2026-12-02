@@ -59,11 +59,17 @@ export function MappingDetailDialog({
   async function save() {
     setError(null);
     setPending(true);
+    // The fill setting is sent only when changed here, so saving another
+    // setting never undoes a change someone else made meanwhile.
     const res = await apiFetch(
       `/admin/integrations/${integration.id}/mappings/${mapping.id}`,
-      { method: 'PATCH', body: JSON.stringify({ enabled, ...(canFillProfile ? { profileFillEnabled: profileFill } : {}) }) },
-    );
+      { method: 'PATCH', body: JSON.stringify({ enabled, ...(canFillProfile && profileFill !== mapping.profileFillEnabled ? { profileFillEnabled: profileFill } : {}) }) },
+    ).catch(() => null);
     setPending(false);
+    if (!res) {
+      setError('Could not reach Weavestream. Check the connection and try again.');
+      return;
+    }
     if (!res.ok) {
       const message = problemMessage(res.problem) ?? 'Could not save mapping.';
       setError(message);

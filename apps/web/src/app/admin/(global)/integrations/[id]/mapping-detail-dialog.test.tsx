@@ -75,6 +75,23 @@ describe('MappingDetailDialog', () => {
     }));
   });
 
+  it('does not send the fill setting when only another setting changed', async () => {
+    apiFetch.mockResolvedValue({ ok: true, data: {} });
+    render(<MappingDetailDialog integration={integration} mapping={fillable} driver={{ label: 'HaloPSA', capabilities: { companyProfile: true } } as never} canManageCompanies closeAction={jest.fn()} changedAction={changedAction} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/admin/integrations/integration-1/mappings/mapping-1', {
+      method: 'PATCH', body: JSON.stringify({ enabled: true }),
+    }));
+  });
+
+  it('shows a network failure and frees the buttons', async () => {
+    apiFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+    render(<MappingDetailDialog integration={integration} mapping={fillable} closeAction={jest.fn()} changedAction={changedAction} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText(/Could not reach Weavestream/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+  });
+
   it('hides the profile fill from someone who may not manage companies, and never sends it', async () => {
     apiFetch.mockResolvedValue({ ok: true, data: {} });
     render(<MappingDetailDialog integration={integration} mapping={fillable} driver={{ label: 'HaloPSA', capabilities: { companyProfile: true } } as never} closeAction={jest.fn()} changedAction={changedAction} />);
