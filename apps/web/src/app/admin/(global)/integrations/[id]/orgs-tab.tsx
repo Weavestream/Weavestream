@@ -122,7 +122,7 @@ export function OrgsTab({
       {suggestLoaded && driver && (
         // Hidden, not unmounted: showing it again reads nothing again.
         <div style={{ display: suggestOpen ? 'block' : 'none' }}>
-          <MatchSuggestions integrationId={integration.id} driverLabel={driver.label} changedAction={() => router.refresh()} />
+          <MatchSuggestions integrationId={integration.id} driverLabel={driver.label} canCreateCompanies={canManageCompanies} changedAction={() => router.refresh()} />
         </div>
       )}
 

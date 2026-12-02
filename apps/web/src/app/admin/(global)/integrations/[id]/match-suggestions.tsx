@@ -42,10 +42,13 @@ function failureText(res: { status: number; problem?: unknown }, fallback: strin
 export function MatchSuggestions({
   integrationId,
   driverLabel,
+  canCreateCompanies,
   changedAction,
 }: {
   integrationId: string;
   driverLabel: string;
+  /** Creating companies takes permission to manage them (the API checks it too). */
+  canCreateCompanies: boolean;
   changedAction: () => void;
 }) {
   const toast = useToast();
@@ -193,7 +196,7 @@ export function MatchSuggestions({
     { id: 'reason', header: 'Why', render: why, sortValue: (r) => r.reason },
   ];
   const unmatchedColumns: DataColumn<UnmatchedRow>[] = [
-    { id: 'org', header: `${driverLabel} organization`, width: 320, render: pickNew, sortValue: (r) => r.name },
+    { id: 'org', header: `${driverLabel} organization`, width: 320, render: canCreateCompanies ? pickNew : (r) => r.name, sortValue: (r) => r.name },
   ];
   const bar = { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } as const;
 
@@ -233,14 +236,18 @@ export function MatchSuggestions({
         <>
           <div style={bar}>
             <strong style={{ fontSize: 13 }}>No matching company ({unmatched.length})</strong>
-            <Btn size="sm" disabled={pending} onClick={() => setPickedNew(new Set(pickedNew.size === unmatched.length ? [] : unmatched.map((u) => u.id)))}>
-              {pickedNew.size === unmatched.length ? 'Select none' : 'Select all'}
-            </Btn>
-            <Btn size="sm" disabled={pending || pickedNew.size === 0} onClick={() => setConfirming(true)}>
-              Create companies ({pickedNew.size})
-            </Btn>
+            {canCreateCompanies && (
+              <>
+                <Btn size="sm" disabled={pending} onClick={() => setPickedNew(new Set(pickedNew.size === unmatched.length ? [] : unmatched.map((u) => u.id)))}>
+                  {pickedNew.size === unmatched.length ? 'Select none' : 'Select all'}
+                </Btn>
+                <Btn size="sm" disabled={pending || pickedNew.size === 0} onClick={() => setConfirming(true)}>
+                  Create companies ({pickedNew.size})
+                </Btn>
+              </>
+            )}
           </div>
-          <DataTable columns={unmatchedColumns} rows={unmatched} renderMobileCard={pickNew} />
+          <DataTable columns={unmatchedColumns} rows={unmatched} renderMobileCard={canCreateCompanies ? pickNew : (row) => row.name} />
         </>
       )}
       {confirming && (

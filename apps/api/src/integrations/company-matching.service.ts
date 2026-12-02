@@ -266,7 +266,7 @@ export class IntegrationCompanyMatchingService {
         const row = await tx.company.create({ data: { id: companyId, name, slug, type: 'CLIENT', createdBy: actor.id, ...profile }, select: { id: true, name: true, slug: true } });
         await this.audit.logWithClient(tx, {
           actorId: actor.id,
-          action: 'company.create',
+          action: AUDIT_ACTIONS.company.create,
           entityType: 'Company',
           entityId: row.id,
           companyId: row.id,

@@ -156,4 +156,3 @@ export function peopleWorld({ Service, coBindSources, oidUnmapped = [], writeOpt
   }
   return { assets, records, lockKeys, sync, value, setValue };
 }
-

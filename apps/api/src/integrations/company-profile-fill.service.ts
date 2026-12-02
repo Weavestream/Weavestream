@@ -199,6 +199,8 @@ export class IntegrationCompanyProfileService {
           after: { ...after, integrationId, integrationCompanyMappingId: mappingId },
         });
       }
+      // A baseline changes only with a written column: a run that wrote none changes nothing.
+      if (result.written.length === 0) return;
       await tx.integrationCompanyMapping.updateMany({
         where: { id: mappingId, companyId },
         data: { profileFillChecksums: baselines as Prisma.InputJsonValue },

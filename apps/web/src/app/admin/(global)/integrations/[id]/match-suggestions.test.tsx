@@ -28,7 +28,7 @@ function setup(unmatched = [{ externalOrgId: '8', name: 'Example Eight' }, { ext
   fetchMock.mockImplementation(async (path, init) => init?.method === 'POST'
     ? { ok: true, status: 200, data: { created: 1, createdOrgIds: ['4'], skipped: [{ externalOrgId: '1', reason: 'Already mapped.' }] } } as never
     : { ok: true, status: 200, data: { suggestions: SUGGESTIONS, unmatched, domainTier: true } } as never);
-  return render(<ToastProvider><MatchSuggestions integrationId="i1" driverLabel="HaloPSA" changedAction={changed} /></ToastProvider>);
+  return render(<ToastProvider><MatchSuggestions integrationId="i1" driverLabel="HaloPSA" canCreateCompanies changedAction={changed} /></ToastProvider>);
 }
 const posts = () => fetchMock.mock.calls
   .filter(([, init]) => init?.method === 'POST')
@@ -122,16 +122,24 @@ describe('MatchSuggestions', () => {
 
   it('says so when Weavestream itself is throttling, and offers another try', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 429, data: null, problem: { status: 429, detail: 'ThrottlerException: Too Many Requests' } } as never);
-    render(<ToastProvider><MatchSuggestions integrationId="i1" driverLabel="HaloPSA" changedAction={changed} /></ToastProvider>);
+    render(<ToastProvider><MatchSuggestions integrationId="i1" driverLabel="HaloPSA" canCreateCompanies changedAction={changed} /></ToastProvider>);
     expect(await screen.findByText('Too many requests. Wait a minute, then try again.')).toBeInTheDocument();
     fetchMock.mockResolvedValue({ ok: true, status: 200, data: { suggestions: SUGGESTIONS, unmatched: [], domainTier: true } } as never);
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Accept all exact (1)')).toBeInTheDocument();
   });
 
+  it('lists unmatched organizations without the create controls when the user cannot manage companies', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, data: { suggestions: SUGGESTIONS, unmatched: [{ externalOrgId: '8', name: 'Example Eight' }], domainTier: true } } as never);
+    render(<ToastProvider><MatchSuggestions integrationId="i1" driverLabel="HaloPSA" canCreateCompanies={false} changedAction={changed} /></ToastProvider>);
+    expect(await screen.findByText('Example Eight')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Create companies/ })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'Example Eight' })).toBeNull();
+  });
+
   it('shows the reason when suggestions cannot be read', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 502, data: null, problem: { detail: 'Could not reach the source.' } } as never);
-    render(<ToastProvider><MatchSuggestions integrationId="i1" driverLabel="HaloPSA" changedAction={changed} /></ToastProvider>);
+    render(<ToastProvider><MatchSuggestions integrationId="i1" driverLabel="HaloPSA" canCreateCompanies changedAction={changed} /></ToastProvider>);
     expect(await screen.findByText('Could not reach the source.')).toBeInTheDocument();
   });
 });

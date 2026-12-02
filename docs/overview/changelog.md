@@ -19,6 +19,11 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 - **Google Workspace single sign-on guide.** [Set up Google Workspace single sign-on](/guides/sso-google-workspace/) walks through the Google Cloud and Weavestream settings step by step.
 - **The audit log says why a single sign-on token was refused.** An `auth.sso.login.failure` entry with the reason `invalid_token` now also has a `detail` code, such as `issuer`, `audience` or `signature`. It never holds values from the token.
 
+### Changed
+
+- **Organization mappings follow company access.** An operator with **Configure integrations** but access to only some companies now sees and edits only the mappings of those companies. Listing a source's organizations and adding a mapping need access to every company.
+- **Microsoft 365 users can carry the Entra object ID.** Map it in the People layout to guard matches by email: a person whose stored Entra object ID differs is reported as an identity conflict and is not written.
+
 ### Fixed
 
 - **The single sign-on setup checklist no longer asks every provider for `auth_time`.** It is needed only when you trust the provider's multi-factor sign-in, and Google does not send it. The checklist also says to limit the application to your own organization.

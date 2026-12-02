@@ -15,6 +15,7 @@ import {
   Btn,
   DataTable,
   Dialog,
+  ErrorBanner,
   Icon,
   MobileCardRow,
   Tag,
@@ -432,22 +433,10 @@ function IdentityConflictBanner({ results }: { results: IntegrationSyncRunCompan
   const total = hit.reduce((sum, r) => sum + r.count, 0);
   if (total === 0) return null;
   return (
-    <div
-      role="alert"
-      style={{
-        border: '1px solid var(--danger)',
-        borderRadius: 6,
-        padding: 10,
-        fontSize: 13,
-        color: 'var(--text)',
-      }}
-    >
-      <strong style={{ color: 'var(--danger)' }}>
-        {total} identity {total === 1 ? 'conflict' : 'conflicts'}
-      </strong>
-      : the email is the same but the Entra object id differs, so nothing was written for{' '}
+    <ErrorBanner title={`${total} identity ${total === 1 ? 'conflict' : 'conflicts'}`}>
+      The email is the same but the Entra object id differs, so nothing was written for{' '}
       {total === 1 ? 'this record' : 'these records'}. Review {[...new Set(hit.map((r) => r.company))].join(', ')}.
-    </div>
+    </ErrorBanner>
   );
 }
 
