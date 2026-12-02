@@ -14,9 +14,12 @@ describe('IntegrationCompanyMappingService', () => {
     company: { name: 'Company A' },
   };
 
-  function setup(opts: { memberOf?: string[]; companyManage?: boolean; companyTaken?: boolean } = {}) {
+  function setup(opts: { memberOf?: string[]; companyManage?: boolean; companyTaken?: boolean; readonlyMemberships?: number } = {}) {
     const prisma = {
-      membership: { findMany: jest.fn().mockResolvedValue((opts.memberOf ?? []).map((companyId) => ({ companyId }))) },
+      membership: {
+        findMany: jest.fn().mockResolvedValue((opts.memberOf ?? []).map((companyId) => ({ companyId }))),
+        count: jest.fn().mockResolvedValue(opts.readonlyMemberships ?? 0),
+      },
       integration: { findUnique: jest.fn().mockResolvedValue({ id: 'integration' }) },
       company: { findUnique: jest.fn().mockResolvedValue({ id: 'company-a', archivedAt: null }) },
       integrationCompanyMapping: {
@@ -116,6 +119,13 @@ describe('IntegrationCompanyMappingService', () => {
     it('refuses an operator who may only read every company (the tenant guard would refuse the insert)', async () => {
       const { service, prisma } = setup();
       await expect(service.create({ id: 'op', role: 'OPERATOR', globalAccess: 'READONLY' } as never, 'integration', { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} }, meta)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.integrationCompanyMapping.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses an operator with full access whose membership limits one company to reading', async () => {
+      const { service, prisma } = setup({ readonlyMemberships: 1 });
+      await expect(service.create({ id: 'op', role: 'OPERATOR', globalAccess: 'FULL' } as never, 'integration', { companyId: 'company-a', externalOrgId: 'org-9', enabled: true, filter: {} }, meta)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.membership.count).toHaveBeenCalledWith({ where: expect.objectContaining({ userId: 'op', role: { not: 'FULL' }, revokedAt: null }) });
       expect(prisma.integrationCompanyMapping.create).not.toHaveBeenCalled();
     });
 

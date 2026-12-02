@@ -63,6 +63,7 @@ export interface CandidateCompany {
 export const NOT_MAPPED_REASON = 'Could not be mapped. Reload the suggestions and try again.';
 
 /** The operator reviews it: the company already holds another organization of this integration. */
+const NOW_MATCHED_REASON = 'A Weavestream company now matches this organization. Reload the suggestions to review it.';
 const NOT_EXCLUSIVE_REASON = 'Not an exact match any more (the company was renamed, or mapped or matched elsewhere, meanwhile). Reload the suggestions to review it.';
 
 const NOT_CREATED_REASON = 'It could not be created. Try it again; if it fails again, check the API log.';
@@ -258,11 +259,22 @@ export class IntegrationCompanyMatchingService {
     const { driver, ctx } = await this.context(integrationId);
     const orgs = new Map((await this.sourceOrgs(integrationId, driver, ctx, WRITE_MAX_AGE_MS)).map((o) => [o.externalId, o]));
     const mapped = await this.mappedOrgIds(integrationId);
+    // "No matching company" is decided again from today's companies: one
+    // created or renamed since the suggestions loaded is reviewed, not
+    // duplicated. Names created by this request count too.
+    const requested = input.externalOrgIds.map((id) => orgs.get(id)).filter((o): o is SourceOrgDto => !!o);
+    const nowMatched = new Set(buildSuggestions(requested, await this.candidateCompanies(), null).suggestions.map((s) => s.externalOrgId));
+    const createdNames = new Set<string>();
     const result: BulkMappingResultDto = { created: 0, createdOrgIds: [], skipped: [] };
     for (const [index, externalOrgId] of input.externalOrgIds.entries()) {
       const org = orgs.get(externalOrgId);
       if (!org) { result.skipped.push({ externalOrgId, reason: NOT_MAPPED_REASON }); continue; }
       if (mapped.has(externalOrgId)) { result.skipped.push({ externalOrgId, reason: NOT_MAPPED_REASON }); continue; }
+      const folded = normalizeCompanyName(org.name);
+      if (nowMatched.has(externalOrgId) || (folded && createdNames.has(folded))) {
+        result.skipped.push({ externalOrgId, reason: NOW_MATCHED_REASON });
+        continue;
+      }
       let facts: CompanyProfileFacts | null = null;
       if (driver.fetchCompanyProfile && this.profile.supports(driver.key)) {
         try {
@@ -354,6 +366,7 @@ export class IntegrationCompanyMatchingService {
         continue;
       }
       mapped.add(externalOrgId);
+      if (folded) createdNames.add(folded);
       result.created += 1;
       result.createdOrgIds.push(externalOrgId);
     }

@@ -49,13 +49,13 @@ describe('buildSuggestions', () => {
 
 describe('IntegrationCompanyMatchingService', () => {
   const ALL = [company('a', 'Example'), company('b', 'Secret')];
-  function setup(opts: { memberOf?: string[]; mapped?: string[]; createFails?: boolean | 'exclusive'; domains?: Map<string, string[]> | null | 'fails'; version?: () => number; mappingConflict?: boolean; failFor?: string; optIn?: boolean; listFails?: () => Error | null; profileFor?: (id: string) => unknown; profile?: Record<string, string> | 'fails' } = {}) {
+  function setup(opts: { memberOf?: string[]; mapped?: string[]; createFails?: boolean | 'exclusive'; domains?: Map<string, string[]> | null | 'fails'; version?: () => number; mappingConflict?: boolean; failFor?: string; optIn?: boolean; listFails?: () => Error | null; profileFor?: (id: string) => unknown; profile?: Record<string, string> | 'fails'; companies?: ReturnType<typeof company>[]; orgs?: ReturnType<typeof org>[] } = {}) {
     const created: any[] = [];
     const mappingRows: any[] = [];
     const reads = { orgs: 0, domains: 0 };
     const companyFindMany = jest.fn(async ({ where }: any) => {
       if (where.integrationMappings) return (opts.mapped ?? []).length ? [{ id: 'a' }] : [];
-      return ALL.filter((c) => !where.id || where.id.in.includes(c.id));
+      return (opts.companies ?? ALL).filter((c) => !where.id || where.id.in.includes(c.id));
     });
     const prisma: any = {
       integration: { findUnique: async () => ({ id: 'int', driver: 'halopsa' }) },
@@ -64,7 +64,7 @@ describe('IntegrationCompanyMatchingService', () => {
         if (opts.mappingConflict) throw new Prisma.PrismaClientKnownRequestError('duplicate', { code: 'P2002', clientVersion: '5.22.0' });
         mappingRows.push(data); return { id: 'm1', ...data };
       }) },
-      membership: { findMany: async () => (opts.memberOf ?? []).map((companyId) => ({ companyId })) },
+      membership: { findMany: async () => (opts.memberOf ?? []).map((companyId) => ({ companyId })), count: async () => 0 },
       company: { findMany: companyFindMany, findUnique: async () => null, create: jest.fn(async ({ data }: any) => { created.push(data); return { id: data.id ?? `new-${created.length}`, name: data.name, slug: data.slug }; }) },
     };
     // Rolls back what the callback created, like the database.
@@ -74,7 +74,7 @@ describe('IntegrationCompanyMatchingService', () => {
     };
     const driver: any = {
       key: 'halopsa', descriptor: { capabilities: { listSourceOrgs: true, ...(opts.optIn === false ? {} : { matchSuggestions: true }) } },
-      listSourceOrgs: async () => { reads.orgs += 1; const failure = opts.listFails?.(); if (failure) throw failure; await new Promise((r) => setTimeout(r, 5)); return [org('1', 'Example'), org('2', 'Secret'), org('3', 'Brand New Co')]; },
+      listSourceOrgs: async () => { reads.orgs += 1; const failure = opts.listFails?.(); if (failure) throw failure; await new Promise((r) => setTimeout(r, 5)); return opts.orgs ?? [org('1', 'Example'), org('2', 'Secret'), org('3', 'Brand New Co')]; },
       ...(opts.domains !== undefined ? { listSourceOrgDomains: async () => { reads.domains += 1; if (opts.domains === 'fails') throw new Error('x'); return opts.domains; } } : {}),
       ...(opts.profileFor ? { fetchCompanyProfile: async (_c: unknown, id: string) => opts.profileFor!(id) } : {}),
       ...(opts.profile ? { fetchCompanyProfile: async () => { if (opts.profile === 'fails') throw new Error('x'); return opts.profile; } } : {}),
@@ -179,7 +179,7 @@ describe('IntegrationCompanyMatchingService', () => {
   });
 
   it('reports what happened to each organization when one of them fails', async () => {
-    const { service, created } = setup({ failFor: '2' });
+    const { service, created } = setup({ failFor: '2', companies: [] });
     const r = await service.createFromSource(admin, 'int', { externalOrgIds: ['1', '2', '3'], confirm: true }, meta);
     expect(r).toEqual({ created: 2, createdOrgIds: ['1', '3'], skipped: [{ externalOrgId: '2', reason: expect.stringContaining('could not be created') }] });
     expect(JSON.stringify(r)).not.toContain('10.0.0.1');
@@ -187,7 +187,7 @@ describe('IntegrationCompanyMatchingService', () => {
   });
 
   it('keeps what it created when the source starts rate limiting, and says what was not tried', async () => {
-    const { service } = setup({ profileFor: (id) => { if (id === '2') throw new DriverRateLimitError('slow down'); return null; } });
+    const { service } = setup({ companies: [], profileFor: (id) => { if (id === '2') throw new DriverRateLimitError('slow down'); return null; } });
     const r = await service.createFromSource(admin, 'int', { externalOrgIds: ['1', '2', '3'], confirm: true }, meta);
     expect(r.createdOrgIds).toEqual(['1']);
     expect(r.skipped.map((s) => s.externalOrgId)).toEqual(['2', '3']);
@@ -195,7 +195,7 @@ describe('IntegrationCompanyMatchingService', () => {
   });
 
   it('lists the source organizations once for a whole series of requests, and reads no domains for them', async () => {
-    const { service, reads } = setup({ domains: new Map() });
+    const { service, reads } = setup({ domains: new Map(), companies: [] });
     for (const id of ['1', '2']) await service.createFromSource(admin, 'int', { externalOrgIds: [id], confirm: true }, meta);
     await service.bulkCreate(admin, 'int', { mappings: [{ externalOrgId: '3', companyId: 'a' }] }, meta);
     expect(reads).toEqual({ orgs: 1, domains: 0 });
@@ -224,6 +224,17 @@ describe('IntegrationCompanyMatchingService', () => {
   it('does not hide an unexpected failure behind a source message', async () => {
     const broken = new Error('db host 10.0.0.1');
     await expect(setup({ listFails: () => broken }).service.suggest(admin, 'int')).rejects.toBe(broken);
+  });
+
+  it('creates no company for an organization a Weavestream company matches today, nor two of one name', async () => {
+    const { service, created } = setup({ orgs: [org('1', 'Example'), org('3', 'Brand New Co'), org('4', 'Brand New Co Ltd')] });
+    const r = await service.createFromSource(admin, 'int', { externalOrgIds: ['1', '3', '4'], confirm: true }, meta);
+    expect(r.createdOrgIds).toEqual(['3']);
+    expect(r.skipped).toEqual([
+      { externalOrgId: '1', reason: expect.stringContaining('now matches') },
+      { externalOrgId: '4', reason: expect.stringContaining('now matches') },
+    ]);
+    expect(created.map((c) => c.name)).toEqual(['Brand New Co']);
   });
 
   it('still creates the company by name when the profile cannot be read', async () => {

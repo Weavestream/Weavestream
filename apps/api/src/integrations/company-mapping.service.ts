@@ -34,8 +34,16 @@ export async function assertEveryCompany(prisma: PrismaService, actor: AuthedUse
   if ((await allowedCompanyIds(prisma, actor)) !== null) {
     throw new ForbiddenException('Mapping organizations requires access to every company.');
   }
-  if (access === 'write' && actor.role !== 'SUPER_ADMIN' && actor.globalAccess !== 'FULL') {
-    throw new ForbiddenException('Mapping organizations requires full access to every company.');
+  if (access === 'write' && actor.role !== 'SUPER_ADMIN') {
+    // A membership overrides the global level for its company
+    // (resolveEffectiveAccess), so one READONLY membership means not every
+    // company is writable.
+    const limited = actor.globalAccess === 'FULL'
+      ? await prisma.membership.count({
+          where: { userId: actor.id, role: { not: 'FULL' }, revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+        })
+      : 1;
+    if (limited > 0) throw new ForbiddenException('Mapping organizations requires full access to every company.');
   }
 }
 
