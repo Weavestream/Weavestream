@@ -152,10 +152,11 @@ export function MatchSuggestions({
     }
   }
 
-  const accept = (accepted: SuggestionRow[]) =>
+  /** `exclusive`: accepted as exact, so the API refuses a company that was mapped meanwhile. */
+  const accept = (accepted: SuggestionRow[], exclusive: boolean) =>
     send(
       'mappings/bulk',
-      chunks(accepted.map(({ externalOrgId, companyId }) => ({ externalOrgId, companyId })), MAPPINGS_PER_REQUEST).map((mappings) => ({ orgIds: mappings.map((m) => m.externalOrgId), body: { mappings } })),
+      chunks(accepted.map(({ externalOrgId, companyId }) => ({ externalOrgId, companyId, ...(exclusive ? { exclusive: true } : {}) })), MAPPINGS_PER_REQUEST).map((mappings) => ({ orgIds: mappings.map((m) => m.externalOrgId), body: { mappings } })),
       (n) => `${n} ${n === 1 ? 'organization' : 'organizations'} mapped.`,
     );
 
@@ -203,10 +204,10 @@ export function MatchSuggestions({
   return (
     <section aria-label="Suggested matches" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={bar}>
-        <Btn size="sm" kind="primary" disabled={pending || exact.length === 0} onClick={() => void accept(exact)}>
+        <Btn size="sm" kind="primary" disabled={pending || exact.length === 0} onClick={() => void accept(exact, true)}>
           Accept all exact ({exact.length})
         </Btn>
-        <Btn size="sm" disabled={pending || picked.size === 0} onClick={() => void accept(rows.filter((r) => picked.has(r.id)))}>
+        <Btn size="sm" disabled={pending || picked.size === 0} onClick={() => void accept(rows.filter((r) => picked.has(r.id)), false)}>
           Accept selected ({picked.size})
         </Btn>
         <span style={{ fontSize: 12, color: 'var(--muted)' }}>

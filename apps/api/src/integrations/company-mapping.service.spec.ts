@@ -25,8 +25,9 @@ describe('IntegrationCompanyMappingService', () => {
         create: jest.fn().mockResolvedValue(existing),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $transaction: async (cb: (tx: unknown) => unknown) => cb(prisma),
     };
-    const audit = { log: jest.fn(), logChange: jest.fn() };
+    const audit = { log: jest.fn(), logChange: jest.fn(), logWithClient: jest.fn() };
     const permissions = { can: jest.fn(async () => ({ allowed: opts.companyManage ?? true })) };
     return {
       permissions,
@@ -141,6 +142,28 @@ describe('IntegrationCompanyMappingService', () => {
     });
   });
 
+  it('deletes a mapping whose bindings include relations (no asset), releasing only the assets', async () => {
+    const { service, prisma, audit } = setup();
+    const tx = {
+      integrationSyncRecord: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 2 }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      asset: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      integrationCompanyMapping: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+    Object.assign(prisma, {
+      integrationSyncRecord: { findMany: jest.fn().mockResolvedValue([{ assetId: 'asset-1', companyId: 'company-a' }, { assetId: null, companyId: 'company-a' }]) },
+      $transaction: async (cb: (t: unknown) => unknown) => cb(tx),
+    });
+    await service.delete(actor, 'integration', 'mapping', meta);
+    expect(tx.integrationSyncRecord.deleteMany).toHaveBeenCalled();
+    expect(tx.asset.updateMany.mock.calls[0]![0].where.id).toEqual({ in: ['asset-1'] });
+    expect(tx.integrationCompanyMapping.deleteMany).toHaveBeenCalled();
+    const released = audit.log.mock.calls.filter(([e]: any) => e.action === 'integration.asset.released');
+    expect(released.map(([e]: any) => e.entityId)).toEqual(['asset-1']);
+  });
+
   describe('profile fill', () => {
     it('needs company.manage on that company to turn it on', async () => {
       const { service, prisma, permissions } = setup({ memberOf: ['company-a'], companyManage: false });
@@ -154,6 +177,8 @@ describe('IntegrationCompanyMappingService', () => {
       await service.update(limited, 'integration', 'mapping', { enabled: false, profileFillEnabled: false }, meta);
       expect(permissions.can).not.toHaveBeenCalled();
       expect(prisma.integrationCompanyMapping.updateMany).toHaveBeenCalledTimes(1);
+      // An unchanged value is not written, so it cannot undo an opt-out saved meanwhile.
+      expect(prisma.integrationCompanyMapping.updateMany.mock.calls[0]![0].data.profileFillEnabled).toBeUndefined();
     });
 
     it('turns it on for a holder of company.manage', async () => {

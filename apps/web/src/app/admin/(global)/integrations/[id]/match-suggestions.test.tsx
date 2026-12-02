@@ -50,7 +50,7 @@ describe('MatchSuggestions', () => {
     setup();
     fireEvent.click(await screen.findByRole('button', { name: 'Accept all exact (1)' }));
     await waitFor(() => expect(changed).toHaveBeenCalled());
-    expect(posts()).toEqual([{ path: '/admin/integrations/i1/mappings/bulk', body: { mappings: [{ externalOrgId: '1', companyId: company(1) }] } }]);
+    expect(posts()).toEqual([{ path: '/admin/integrations/i1/mappings/bulk', body: { mappings: [{ externalOrgId: '1', companyId: company(1), exclusive: true }] } }]);
     expect(await screen.findByText(/Example One \(Already mapped\.\)/)).toBeInTheDocument();
   });
 

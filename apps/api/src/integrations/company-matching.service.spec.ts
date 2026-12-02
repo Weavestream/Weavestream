@@ -122,6 +122,25 @@ describe('IntegrationCompanyMatchingService', () => {
     expect(new Set(r.skipped.map((s) => s.reason)).size).toBe(1);
   });
 
+  it('refuses an exact match whose company was mapped to another organization meanwhile, and keeps a reviewed one', async () => {
+    const { service, mappings } = setup({ mapped: ['3'] });
+    const r = await service.bulkCreate(admin, 'int', { mappings: [
+      { externalOrgId: '1', companyId: 'a', exclusive: true }, { externalOrgId: '2', companyId: 'a' },
+    ] }, meta);
+    expect(r.createdOrgIds).toEqual(['2']);
+    expect(r.skipped).toEqual([{ externalOrgId: '1', reason: expect.stringContaining('Not an exact match') }]);
+    expect(mappings.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts one exact match per company in one request, never two', async () => {
+    const { service } = setup();
+    const r = await service.bulkCreate(admin, 'int', { mappings: [
+      { externalOrgId: '1', companyId: 'a', exclusive: true }, { externalOrgId: '2', companyId: 'a', exclusive: true },
+    ] }, meta);
+    expect(r.createdOrgIds).toEqual(['1']);
+    expect(r.skipped.map((s) => s.externalOrgId)).toEqual(['2']);
+  });
+
   it('reports a mapping someone else created meanwhile as skipped', async () => {
     const r = await setup({ createFails: true }).service.bulkCreate(admin, 'int', { mappings: [{ externalOrgId: '1', companyId: 'a' }] }, meta);
     expect(r).toEqual({ created: 0, createdOrgIds: [], skipped: [{ externalOrgId: '1', reason: expect.any(String) }] });

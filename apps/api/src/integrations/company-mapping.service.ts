@@ -98,32 +98,35 @@ export class IntegrationCompanyMappingService {
     await this.assertCompany(input.companyId);
 
     try {
-      const row = await this.prisma.integrationCompanyMapping.create({
-        data: {
-          integrationId,
+      // The mapping and its audit row commit together.
+      const row = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.integrationCompanyMapping.create({
+          data: {
+            integrationId,
+            companyId: input.companyId,
+            externalOrgId: input.externalOrgId,
+            externalOrgName: input.externalOrgName ?? null,
+            enabled: input.enabled ?? true,
+            filter: (input.filter ?? {}) as Prisma.InputJsonValue,
+            createdBy: actor.id,
+          },
+        });
+        await this.audit.logWithClient(tx, {
+          actorId: actor.id,
+          action: AUDIT_ACTIONS.integration.companyMappingCreate,
+          entityType: 'IntegrationCompanyMapping',
+          entityId: created.id,
           companyId: input.companyId,
-          externalOrgId: input.externalOrgId,
-          externalOrgName: input.externalOrgName ?? null,
-          enabled: input.enabled ?? true,
-          filter: (input.filter ?? {}) as Prisma.InputJsonValue,
-          createdBy: actor.id,
-        },
-      });
-
-      await this.audit.log({
-        actorId: actor.id,
-        action: AUDIT_ACTIONS.integration.companyMappingCreate,
-        entityType: 'IntegrationCompanyMapping',
-        entityId: row.id,
-        companyId: input.companyId,
-        ip: meta.ip,
-        userAgent: meta.userAgent,
-        before: null,
-        after: {
-          integrationId,
-          externalOrgId: input.externalOrgId,
-          enabled: row.enabled,
-        },
+          ip: meta.ip,
+          userAgent: meta.userAgent,
+          before: null,
+          after: {
+            integrationId,
+            externalOrgId: input.externalOrgId,
+            enabled: created.enabled,
+          },
+        });
+        return created;
       });
       return this.get(actor, integrationId, row.id);
     } catch (e) {
@@ -184,7 +187,9 @@ export class IntegrationCompanyMappingService {
         filter: input.filter
           ? (input.filter as Prisma.InputJsonValue)
           : undefined,
-        profileFillEnabled: input.profileFillEnabled ?? undefined,
+        // Only a change, which the check above allowed: an equal value is not
+        // written, so it cannot undo an opt-out saved meanwhile.
+        profileFillEnabled: input.profileFillEnabled !== existing.profileFillEnabled ? input.profileFillEnabled : undefined,
       },
     });
 
@@ -228,11 +233,11 @@ export class IntegrationCompanyMappingService {
       where: { integrationCompanyMappingId: mappingId, companyId: existing.companyId },
       select: { assetId: true, companyId: true },
     });
-    const releasedAssetIds = records.map((r) => r.assetId);
+    // Relation (and other non-asset) bindings have no asset to release.
+    const releasedAssetIds = records.flatMap((r) => (r.assetId ? [r.assetId] : []));
 
     await this.prisma.$transaction(async (tx) => {
-      if (releasedAssetIds.length > 0) {
-        const safeAssetIds = assertStringIdList(releasedAssetIds, 'releasedAssetIds');
+      if (records.length > 0) {
         // Tenant middleware requires `companyId` on every write to a
         // tenant-scoped model; the mapping carries a single companyId
         // so every sync record + asset under it shares it.
@@ -242,6 +247,9 @@ export class IntegrationCompanyMappingService {
             companyId: existing.companyId,
           },
         });
+      }
+      if (releasedAssetIds.length > 0) {
+        const safeAssetIds = assertStringIdList(releasedAssetIds, 'releasedAssetIds');
         // Phase 11.2 — multi-integration assets stay linked to their
         // OTHER owners when this mapping disappears. Only the assets
         // that no longer have any sync records get their denormalised
@@ -283,6 +291,7 @@ export class IntegrationCompanyMappingService {
       after: { releasedAssetCount: releasedAssetIds.length },
     });
     for (const r of records) {
+      if (!r.assetId) continue;
       await this.audit.log({
         actorId: actor.id,
         action: AUDIT_ACTIONS.integration.assetReleased,

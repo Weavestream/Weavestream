@@ -61,6 +61,9 @@ export interface CandidateCompany {
 /** One reason for every refused row: it must not tell which companies or mappings exist. */
 export const NOT_MAPPED_REASON = 'Could not be mapped. Reload the suggestions and try again.';
 
+/** The operator reviews it: the company already holds another organization of this integration. */
+const NOT_EXCLUSIVE_REASON = 'Not an exact match any more: the company was mapped to another organization meanwhile. Reload the suggestions to review it.';
+
 const NOT_CREATED_REASON = 'It could not be created. Try it again; if it fails again, check the API log.';
 const RATE_LIMITED_REASON = 'Not tried: the source is rate limiting requests. Wait a minute, then try again.';
 
@@ -182,7 +185,9 @@ export class IntegrationCompanyMatchingService {
     await assertEveryCompany(this.prisma, actor);
     const { driver, ctx } = await this.context(integrationId);
     const orgs = new Map((await this.sourceOrgs(integrationId, driver, ctx, WRITE_MAX_AGE_MS)).map((o) => [o.externalId, o]));
-    const mapped = await this.mappedOrgIds(integrationId);
+    // Read now, not when the suggestions were shown: an exact match is
+    // refused once its company holds another organization.
+    const { orgIds: mapped, companyIds: occupied } = await this.mappingsOf(integrationId);
     const allowed = await this.activeCompanies(input.mappings.map((m) => m.companyId));
     const result: BulkMappingResultDto = { created: 0, createdOrgIds: [], skipped: [] };
     for (const row of input.mappings) {
@@ -190,6 +195,7 @@ export class IntegrationCompanyMatchingService {
       if (!org) { result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_MAPPED_REASON }); continue; }
       if (mapped.has(row.externalOrgId)) { result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_MAPPED_REASON }); continue; }
       if (!allowed.has(row.companyId)) { result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_MAPPED_REASON }); continue; }
+      if (row.exclusive === true && occupied.has(row.companyId)) { result.skipped.push({ externalOrgId: row.externalOrgId, reason: NOT_EXCLUSIVE_REASON }); continue; }
       try {
         await this.mappings.create(actor, integrationId, { companyId: row.companyId, externalOrgId: org.externalId, externalOrgName: org.name, enabled: true, filter: {} }, meta);
       } catch (e) {
@@ -200,6 +206,7 @@ export class IntegrationCompanyMatchingService {
         continue;
       }
       mapped.add(row.externalOrgId);
+      occupied.add(row.companyId);
       result.created += 1;
       result.createdOrgIds.push(row.externalOrgId);
     }

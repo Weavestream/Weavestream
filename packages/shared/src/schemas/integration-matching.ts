@@ -51,6 +51,12 @@ export const bulkCreateMappingsSchema = z
           .object({
             externalOrgId: externalOrgIdSchema,
             companyId: z.guid(),
+            /**
+             * Accepted as an exact one-to-one match: refused when the company
+             * holds another organization of this integration by the time it is
+             * saved. Absent for a match the operator reviewed and picked.
+             */
+            exclusive: z.boolean().optional(),
           })
           .strict(),
       )
