@@ -53,12 +53,17 @@ export function CreateIntegrationButton({
   existing?: Array<Pick<IntegrationDto, 'driver'>>;
 }) {
   const router = useRouter();
+  // The picker lists drivers by name; the API returns them in registration order.
+  const sortedDrivers = useMemo(
+    () => [...drivers].sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' })),
+    [drivers],
+  );
   const takenProviders = useMemo(
     () => new Set(existing.map((i) => drivers.find((d) => d.key === i.driver)?.oauth?.provider).filter(Boolean)),
     [existing, drivers],
   );
   const isTaken = (d: DriverDescriptor) => Boolean(d.oauth && takenProviders.has(d.oauth.provider));
-  const firstFree = drivers.find((d) => !isTaken(d))?.key ?? '';
+  const firstFree = sortedDrivers.find((d) => !isTaken(d))?.key ?? '';
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -201,7 +206,7 @@ export function CreateIntegrationButton({
                 setImported(false);
               }}
             >
-              {drivers.map((d) => (
+              {sortedDrivers.map((d) => (
                 <option key={d.key} value={d.key} disabled={isTaken(d)}>
                   {isTaken(d) ? `${d.label} (already added: connect more clients on it)` : d.label}
                 </option>

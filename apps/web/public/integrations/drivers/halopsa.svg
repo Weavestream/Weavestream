@@ -1,6 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="HaloPSA">
-  <rect x="6" y="12" width="52" height="40" rx="6" stroke="#64748b" stroke-width="4"/>
-  <circle cx="23" cy="29" r="6" stroke="#64748b" stroke-width="4"/>
-  <path d="M13 44c2-5 6-7 10-7s8 2 10 7" stroke="#64748b" stroke-width="4" stroke-linecap="round"/>
-  <path d="M39 26h12M39 34h12M39 42h7" stroke="#64748b" stroke-width="4" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="226.897 0 82.103 82" fill="none" role="img" aria-label="HaloPSA">
+  <path fill-rule="evenodd" clip-rule="evenodd" d="M267.948 0C295.861 0.000959849 308.997 14.4452 309 40.9902C309 67.5414 295.864 81.999 267.948 82C240.034 81.9983 226.897 67.5407 226.897 40.9902C226.9 14.4458 240.037 0.00165348 267.948 0ZM267.948 18.0529C260.037 18.0537 254.324 20.1149 250.591 23.9338C246.857 27.7594 244.991 33.4769 244.991 41.0098C244.993 47.8114 246.597 55.0131 252.205 59.512V71.3519L265.936 63.8885C266.597 63.9696 267.282 63.947 267.948 63.9471C275.858 63.9469 281.572 61.9019 285.306 58.0858C289.043 54.2616 290.904 48.5433 290.905 41.0098C290.905 33.4738 289.043 27.7594 285.306 23.9338C281.572 20.1138 275.862 18.0531 267.948 18.0529Z" fill="#FE2D2D"/>
 </svg>

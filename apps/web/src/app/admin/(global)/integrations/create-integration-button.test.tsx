@@ -72,6 +72,18 @@ describe('CreateIntegrationButton', () => {
     expect(screen.getByLabelText('Driver')).toHaveValue('breeze');
   });
 
+  it('lists drivers by name and picks the first one by name', () => {
+    const unifi = { ...(breeze as object), key: 'unifi', label: 'UniFi' } as never;
+    const action1 = { ...(breeze as object), key: 'action1', label: 'Action1' } as never;
+    const halo = { ...(breeze as object), key: 'halopsa', label: 'HaloPSA' } as never;
+    render(<CreateIntegrationButton drivers={[unifi, breeze, halo, action1]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'New integration' }));
+
+    const options = Array.from((screen.getByLabelText('Driver') as HTMLSelectElement).options).map((o) => o.textContent);
+    expect(options).toEqual(['Action1', 'Breeze RMM', 'HaloPSA', 'UniFi']);
+    expect(screen.getByLabelText('Driver')).toHaveValue('action1');
+  });
+
   it('defaults the schedule to inheriting the global default and explains the off switch', () => {
     render(<CreateIntegrationButton drivers={[breeze]} />);
     fireEvent.click(screen.getByRole('button', { name: 'New integration' }));
