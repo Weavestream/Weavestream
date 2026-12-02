@@ -13,6 +13,8 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-02
+
 ### Added
 
 - **HaloPSA integration.** A one-way sync from HaloPSA brings in clients as companies, their sites, and their users as people. Users join the shared People layout by email, so one person stays a single record across Microsoft 365, HaloPSA and your other integrations. It adds company match suggestions you confirm before a company is created, an opt-in company profile fill that never overwrites a hand-edited field, and an "Open in Weavestream" link from a Halo record that is checked against the signed-in user's access. See [HaloPSA](/integrations/halopsa/).
@@ -33,6 +35,11 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 - **cross-spawn is updated to 7.1.2 and ws to 8.23.1.** This fixes GHSA-ghv9-86vm-4v8m (command injection when spawning batch files) and GHSA-37g9-w4hg-h9qr (memory exhaustion through automatic pong replies). The cross-spawn advisory applies only on Windows, and Weavestream runs on Linux. ws comes in through the article HTML renderer, which opens no WebSocket connections.
 - **hono, @hono/node-server, seroval and qs are updated to their latest patch releases.** This clears the remaining moderate and low audit advisories: path, middleware and validation bypasses in hono 4.13.23 and @hono/node-server 2.1.11 (both used by the MCP SDK), serialization injection in seroval 1.6.12 (used by the mobile app's router), and a `stringify` crash in qs 6.16.2 (used by Express). `pnpm audit --prod` now reports no known vulnerabilities.
+
+### Upgrade notes
+
+- Migration `0099_integration_mapping_profile_fill` applies automatically. It only adds two columns with defaults to integration company mappings, so nothing changes at deploy: company profile fill stays off for every mapping until you turn it on.
+- An operator with **Configure integrations** who can reach only some companies now sees and changes fewer organization mappings than before. Give that operator access to every company if they need to manage all mappings.
 
 ## [1.14.0] - 2026-11-29
 

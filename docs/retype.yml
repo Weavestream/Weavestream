@@ -7,7 +7,7 @@ favicon: static/favicon.ico
 branding:
   logo: ./static/logo.svg
   logoDark: ./static/logo-dark.svg
-  label: v1.14.0
+  label: v1.15.0
   color: '#65a30d'
 
 links:
