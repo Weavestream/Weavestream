@@ -31,6 +31,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Security
 
 - **cross-spawn is updated to 7.1.2 and ws to 8.23.1.** This fixes GHSA-ghv9-86vm-4v8m (command injection when spawning batch files) and GHSA-37g9-w4hg-h9qr (memory exhaustion through automatic pong replies). The cross-spawn advisory applies only on Windows, and Weavestream runs on Linux. ws comes in through the article HTML renderer, which opens no WebSocket connections.
+- **hono, @hono/node-server, seroval and qs are updated to their latest patch releases.** This clears the remaining moderate and low audit advisories: path, middleware and validation bypasses in hono 4.13.23 and @hono/node-server 2.1.11 (both used by the MCP SDK), serialization injection in seroval 1.6.12 (used by the mobile app's router), and a `stringify` crash in qs 6.16.2 (used by Express). `pnpm audit --prod` now reports no known vulnerabilities.
 
 ## [1.14.0] - 2026-11-29
 
