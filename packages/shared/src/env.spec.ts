@@ -92,7 +92,44 @@ const BASE_ENV: NodeJS.ProcessEnv = {
   INTEGRATION_SECRET_KEY: key,
   SMTP_SECRET_KEY: key,
 };
-const ENTRA_ISSUER = 'https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0';
+
+// The boot error goes to stdout/stderr, which container platforms ship to
+// shared log stores, so it must name a missing key and never print a value
+// for it (issue #148).
+describe('missing encryption keys', () => {
+  function bootError(raw: NodeJS.ProcessEnv): string {
+    try {
+      loadEnv(raw);
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    throw new Error('loadEnv did not throw');
+  }
+
+  it('lists every missing key and how to generate one, without a value', () => {
+    const raw = { ...BASE_ENV };
+    delete raw.JWT_SIGNING_KEY;
+    delete raw.CSRF_SIGNING_KEY;
+    const message = bootError(raw);
+    expect(message).toMatch(/Missing required encryption keys:/);
+    expect(message).toMatch(/- JWT_SIGNING_KEY \(32 random bytes, base64\)/);
+    expect(message).toMatch(/- CSRF_SIGNING_KEY \(32 random bytes, base64\)/);
+    expect(message).toMatch(/openssl rand -base64 32/);
+    expect(message).toMatch(/scripts\/keygen\.sh/);
+    expect(message).not.toMatch(/[A-Z_]+_KEY=/);
+    expect(message).not.toMatch(/[A-Za-z0-9+/]{40,}={0,2}/);
+  });
+
+  it('reports a malformed key as invalid, without echoing it', () => {
+    const short = Buffer.alloc(8, 9).toString('base64');
+    const message = bootError({ ...BASE_ENV, MFA_ENCRYPTION_KEY: short });
+    expect(message).toMatch(/- MFA_ENCRYPTION_KEY: must be base64-encoded/);
+    expect(message).not.toMatch(/Missing required encryption key/);
+    expect(message).not.toContain(short);
+  });
+});
+
+const ENTRA_ISSUER ='https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0';
 const COMPLETE = { SSO_OIDC_CLIENT_ID: 'client-id', SSO_OIDC_CLIENT_SECRET: 'placeholder-secret' };
 
 describe('single sign-on env', () => {

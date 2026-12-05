@@ -1,10 +1,9 @@
-import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { isMultiTenantIssuer, validateSsoSettings, type SsoSettingsField } from './sso-validation.js';
 
 // Marker brand on `base64Key` schemas so `loadEnv` can recognise which
-// missing/invalid fields are 32-byte encryption keys and offer freshly
-// generated replacements in its error output.
+// missing/invalid fields are encryption keys and list them, with how to
+// generate one, in their own block of its error output.
 const BASE64_KEY_BRAND = '__base64Key' as const;
 
 const base64Key = (minBytes: number) => {
@@ -387,7 +386,7 @@ export const envSchema = z.object({
 export type Env = z.infer<typeof envSchema>;
 
 // Build a lookup of which schema fields are `base64Key(N)` so the boot
-// error can suggest a freshly generated value for each one. Resolved
+// error can list missing keys apart from other problems. Resolved
 // once at module load — `envSchema.shape` is stable.
 const BASE64_KEY_FIELDS: Record<string, number> = (() => {
   const map: Record<string, number> = {};
@@ -470,37 +469,25 @@ function formatEnvError(issues: readonly z.ZodIssue[]): string {
   if (otherIssues.length) lines.push(...otherIssues);
   if (invalidKeys.length) lines.push(...invalidKeys);
 
+  // Name the missing keys and say how to generate them, but never print a
+  // generated value: this message goes to stdout/stderr, which container
+  // platforms ship to shared log stores, and a crash loop would write a
+  // fresh, valid key there on every restart (issue #148).
   if (missingKeys.length) {
     lines.push(
       '',
-      `Missing required encryption key${missingKeys.length === 1 ? '' : 's'}.`,
-      'Append the following line(s) to your .env and restart:',
-      '',
+      `Missing required encryption key${missingKeys.length === 1 ? '' : 's'}:`,
     );
-    const today = new Date().toISOString().slice(0, 7); // YYYY-MM
-    const knownFields = new Set(Object.keys(envSchema.shape));
+    // Every `_KID` sibling has a schema default, so only the keys are listed.
     for (const name of missingKeys) {
-      const bytes = BASE64_KEY_FIELDS[name] ?? 32;
-      lines.push(`  ${name}=${randomBytes(bytes).toString('base64')}`);
-      // When a key field has a `_KID` sibling in the schema and that
-      // sibling is also absent, suggest a paired kid so the operator
-      // copies a complete, working block rather than half a config.
-      const kidName = `${name}_KID`;
-      if (
-        knownFields.has(kidName) &&
-        issues.some((i) => i.path[0] === kidName && i.code === 'invalid_type')
-      ) {
-        lines.push(`  ${kidName}=${today}`);
-      }
+      lines.push(`  - ${name} (${BASE64_KEY_FIELDS[name]} random bytes, base64)`);
     }
     lines.push(
       '',
-      'These values were freshly generated for this restart — losing them',
-      'after data has been written under them is unrecoverable, so save',
-      'them to .env now rather than letting the container regenerate.',
-      '',
-      'You can also re-run scripts/keygen.sh (or scripts/keygen.ps1) and',
-      'append only the lines you need.',
+      'Generate each key on the host with `openssl rand -base64 32`, or run',
+      'scripts/keygen.sh (scripts/keygen.ps1 on Windows) and append only the',
+      'lines you need to .env, then restart. Keep the values: data written',
+      'under a key cannot be read without it.',
     );
   }
 
