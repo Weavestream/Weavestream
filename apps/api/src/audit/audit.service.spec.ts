@@ -80,6 +80,26 @@ describe('AuditLogService integration transaction boundary', () => {
     );
   });
 
+  it('checks the integration audit actor through a supplied transaction client', async () => {
+    // A sync page transaction already holds a pool connection; a read on
+    // the root client would take a 2nd and can starve a small pool.
+    const prisma = makePrisma();
+    const tx = { user: { findFirst: jest.fn().mockResolvedValue({ id: 'actor-1' }) } };
+    const svc = new AuditLogService(prisma as never);
+
+    await svc.assertIntegrationActor('actor-1', 'company-1', tx as never);
+
+    expect(tx.user.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 'actor-1' }) }),
+    );
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
+
+    tx.user.findFirst.mockResolvedValue(null);
+    await expect(
+      svc.assertIntegrationActor('actor-1', 'company-1', tx as never),
+    ).rejects.toThrow('Integration audit actor is not active or authorized.');
+  });
+
   it('only authorizes an operator through an active, unexpired FULL membership', async () => {
     const prisma = makePrisma();
     const svc = new AuditLogService(prisma as never);

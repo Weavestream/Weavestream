@@ -1872,7 +1872,7 @@ export class AssetsService {
     input: IntegrationAssetWriteInput,
   ): Promise<IntegrationAssetWriteResult> {
     const readClient = input.tx ?? this.prisma;
-    await this.audit.assertIntegrationActor(input.auditActorId, input.companyId);
+    await this.audit.assertIntegrationActor(input.auditActorId, input.companyId, input.tx);
     const layout = await this.loadLayout(input.assetLayoutId, readClient);
     if (layout.archivedAt) {
       return integrationAssetBlocked(input.companyId, 'validation', 'The asset layout is archived.', 'layout_archived');

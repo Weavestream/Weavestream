@@ -441,7 +441,7 @@ export class IpamService {
   ): Promise<IntegrationIpamWriteResult> {
     const runTransaction = <T>(callback: (tx: Prisma.TransactionClient) => Promise<T>) =>
       input.tx ? callback(input.tx) : this.prisma.$transaction(callback);
-    await this.audit.assertIntegrationActor(input.auditActorId, input.companyId);
+    await this.audit.assertIntegrationActor(input.auditActorId, input.companyId, input.tx);
     let native: ReturnType<typeof createSubnetSchema.parse>;
     try {
       native = createSubnetSchema.parse({
@@ -793,7 +793,7 @@ export class IpamService {
   ): Promise<IntegrationIpamWriteResult> {
     const runTransaction = <T>(callback: (tx: Prisma.TransactionClient) => Promise<T>) =>
       input.tx ? callback(input.tx) : this.prisma.$transaction(callback);
-    await this.audit.assertIntegrationActor(input.auditActorId, input.companyId);
+    await this.audit.assertIntegrationActor(input.auditActorId, input.companyId, input.tx);
     let native: ReturnType<typeof createIpReservationSchema.parse>;
     try {
       native = createIpReservationSchema.parse({

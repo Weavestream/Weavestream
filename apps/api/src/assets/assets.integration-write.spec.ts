@@ -295,7 +295,7 @@ describe('AssetsService integration system writes', () => {
       companyId: ids.company,
       change: 'created',
     });
-    expect(audit.assertIntegrationActor).toHaveBeenCalledWith(ids.actor, ids.company);
+    expect(audit.assertIntegrationActor).toHaveBeenCalledWith(ids.actor, ids.company, undefined);
     expect(audit.logWithClient).toHaveBeenCalledWith(
       tx,
       expect.objectContaining({ entityId: ids.asset, after: { integrationId: ids.integration, change: 'created' } }),
@@ -309,6 +309,9 @@ describe('AssetsService integration system writes', () => {
       change: 'created',
     });
     expect(prisma.$transaction).not.toHaveBeenCalled();
+    // The actor check reads through the page transaction too: a 2nd pool
+    // connection per record starves a small pool (P2024).
+    expect(audit.assertIntegrationActor).toHaveBeenCalledWith(ids.actor, ids.company, tx);
     expect(audit.logWithClient).toHaveBeenCalledWith(tx, expect.any(Object));
     expect(tx.assetLayout.findUnique).toHaveBeenCalled();
     expect(tx.integrationSyncRecord.findUnique).toHaveBeenCalled();

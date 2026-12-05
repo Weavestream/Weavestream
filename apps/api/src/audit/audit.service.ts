@@ -201,9 +201,20 @@ export class AuditLogService {
     }
   }
 
-  async assertIntegrationActor(actorId: string, companyId: string): Promise<void> {
+  /**
+   * Pass `client` when the caller is inside a transaction. A sync page
+   * transaction already holds 1 pool connection; reading through
+   * `this.prisma` there takes a 2nd, and with a small pool (Prisma's
+   * default is CPUs × 2 + 1) concurrent pages hold every connection and
+   * wait on each other until the pool times out (P2024).
+   */
+  async assertIntegrationActor(
+    actorId: string,
+    companyId: string,
+    client?: Prisma.TransactionClient,
+  ): Promise<void> {
     const now = new Date();
-    const actor = await this.prisma.user.findFirst({
+    const actor = await (client ?? this.prisma).user.findFirst({
       where: {
         id: actorId,
         isActive: true,

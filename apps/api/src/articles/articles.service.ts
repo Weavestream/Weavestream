@@ -935,7 +935,7 @@ export class ArticlesService {
     input: IntegrationArticleWriteInput,
   ): Promise<IntegrationArticleWriteResult> {
     const lookupClient = input.tx ?? this.prisma;
-    await this.audit.assertIntegrationActor(input.auditActorId, input.companyId);
+    await this.audit.assertIntegrationActor(input.auditActorId, input.companyId, input.tx);
     let native: Extract<CreateArticleInput, { editorMode: 'markdown' }>;
     try {
       native = createArticleSchema.parse({

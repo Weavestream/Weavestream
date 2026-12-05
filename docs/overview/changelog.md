@@ -13,6 +13,15 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+
+- **Integrations can sync once a day at a set time.** The sync schedule picker has a new **Daily at a set time (UTC)** option, so you can spread integrations across the night.
+
+### Fixed
+
+- **Concurrent integration syncs no longer exhaust the worker's database connections.** On small hosts, syncs that started together failed with "The native target write failed."
+- **Integration sync schedules now run in UTC on every host,** as the schedule picker shows.
+
 ### Security
 
 - **The boot error no longer prints generated encryption keys.** When a required key such as `JWT_SIGNING_KEY` is missing, the API and worker now name the missing keys and say how to generate them with `openssl rand -base64 32` or `scripts/keygen.sh`. Before, the error held freshly generated keys, which container platforms copy to shared log stores, and a crash loop wrote a new key on every restart. Generate keys on the host and add them to `.env`.

@@ -221,7 +221,7 @@ export class RelationsService implements RelationPort {
   ): Promise<IntegrationRelationWriteResult> {
     const readClient = input.tx ?? this.prisma;
     if (!this.audit) throw new Error('Integration relation audit service is unavailable.');
-    await this.audit.assertIntegrationActor(input.auditActorId, input.companyId);
+    await this.audit.assertIntegrationActor(input.auditActorId, input.companyId, input.tx);
     const sourceKind = TYPE_TO_KIND[input.sourceType];
     const targetKind = TYPE_TO_KIND[input.targetType];
     if (!sourceKind || !targetKind) {
