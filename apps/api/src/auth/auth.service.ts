@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { SsoConfigService } from '../sso/sso-config.service.js';
 import type { UiTheme, UiAccent } from '@weavestream/shared';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PasswordService } from './password.service.js';
 import { TokenService } from './token.service.js';
@@ -23,6 +24,7 @@ import { SetupTokenService } from '../users/setup-token.service.js';
 import { themeFromDb, accentFromDb } from './ui-preferences.mapping.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { lockUserForAuthorityChange, revokeDelegatedAccessForUser } from './revoke-api-keys.js';
+import { assertActorMayManageTarget, type TargetAuthority } from '../rbac/actor-authority.js';
 import { effectiveSession } from './session-policy.js';
 
 /**
@@ -534,7 +536,8 @@ export class AuthService {
 
     const passwordHash = await this.passwords.hash(newPassword);
 
-    const sessionsRevoked = await this.prisma.$transaction(async (tx) => {
+    const refresh = this.tokens.mintRefreshToken();
+    const { sessionsRevoked, session } = await this.prisma.$transaction(async (tx) => {
       // Lock the user row FIRST, then touch the token row. Re-issue and
       // promotion take the user row and then write tokens; consuming the
       // token before locking the user would be the opposite order and
@@ -546,9 +549,16 @@ export class AuthService {
       }
       const locked = await tx.user.findUnique({
         where: { id: user.id },
-        select: { isActive: true },
+        select: { isActive: true, role: true, globalAccess: true, platformCapabilities: true },
       });
       if (!locked || !locked.isActive) {
+        throw new BadRequestException('Setup link is invalid or expired');
+      }
+      // The link resets the password and clears MFA, so it is only as good as
+      // its issuer's authority over the account now: a link issued before
+      // that authority was limited, or before the issuer lost it, must not
+      // redeem.
+      if (!(await setupLinkIssuerMayStillIssue(tx, lookup.row.createdBy, locked))) {
         throw new BadRequestException('Setup link is invalid or expired');
       }
 
@@ -589,29 +599,29 @@ export class AuthService {
       // suspected compromise, and a session opened with the old password
       // (or by whoever held it) must not outlive the new one. Same pattern
       // as changePassword / resetMfa. The session minted below is created
-      // after this transaction, so it survives. So can a session of a login
-      // that verified the old password just before this commits and creates
-      // its row after: login takes no lock on the user row.
+      // after the revocation, so it survives. A session of a login that
+      // verified the old password just before this commits and creates its
+      // row after can survive too: login takes no lock on the user row.
       const revokedSessions = await tx.session.updateMany({
         where: { userId: user.id, revokedAt: null },
         data: { revokedAt: new Date() },
       });
-      return revokedSessions.count;
-    });
-
-    // Mint session immediately so the user bounces into /mfa/setup.
-    const refresh = this.tokens.mintRefreshToken();
-    const session = await this.prisma.session.create({
-      data: {
-        userId: user.id,
-        refreshTokenHash: refresh.hash,
-        mfaPending: false,
-        ip,
-        userAgent,
-        expiresAt: new Date(
-          Date.now() + this.env.values.SESSION_MAX_AGE_DAYS * 24 * 60 * 60 * 1000,
-        ),
-      },
+      // Mint the session here, under the user lock, so the user bounces into
+      // /mfa/setup: a re-issue that revokes sessions takes the same lock, so
+      // it cannot commit between this revocation and this session.
+      const created = await tx.session.create({
+        data: {
+          userId: user.id,
+          refreshTokenHash: refresh.hash,
+          mfaPending: false,
+          ip,
+          userAgent,
+          expiresAt: new Date(
+            Date.now() + this.env.values.SESSION_MAX_AGE_DAYS * 24 * 60 * 60 * 1000,
+          ),
+        },
+      });
+      return { sessionsRevoked: revokedSessions.count, session: created };
     });
     const accessToken = await this.tokens.issueAccessToken({
       sub: user.id,
@@ -820,4 +830,34 @@ export class AuthService {
     }
     return null;
   }
+}
+
+/**
+ * Whether the user who issued a setup link may still issue it for this
+ * account: an active super admin, or an active holder of `USER_MANAGE` who
+ * may manage the account (`assertActorMayManageTarget`), judged now. A link
+ * with no issuer (the issuer's row was deleted) does not redeem.
+ */
+async function setupLinkIssuerMayStillIssue(
+  tx: Prisma.TransactionClient,
+  createdBy: string | null | undefined,
+  target: TargetAuthority,
+): Promise<boolean> {
+  if (!createdBy) return false;
+  const issuer = await tx.user.findUnique({
+    where: { id: createdBy },
+    select: { isActive: true, role: true, globalAccess: true, platformCapabilities: true },
+  });
+  if (!issuer || !issuer.isActive) return false;
+  if (issuer.role !== 'SUPER_ADMIN' && !issuer.platformCapabilities.includes('USER_MANAGE')) {
+    return false;
+  }
+  try {
+    assertActorMayManageTarget(issuer, target);
+  } catch (err) {
+    // The check reports "not allowed" by throwing; here that means "no".
+    if (err instanceof ForbiddenException) return false;
+    throw err;
+  }
+  return true;
 }

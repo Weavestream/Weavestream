@@ -561,6 +561,21 @@ export class RelationsService implements RelationPort {
       });
       if (!source) throw new NotFoundException();
     }
+    // Same for a client user and an article they cannot open (hidden from
+    // clients, or archived): the counterpart rule below, applied to the
+    // requested article.
+    if (input.entityType === 'article' && input.actor.role === 'CLIENT_USER') {
+      const source = await this.prisma.article.findFirst({
+        where: {
+          id: input.entityId,
+          companyId: input.companyId,
+          visibleToClients: true,
+          archivedAt: null,
+        },
+        select: { id: true },
+      });
+      if (!source) throw new NotFoundException();
+    }
 
     const entityTypeDb = RELATION_ENTITY_TYPE[input.entityType];
     const rows = await this.prisma.relation.findMany({

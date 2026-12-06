@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import type { GetCompanySummaryToolOutput } from '@weavestream/shared';
 import { PermissionService } from '../../rbac/permission.service.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
@@ -7,6 +8,7 @@ import { companyHrefFor } from '../../search/entity-href.js';
 import { AI_TOOL_SPECS } from '../tool-specs.js';
 import type { AiReadTool, AiToolExecutionContext } from '../tool-registry.js';
 import type { Action } from '../../rbac/permissions.js';
+import { clientReadableUploadSql } from '../../uploads/client-upload-visibility.js';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -76,7 +78,9 @@ export class GetCompanySummaryAiTool implements AiReadTool {
           })
         : null,
       (await allowed('upload.read'))
-        ? this.prisma.upload.count({ where: { companyId, deletedAt: null } })
+        ? isClient
+          ? this.clientReadableUploadCount(companyId, ctx.actor.id)
+          : this.prisma.upload.count({ where: { companyId, deletedAt: null } })
         : null,
       (await allowed('audit.read'))
         ? this.prisma.auditLog.count({
@@ -104,5 +108,20 @@ export class GetCompanySummaryAiTool implements AiReadTool {
       ...(uploads !== null ? { uploads } : {}),
       ...(audit !== null ? { auditEventsLast30d: audit } : {}),
     };
+  }
+
+  /**
+   * A client user's upload count: only the uploads they may read, by the
+   * rule the client upload list and search use (`clientReadableUploadSql`),
+   * so the count says nothing about files hidden from them.
+   */
+  private async clientReadableUploadCount(companyId: string, actorId: string): Promise<number> {
+    const rows = await this.prisma.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
+      SELECT count(*)::bigint AS count
+        FROM uploads u
+       WHERE u.company_id = ${companyId}::uuid
+         AND ${clientReadableUploadSql('u', actorId)}
+    `);
+    return Number(rows[0]?.count ?? 0);
   }
 }

@@ -217,6 +217,7 @@ function makePrisma(fixtures: {
             if (w['id'] && a.id !== w['id']) return false;
             if (w['companyId'] && a.companyId !== w['companyId']) return false;
             if (w['archivedAt'] === null && a.archivedAt !== null) return false;
+            if (w['visibleToClients'] === true && !a.visibleToClients) return false;
             return true;
           }) ?? null
         );
@@ -644,6 +645,33 @@ describe('RelationsService.listRelated', () => {
       entityId: 'pw-hidden',
     });
     expect(sa.groups.asset.map((i) => i.id)).toEqual(['asset-root']);
+  });
+
+  it('returns 404 to a client for the links of an article hidden from clients or archived', async () => {
+    const prisma = makePrisma({
+      relations: [
+        relation({ id: 'r-1', companyId: 'c-1', sourceType: 'Article', sourceId: 'article-internal', targetType: 'Asset', targetId: 'asset-root' }),
+        relation({ id: 'r-2', companyId: 'c-1', sourceType: 'Article', sourceId: 'article-old', targetType: 'Asset', targetId: 'asset-root' }),
+      ],
+      assets: [asset({ id: 'asset-root', companyId: 'c-1', name: 'Root' })],
+      articles: [
+        article({ id: 'article-internal', companyId: 'c-1', title: 'Internal', visibleToClients: false }),
+        article({ id: 'article-old', companyId: 'c-1', title: 'Old', visibleToClients: true, archivedAt: new Date() }),
+      ],
+    });
+    const svc = new RelationsService(prisma as never);
+    for (const id of ['article-internal', 'article-old', 'article-missing']) {
+      await expect(
+        svc.listRelated({ actor: actor('CLIENT_USER'), companyId: 'c-1', entityType: 'article', entityId: id }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    }
+    const op = await svc.listRelated({
+      actor: actor('OPERATOR'),
+      companyId: 'c-1',
+      entityType: 'article',
+      entityId: 'article-internal',
+    });
+    expect(op.groups.asset.map((i) => i.id)).toEqual(['asset-root']);
   });
 
   it('never leaks counterparts from other companies', async () => {

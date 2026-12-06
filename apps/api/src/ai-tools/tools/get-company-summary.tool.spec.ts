@@ -38,6 +38,7 @@ function makeTool(overrides: {
     password: { count: jest.fn(async () => 20) },
     upload: { count: jest.fn(async () => 5) },
     auditLog: { count: jest.fn(async () => 44) },
+    $queryRaw: jest.fn(async () => [{ count: BigInt(2) }]),
   };
    
   const tool = new GetCompanySummaryAiTool(permissions as any, prisma as any);
@@ -128,6 +129,16 @@ describe('GetCompanySummaryAiTool', () => {
     expect('domains' in out).toBe(false);
     expect(prisma.password.count).not.toHaveBeenCalled();
     expect(prisma.monitoredDomain.count).not.toHaveBeenCalled();
+  });
+
+  it('counts for a client user only the uploads the client upload rule lets them read', async () => {
+    const { tool, ctx, prisma } = makeTool({ role: 'CLIENT_USER' });
+    const out = await tool.execute(ctx, {}, 'c-1');
+    expect(out.uploads).toBe(2);
+    expect(prisma.upload.count).not.toHaveBeenCalled();
+    const sql = (prisma.$queryRaw.mock.calls[0] as unknown as [{ strings: string[]; values: unknown[] }])[0];
+    expect(sql.strings.join('?')).toContain('attached_to_type');
+    expect(sql.values).toEqual(expect.arrayContaining(['c-1', 'u-1']));
   });
 
   it('includes the audit segment only under audit.read', async () => {

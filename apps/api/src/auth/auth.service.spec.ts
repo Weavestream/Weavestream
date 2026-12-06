@@ -904,12 +904,17 @@ function makeInviteService(
     lookup?: { row: { id: string; userId: string }; valid: boolean } | null;
     user?: Record<string, unknown> | null;
     consumeCount?: number;
+    issuer?: Record<string, unknown> | null;
   } = {},
 ) {
   const lookup =
     opts.lookup === undefined
-      ? { row: { id: 'st-1', userId: 'u-1' }, valid: true }
+      ? { row: { id: 'st-1', userId: 'u-1', createdBy: 'admin-1' }, valid: true }
       : opts.lookup;
+  const issuerRow =
+    opts.issuer === undefined
+      ? { isActive: true, role: 'SUPER_ADMIN', globalAccess: null, platformCapabilities: [] }
+      : opts.issuer;
   const userRow =
     opts.user === undefined
       ? {
@@ -934,7 +939,10 @@ function makeInviteService(
     $transaction: jest.Mock;
   } = {
     user: {
-      findUnique: jest.fn().mockResolvedValue(userRow),
+      // The link's issuer is read by id; every other read is the user.
+      findUnique: jest.fn(async (args: { where: { id: string } }) =>
+        args.where.id === 'admin-1' ? issuerRow : userRow,
+      ),
       update: jest.fn().mockResolvedValue({ id: 'u-1' }),
     },
     userSetupToken: {
@@ -1031,6 +1039,32 @@ describe('AuthService.acceptInvite', () => {
         after: expect.objectContaining({ sessionId: 's-new', sessionsRevoked: 2 }),
       }),
     );
+  });
+
+  it.each([
+    ['an issuer who may no longer act on the account', { isActive: true, role: 'OPERATOR', globalAccess: 'READONLY', platformCapabilities: ['USER_MANAGE'] }, 'SUPER_ADMIN'],
+    ['an issuer without USER_MANAGE now', { isActive: true, role: 'OPERATOR', globalAccess: 'FULL', platformCapabilities: [] }, 'CLIENT_USER'],
+    ['a deactivated issuer', { isActive: false, role: 'SUPER_ADMIN', globalAccess: null, platformCapabilities: [] }, 'OPERATOR'],
+    ['a deleted issuer', null, 'OPERATOR'],
+  ])('refuses a link from %s before consuming it', async (_n, issuer, targetRole) => {
+    const { svc, prisma } = makeInviteService({
+      issuer,
+      user: { id: 'u-1', email: 'u@example.com', name: 'U', role: targetRole, isActive: true, globalAccess: null, platformCapabilities: [] },
+    });
+    await expect(svc.acceptInvite('tok', 'new-password', '1.2.3.4', 'jest')).rejects.toThrow(
+      'Setup link is invalid or expired',
+    );
+    expect(prisma.userSetupToken.updateMany).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('accepts a link from a user manager who may still manage the account', async () => {
+    const { svc, prisma } = makeInviteService({
+      issuer: { isActive: true, role: 'OPERATOR', globalAccess: 'FULL', platformCapabilities: ['USER_MANAGE'] },
+      user: { id: 'u-1', email: 'u@example.com', name: 'U', role: 'CLIENT_USER', isActive: true, globalAccess: null, platformCapabilities: [], uiTheme: 'SYSTEM', uiAccent: 'BLUE' },
+    });
+    await svc.acceptInvite('tok', 'new-password', '1.2.3.4', 'jest');
+    expect(prisma.userSetupToken.updateMany).toHaveBeenCalledTimes(1);
   });
 
   it('does not revoke sessions when the token consume loses the race', async () => {
