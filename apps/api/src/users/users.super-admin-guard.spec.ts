@@ -53,7 +53,7 @@ function build(target: Record<string, unknown>, otherActiveSuperAdmins = 1) {
       count: jest.Mock;
     };
     session: { updateMany: jest.Mock };
-    membership: { updateMany: jest.Mock };
+    membership: { updateMany: jest.Mock; findFirst: jest.Mock };
     userMfaBackupCode: { deleteMany: jest.Mock };
     apiKey: { updateMany: jest.Mock };
     mcpConnection: { findMany: jest.Mock; updateMany: jest.Mock };
@@ -72,7 +72,10 @@ function build(target: Record<string, unknown>, otherActiveSuperAdmins = 1) {
       count: jest.fn().mockResolvedValue(otherActiveSuperAdmins),
     },
     session: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    membership: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    membership: {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
     userMfaBackupCode: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
     apiKey: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     mcpConnection: {
@@ -664,6 +667,27 @@ describe('a CLIENT_USER never keeps a FULL membership', () => {
     await svc.update(SUPER_ACTOR, 'target-1', { role: 'CLIENT_USER', name: 'N' }, META);
     await svc.update(SUPER_ACTOR, 'target-1', { name: 'N2' }, META);
     expect(prisma.membership.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('a role change out of CLIENT_USER with a membership needs membership.manage', async () => {
+    const client = userRow({ role: 'CLIENT_USER' });
+    const refused = build(client);
+    refused.prisma.membership.findFirst.mockResolvedValue({ companyId: 'co-1' });
+    await expect(
+      refused.svc.update(OPERATOR_ACTOR, 'target-1', { role: 'CONTRACTOR' }, META),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(refused.prisma.user.update).not.toHaveBeenCalled();
+
+    const manager = actorOf({ platformCapabilities: ['USER_MANAGE', 'MEMBERSHIP_MANAGE'] });
+    const allowed = build(client);
+    allowed.prisma.membership.findFirst.mockResolvedValue({ companyId: 'co-1' });
+    await allowed.svc.update(manager, 'target-1', { role: 'CONTRACTOR' }, META);
+    expect(allowed.prisma.user.update).toHaveBeenCalled();
+
+    // No membership: nothing widens, so user management is enough.
+    const bare = build(client);
+    await bare.svc.update(OPERATOR_ACTOR, 'target-1', { role: 'CONTRACTOR' }, META);
+    expect(bare.prisma.user.update).toHaveBeenCalled();
   });
 
   it('the downgrade busts the membership cache like any authority change', async () => {

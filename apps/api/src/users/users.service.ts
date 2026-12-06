@@ -352,6 +352,27 @@ export class UsersService {
 
       const isRoleChange = input.role !== undefined && input.role !== before.role;
 
+      // A client user's memberships are portal access. Out of CLIENT_USER the
+      // same rows grant staff reads (articles and fields hidden from clients),
+      // so the role change widens company access as a membership grant does,
+      // and needs the permission a grant needs (`membership.manage`).
+      if (isRoleChange && before.role === 'CLIENT_USER' && actor.role !== 'SUPER_ADMIN') {
+        const membership = await tx.membership.findFirst({
+          where: { userId: id, revokedAt: null },
+          select: { companyId: true },
+        });
+        if (membership) {
+          const decision = await this.permissions.can(actor, 'membership.manage', {
+            companyId: membership.companyId,
+          });
+          if (!decision.allowed) {
+            throw new ForbiddenException(
+              'Changing the role of a client user with company memberships needs membership management',
+            );
+          }
+        }
+      }
+
       // SUPER_ADMIN promotion/demotion is a strict SUPER_ADMIN-only
       // operation regardless of `USER_MANAGE`. Promotion: role becomes
       // SUPER_ADMIN. Demotion: was SUPER_ADMIN, role is changing.

@@ -658,10 +658,16 @@ describeIfDb('remote MCP OAuth flow (DB integration)', () => {
     const winner = exchange(flow, code);
     await held;
 
-    expect((await exchange(flow, code)).json.error).toBe('invalid_grant');
-    const connection = await prisma.mcpConnection.findUniqueOrThrow({ where: { grantId } });
-    expect(connection.revokedAt).not.toBeNull();
-    release();
+    try {
+      expect((await exchange(flow, code)).json.error).toBe('invalid_grant');
+      const connection = await prisma.mcpConnection.findUniqueOrThrow({ where: { grantId } });
+      expect(connection.revokedAt).not.toBeNull();
+    } finally {
+      // Let the held exchange finish even when an assertion above fails, so
+      // no request is left open at teardown.
+      release();
+      await winner.catch(() => undefined);
+    }
     const late = await winner;
     expect(await usable(late.json.access_token!)).toBe(false);
     expect((await refresh(CLAUDE, late.json.refresh_token!)).status).toBe(400);

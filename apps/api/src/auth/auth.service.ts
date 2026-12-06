@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { SsoConfigService } from '../sso/sso-config.service.js';
 import type { UiTheme, UiAccent } from '@weavestream/shared';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PasswordService } from './password.service.js';
 import { TokenService } from './token.service.js';
@@ -844,6 +844,12 @@ async function setupLinkIssuerMayStillIssue(
   target: TargetAuthority,
 ): Promise<boolean> {
   if (!createdBy) return false;
+  // Hold the issuer's row still until the redemption commits, so a
+  // deactivation or a capability change cannot land between this check and
+  // the password reset. A share lock, taken after the target's row lock:
+  // the issuer's own updates lock only the issuer's row, so there is no
+  // cycle.
+  await tx.$queryRaw(Prisma.sql`SELECT id FROM users WHERE id = ${createdBy}::uuid FOR SHARE`);
   const issuer = await tx.user.findUnique({
     where: { id: createdBy },
     select: { isActive: true, role: true, globalAccess: true, platformCapabilities: true },
