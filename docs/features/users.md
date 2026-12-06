@@ -123,6 +123,7 @@ The login endpoint has two independent protections:
 | Protection | Default |
 |---|---|
 | Per-IP + per-email rate limit | 5 attempts/minute |
-| Account soft-lock after N failures | 5 failures, 15-minute window |
+| Soft-lock after N failures from one IP, or for one email from one IP | 5 failures, 15-minute window |
+| Account soft-lock after failures for one email from all clients | 50 failures (10 times the limit above), 15-minute window |
 
 After a soft-lock, the account can only be unlocked by waiting for the window to expire or by a `SUPER_ADMIN` clearing the lock. Generic 401 responses are returned — the error message does not reveal whether an account exists (no user enumeration).

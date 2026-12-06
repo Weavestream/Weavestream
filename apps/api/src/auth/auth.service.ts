@@ -12,7 +12,7 @@ import type { UiTheme, UiAccent } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PasswordService } from './password.service.js';
 import { TokenService } from './token.service.js';
-import { MfaService } from './mfa.service.js';
+import { MfaService, TOTP_ALREADY_USED_MESSAGE } from './mfa.service.js';
 import { MfaBackupCodeService } from './mfa-backup-code.service.js';
 import { LockoutService } from './lockout.service.js';
 import { StepUpService } from './step-up/step-up.service.js';
@@ -388,7 +388,27 @@ export class AuthService {
 
     const firstTime = row.mfaEnforcementCompletedAt === null;
     const secret = this.mfa.decryptSecret(row.mfaSecretEncrypted);
-    const totpOk = this.mfa.verify(token, secret);
+    const totp = await this.mfa.verify(user.id, token, secret);
+    if (totp === 'replayed') {
+      // A valid code presented a second time is not a guess: refuse it with
+      // its own message, do NOT count it (the user did nothing wrong, and a
+      // lockout here would punish a double-submit), do NOT try it as a
+      // backup code, and clear/unlock nothing. The audit row uses its own
+      // action so the repeated-failure alert, which counts
+      // `auth.mfa.verify.failure`, never sees it.
+      await this.audit.log({
+        actorId: user.id,
+        action: 'auth.mfa.verify.replayed',
+        entityType: 'User',
+        entityId: user.id,
+        ip,
+        userAgent,
+        before: null,
+        after: { sessionId: user.sessionId },
+      });
+      throw new UnauthorizedException(TOTP_ALREADY_USED_MESSAGE);
+    }
+    const totpOk = totp === 'ok';
     const backupOk = !totpOk && !firstTime
       ? await this.backupCodes.consume(user.id, token)
       : false;

@@ -46,6 +46,15 @@ export const lockoutEntrySchema = z.object({
   failures: z.number().int(),
   ttlSeconds: z.number().int().nullable(),
   locked: z.boolean(),
+  /**
+   * The failure count at which THIS counter locks. Per row because the
+   * limits differ: the email-wide counter locks at a multiple of the
+   * response-level `threshold`. Optional so a reader still works against an
+   * API that does not send it (fall back to `LockoutsResponse.threshold`).
+   */
+  threshold: z.number().int().optional(),
+  /** Which counter the row is: per IP, per email, or per (email, IP) pair. */
+  scope: z.enum(['ip', 'email', 'pair']).optional(),
 });
 
 /** `GET /security/lockouts`. */

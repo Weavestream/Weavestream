@@ -1,4 +1,4 @@
-import { LockoutService } from './lockout.service.js';
+import { EMAIL_FAILURE_CEILING_MULTIPLIER, LockoutService } from './lockout.service.js';
 
 /**
  * Minimal in-memory Redis fake covering exactly what LockoutService touches:
@@ -87,17 +87,20 @@ describe('LockoutService failure-count returns (security alerts)', () => {
 
     await expect(svc.recordFailure('9.9.9.9', 'a@example.com')).resolves.toEqual({
       ip: 1,
+      pair: 1,
       email: 1,
     });
     await expect(svc.recordFailure('9.9.9.9', 'a@example.com')).resolves.toEqual({
       ip: 2,
+      pair: 2,
       email: 2,
     });
     // Distinct email from the same IP: ip counter keeps climbing, the
-    // fresh email bucket starts at 1 — the alert emitter relies on this
-    // to detect which counter crossed the threshold.
+    // fresh pair and email buckets start at 1 — the alert emitter relies
+    // on this to detect which counter crossed its threshold.
     await expect(svc.recordFailure('9.9.9.9', 'b@example.com')).resolves.toEqual({
       ip: 3,
+      pair: 1,
       email: 1,
     });
   });
@@ -150,6 +153,8 @@ describe('LockoutService failure-count returns (security alerts)', () => {
       [null, 1],
       [null, 3],
       [null, 1],
+      [null, 3],
+      [null, 1],
     ]);
     await expect(svc.recordFailure('9.9.9.9', 'a@example.com')).rejects.toThrow(
       /INCR failed/,
@@ -166,6 +171,8 @@ describe('LockoutService failure-count returns (security alerts)', () => {
     withExecResult(client, async () => [
       [null, 5],
       [new Error('EXPIRE not permitted'), null],
+      [null, 3],
+      [null, 1],
       [null, 3],
       [null, 1],
     ]);
@@ -255,5 +262,117 @@ describe('LockoutService per-IP login counter keys', () => {
     await svc.recordFailure('2001:db8:1:2::1', 'a@example.com');
     await svc.clear('2001:db8:1:2::99', 'a@example.com');
     expect(store.has('login:fail:ip:2001:db8:1:2::/64')).toBe(false);
+  });
+});
+
+describe('LockoutService per-(ip, email) pair and email ceiling', () => {
+  it('locks only the targeted pair at the threshold, not the whole email', async () => {
+    const { svc } = makeLockout(5);
+    for (let i = 0; i < 5; i++) await svc.recordFailure('203.0.113.7', 'victim@example.com');
+    // Same IP + email: locked (pair and IP both at threshold).
+    expect(await svc.isLocked('203.0.113.7', 'victim@example.com')).toBe(true);
+    // A different client signing in as the victim is NOT locked out by the
+    // attacker's five failures: that was the targeted-lockout DoS.
+    expect(await svc.isLocked('198.51.100.1', 'victim@example.com')).toBe(false);
+  });
+
+  it('pair counter locks a (ip, email) combination even when the IP counter is lower', async () => {
+    const { svc, store } = makeLockout(5);
+    store.set(
+      'login:fail:pair:' + encodeURIComponent('198.51.100.1') + ':' + encodeURIComponent('v@example.com'),
+      '5',
+    );
+    expect(await svc.isLocked('198.51.100.1', 'v@example.com')).toBe(true);
+    expect(await svc.isLocked('198.51.100.1', 'other@example.com')).toBe(false);
+  });
+
+  it('locks every client out of an email only at 10x the threshold', async () => {
+    expect(EMAIL_FAILURE_CEILING_MULTIPLIER).toBe(10);
+    const { svc, store } = makeLockout(5);
+    store.set('login:fail:email:victim@example.com', '49');
+    expect(await svc.isLocked('192.0.2.50', 'victim@example.com')).toBe(false);
+    store.set('login:fail:email:victim@example.com', '50');
+    expect(await svc.isLocked('192.0.2.50', 'victim@example.com')).toBe(true);
+  });
+
+  it('distributed guessing across many IPs trips the email ceiling', async () => {
+    const { svc } = makeLockout(2); // ceiling = 20
+    for (let i = 1; i <= 20; i++) await svc.recordFailure(`192.0.2.${i}`, 'victim@example.com');
+    expect(await svc.isLocked('192.0.2.200', 'victim@example.com')).toBe(true);
+  });
+
+  it('ten addresses at their own limit lock the account for its owner too; nine do not', async () => {
+    const { svc } = makeLockout(5);
+    const failFrom = async (ip: string) => {
+      for (let n = 0; n < 5; n++) await svc.recordFailure(ip, 'victim@example.com');
+    };
+    for (let i = 1; i <= 9; i++) await failFrom(`192.0.2.${i}`);
+    expect(await svc.isLocked('198.51.100.1', 'victim@example.com')).toBe(false);
+    await failFrom('192.0.2.10');
+    expect(await svc.isLocked('198.51.100.1', 'victim@example.com')).toBe(true);
+  });
+
+  it('encodes pair keys unambiguously (":" in an IP or email cannot collide)', async () => {
+    const { svc, store } = makeLockout(5);
+    await svc.recordFailure('2001:db8:1:2::1', 'a:b@example.com');
+    await svc.recordFailure('2001:db8:1:2::1', 'b@example.com');
+    const pairKeys = [...store.keys()].filter((k) => k.startsWith('login:fail:pair:'));
+    expect(pairKeys).toHaveLength(2);
+    for (const k of pairKeys) {
+      // exactly one raw ':' after the prefix: the separator
+      expect(k.slice('login:fail:pair:'.length).split(':')).toHaveLength(2);
+    }
+    // an email that looks like "<ip-suffix>:<email>" must not alias another pair
+    await svc.recordFailure('192.0.2.1', '2:x@example.com');
+    await svc.recordFailure('192.0.2.1:2', 'x@example.com');
+    const keys2 = [...store.keys()].filter((k) => k.startsWith('login:fail:pair:'));
+    expect(new Set(keys2).size).toBe(keys2.length);
+    expect(keys2).toHaveLength(4);
+  });
+
+  it('keys the pair on the /64 for IPv6, case-insensitively', async () => {
+    const { svc, store } = makeLockout(5);
+    await svc.recordFailure('2001:db8:1:2::1', 'A@Example.com');
+    await svc.recordFailure('2001:DB8:1:2::99', 'a@example.com');
+    const pairKeys = [...store.keys()].filter((k) => k.startsWith('login:fail:pair:'));
+    expect(pairKeys).toHaveLength(1);
+    expect(store.get(pairKeys[0]!)).toBe('2');
+  });
+
+  it('a successful login clears the IP and pair counters', async () => {
+    const { svc, store } = makeLockout(5);
+    await svc.recordFailure('192.0.2.9', 'a@example.com');
+    await svc.clear('192.0.2.9', 'a@example.com');
+    expect([...store.keys()].filter((k) => k.includes('pair') || k.includes(':ip:'))).toEqual([]);
+  });
+
+  it('a successful login also clears the email-wide counter (documented, unchanged behaviour)', async () => {
+    const { svc, store } = makeLockout(5);
+    await svc.recordFailure('192.0.2.9', 'a@example.com');
+    await svc.clear('192.0.2.9', 'a@example.com');
+    expect(store.has('login:fail:email:a@example.com')).toBe(false);
+  });
+
+  it('fails closed and self-heals when the pair or email counter reply is unusable', async () => {
+    const { svc, client } = makeLockout(5);
+    (client as { multi: () => unknown }).multi = () => {
+      const chain = {
+        incr: () => chain,
+        expire: () => chain,
+        exec: async () => [
+          [null, 1],
+          [null, 1],
+          [null, 2],
+          [new Error('EXPIRE not permitted'), null],
+          [null, 3],
+          [null, 1],
+        ],
+      };
+      return chain;
+    };
+    await expect(svc.recordFailure('9.9.9.9', 'a@example.com')).rejects.toThrow(/EXPIRE failed/);
+    expect(client.del).toHaveBeenCalledWith(
+      'login:fail:pair:' + encodeURIComponent('9.9.9.9') + ':' + encodeURIComponent('a@example.com'),
+    );
   });
 });
