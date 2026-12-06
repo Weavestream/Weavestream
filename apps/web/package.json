@@ -44,7 +44,7 @@
     "@weavestream/shared": "workspace:*",
     "cmdk": "^1.1.1",
     "css-tree": "3.2.1",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
     "marked": "^18.1.0",
     "mermaid": "11.17.2",
     "next": "16.4.6",

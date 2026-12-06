@@ -32,6 +32,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 - **A replayed AI connection code or refresh token revokes the connection before the request is answered.** Before, a token stored during the replay could work for a short time, or for up to an hour if the revocation failed to save. If the revocation fails now, the request answers with a server error.
 - **handlebars is updated to 4.7.10.** It is a development dependency of the test tooling and is not used by the application.
 - **The boot error no longer prints generated encryption keys.** When a required key such as `JWT_SIGNING_KEY` is missing, the API and worker now name the missing keys and say how to generate them with `openssl rand -base64 32` or `scripts/keygen.sh`. Before, the error held freshly generated keys, which container platforms copy to shared log stores, and a crash loop wrote a new key on every restart. Generate keys on the host and add them to `.env`.
+- **Updated DOMPurify to 3.5.1** to address published advisories ([GHSA-hrxw-jjj6-2g2j](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j), [GHSA-qm7q-q8h9-jg8q](https://github.com/advisories/GHSA-qm7q-q8h9-jg8q)).
 
 ### Upgrade notes
 
