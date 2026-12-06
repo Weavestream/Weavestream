@@ -143,7 +143,10 @@ export class OAuthProviderService implements OnModuleInit {
   }
 
   private build(ProviderClass: typeof Provider, errors: typeof import('oidc-provider').errors): Provider {
-    const provider = new ProviderClass(this.issuer, this.configuration(errors));
+    const provider = new ProviderClass(
+      this.issuer,
+      this.configuration(errors, () => ProviderClass.ctx?.oidc?.route),
+    );
     // Behind web; the forwarded headers are pinned per request (above).
     provider.proxy = true;
 
@@ -184,16 +187,6 @@ export class OAuthProviderService implements OnModuleInit {
       }
     });
 
-    provider.on('grant.revoked', (ctx: KoaContextWithOIDC | undefined, grantId: string) => {
-      const route = ctx?.oidc?.route;
-      const reason: McpRevokeReason =
-        route === 'token' ? 'token_reuse' : route === 'revocation' ? 'client_revoked' : 'grant_revoked';
-      void this.connections.revokeByGrant(grantId, reason).catch((err: unknown) => {
-        // The grant and its tokens are already gone, so nothing usable is
-        // left; this only records the connection as revoked.
-        this.log.error(`Could not mark connection revoked: ${err instanceof Error ? err.message : String(err)}`);
-      });
-    });
     provider.on('server_error', (_ctx: unknown, err: Error) => {
       this.log.error(`OAuth server error: ${err.message}`);
     });
@@ -201,7 +194,24 @@ export class OAuthProviderService implements OnModuleInit {
     return provider;
   }
 
-  private configuration(errors: typeof import('oidc-provider').errors): Configuration {
+  /** Awaited by the request that ended the grant, so a failure is its error too. */
+  private async onGrantEnded(grantId: string, route: string | undefined): Promise<void> {
+    const reason: McpRevokeReason =
+      route === 'token' ? 'token_reuse' : route === 'revocation' ? 'client_revoked' : 'grant_revoked';
+    try {
+      await this.connections.revokeByGrant(grantId, reason);
+    } catch (err) {
+      // The grant is gone, but an access token stored meanwhile can work
+      // until it expires.
+      this.log.error(`Could not mark connection revoked: ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
+    }
+  }
+
+  private configuration(
+    errors: typeof import('oidc-provider').errors,
+    currentRoute: () => string | undefined,
+  ): Configuration {
     const resource = this.resource;
     return {
       adapter: oauthAdapterFactory({
@@ -209,6 +219,7 @@ export class OAuthProviderService implements OnModuleInit {
         invalidGrant: (description) => new errors.InvalidGrant(description),
         invalidClientAuth: (description) => new errors.InvalidClientAuth(description),
         onReplay: (grantId) => this.connections.revokeByGrant(grantId, 'token_reuse'),
+        onGrantEnded: (grantId) => this.onGrantEnded(grantId, currentRoute()),
       }),
       // Never the library's public development keys. Nothing is signed with
       // this key (opaque access tokens, no ID tokens); it exists only because
@@ -293,9 +304,8 @@ export class OAuthProviderService implements OnModuleInit {
       },
       issueRefreshToken: () => true,
       rotateRefreshToken: true,
-      // A client revocation of any token ends the grant, so one
-      // `grant.revoked` event covers it and the connection never looks live
-      // with no tokens.
+      // A client revocation of any token ends the grant, and the connection
+      // with it, so the connection never looks live with no tokens.
       revokeGrantPolicy: () => true,
       // The library binds tokens to its 10-minute browser session unless
       // `offline_access` was granted, which it never is here. Revocation is
