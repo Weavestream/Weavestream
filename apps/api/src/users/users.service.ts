@@ -660,12 +660,7 @@ export class UsersService {
     // check and the token write, leaving a live setup link on a super admin
     // that a non-super-admin issued. The promotion takes the same lock and
     // voids open links, so whichever commits second sees the other.
-    const {
-      apiKeys: apiKeysRevoked,
-      mcpConnections: mcpConnectionsRevoked,
-      sessionsRevoked,
-      invite,
-    } = await this.prisma.$transaction(async (tx) => {
+    const { invite, auditRow } = await this.prisma.$transaction(async (tx) => {
         if (!(await lockUserForAuthorityChange(tx, id))) throw new NotFoundException();
         const user = await tx.user.findUnique({ where: { id } });
         if (!user) throw new NotFoundException();
@@ -693,24 +688,26 @@ export class UsersService {
           data: { revokedAt: new Date() },
         });
         const invite = await this.setupTokens.issue(id, actor.id, tx);
-        return { ...revoked, sessionsRevoked: sessions.count, invite };
+        // The audit row commits with the revocations and the link, so a
+        // failed audit write rolls all of them back.
+        const auditRow = await this.audit.logWithClient(tx, {
+          actorId: actor.id,
+          action: 'user.invite.created',
+          entityType: 'User',
+          entityId: id,
+          ip: meta.ip,
+          userAgent: meta.userAgent,
+          before: null,
+          after: {
+            expiresAt: invite.expiresAt.toISOString(),
+            apiKeysRevoked: revoked.apiKeys,
+            mcpConnectionsRevoked: revoked.mcpConnections,
+            sessionsRevoked: sessions.count,
+          },
+        });
+        return { invite, auditRow };
       });
-
-    await this.audit.log({
-      actorId: actor.id,
-      action: 'user.invite.created',
-      entityType: 'User',
-      entityId: id,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      after: {
-        expiresAt: invite.expiresAt.toISOString(),
-        apiKeysRevoked,
-        mcpConnectionsRevoked,
-        sessionsRevoked,
-      },
-    });
+    this.audit.dispatch(auditRow);
 
     return { setupUrl: invite.url, expiresAt: invite.expiresAt };
   }

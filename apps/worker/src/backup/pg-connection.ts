@@ -93,7 +93,9 @@ export function buildPgChildConnection(databaseUrl: string): PgChildConnection {
       const eq = pair.indexOf('=');
       const key = decode(eq === -1 ? pair : pair.slice(0, eq)).toLowerCase();
       if (key === 'password') {
-        if (rawPassword === '') rawPassword = eq === -1 ? '' : pair.slice(eq + 1);
+        // libpq reads the query after the userinfo, and a later value
+        // replaces an earlier one; pick the password pg_dump itself would use.
+        rawPassword = eq === -1 ? '' : pair.slice(eq + 1);
         continue;
       }
       if (PRISMA_ONLY_PARAMS.has(key)) continue;

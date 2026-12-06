@@ -71,10 +71,16 @@ describe('buildPgChildConnection', () => {
     expect(c.env.PGPASSWORD).toBe(PW);
   });
 
-  it('prefers the userinfo password and still strips a password= parameter', () => {
+  it('lets a password= parameter replace the userinfo password, as libpq does', () => {
     const c = buildPgChildConnection('postgresql://u:a@h/db?password=b');
     expect(c.dbname).toBe('postgresql://u@h/db');
-    expect(c.env.PGPASSWORD).toBe('a');
+    expect(c.env.PGPASSWORD).toBe('b');
+  });
+
+  it('takes the last of several password= parameters, as libpq does', () => {
+    const c = buildPgChildConnection('postgresql://u@h/db?password=b&sslmode=require&password=c');
+    expect(c.dbname).toBe('postgresql://u@h/db?sslmode=require');
+    expect(c.env.PGPASSWORD).toBe('c');
   });
 
   it('leaves the environment alone when the URL carries no password', () => {

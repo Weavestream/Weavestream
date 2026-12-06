@@ -83,6 +83,7 @@ describeIfDb('super-admin roster and setup-link races (DB)', () => {
   const audit = {
     log: jest.fn().mockResolvedValue(undefined),
     logWithClient: jest.fn().mockResolvedValue(undefined),
+    dispatch: jest.fn(),
   };
   const setupTokens = new SetupTokenService(prisma, {
     values: { APP_URL: 'https://weavestream.example' },

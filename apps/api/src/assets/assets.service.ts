@@ -845,7 +845,12 @@ export class AssetsService {
 
     const filterClauses = [
       ...searchClauses,
-      ...(await this.resolveFieldFilters(companyId, options.layoutId, options.fieldFilters ?? {})),
+      ...(await this.resolveFieldFilters(
+        companyId,
+        options.layoutId,
+        options.fieldFilters ?? {},
+        actor.role === 'CLIENT_USER',
+      )),
     ];
 
     if (filterClauses.length > 0) {
@@ -3967,11 +3972,15 @@ export class AssetsService {
    * The match runs as raw SQL because Prisma's JSON filters have no
    * case-insensitive mode. It is scoped to `companyId` in the WHERE
    * clause and every value is a bound parameter.
+   *
+   * For a client user, a field hidden from clients is treated as unknown, so
+   * the rows a filter returns cannot confirm a guessed hidden value.
    */
   private async resolveFieldFilters(
     companyId: string,
     layoutId: string | undefined,
     fieldFilters: Record<string, string>,
+    clientVisibleOnly: boolean,
   ): Promise<Prisma.AssetWhereInput[]> {
     const slugs = Object.keys(fieldFilters);
     if (slugs.length === 0) return [];
@@ -3981,6 +3990,7 @@ export class AssetsService {
         ...(layoutId ? { assetLayoutId: layoutId } : {}),
         slug: { in: slugs },
         archivedAt: null,
+        ...(clientVisibleOnly ? { visibleToClients: true } : {}),
       },
     });
 

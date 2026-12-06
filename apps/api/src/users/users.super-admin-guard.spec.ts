@@ -84,7 +84,11 @@ function build(target: Record<string, unknown>, otherActiveSuperAdmins = 1) {
     $queryRaw: jest.fn().mockResolvedValue([{ id: 'locked' }]),
     $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
   };
-  const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const audit = {
+    log: jest.fn().mockResolvedValue(undefined),
+    logWithClient: jest.fn(async (_client: unknown, entry: unknown) => entry),
+    dispatch: jest.fn(),
+  };
   const cache = { invalidate: jest.fn().mockResolvedValue(undefined) };
   const tokens = {
     issue: jest.fn().mockResolvedValue({
@@ -525,7 +529,8 @@ describe('re-issue and MFA reset judge the target under its row lock', () => {
     expect(prisma.session.updateMany.mock.invocationCallOrder[0]!).toBeLessThan(
       tokens.issue.mock.invocationCallOrder[0]!,
     );
-    expect(audit.log).toHaveBeenCalledWith(
+    expect(audit.logWithClient).toHaveBeenCalledWith(
+      prisma,
       expect.objectContaining({
         action: 'user.invite.created',
         after: expect.objectContaining({ sessionsRevoked: 3 }),
@@ -550,7 +555,8 @@ describe('re-issue and MFA reset judge the target under its row lock', () => {
       where: { userId: 'actor-1', revokedAt: null, id: { not: OPERATOR_ACTOR.sessionId } },
       data: { revokedAt: expect.any(Date) },
     });
-    expect(audit.log).toHaveBeenCalledWith(
+    expect(audit.logWithClient).toHaveBeenCalledWith(
+      prisma,
       expect.objectContaining({
         action: 'user.invite.created',
         after: expect.objectContaining({ sessionsRevoked: 2 }),
@@ -573,11 +579,19 @@ describe('re-issue and MFA reset judge the target under its row lock', () => {
     expect(tokens.issue).not.toHaveBeenCalled();
   });
 
-  it('reissueInvite audits with the revoked counts, outside the transaction', async () => {
+  it('reissueInvite audits with the revoked counts inside the transaction, then dispatches', async () => {
     const built = build(userRow({ role: 'CLIENT_USER' }));
     built.prisma.apiKey.updateMany.mockResolvedValue({ count: 2 });
     await built.svc.reissueInvite(OPERATOR_ACTOR, 'target-1', META);
-    expect(built.audit.log).toHaveBeenCalledWith(
+    expect(built.audit.log).not.toHaveBeenCalled();
+    expect(built.audit.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'user.invite.created' }),
+    );
+    expect(built.audit.logWithClient.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      built.tokens.issue.mock.invocationCallOrder[0]!,
+    );
+    expect(built.audit.logWithClient).toHaveBeenCalledWith(
+      built.prisma,
       expect.objectContaining({
         action: 'user.invite.created',
         entityId: 'target-1',
