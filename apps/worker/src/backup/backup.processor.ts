@@ -23,6 +23,7 @@ import {
   createManagedWorker,
   type ManagedWorker,
 } from '../common/managed-worker.js';
+import { buildPgChildConnection, redactSecrets } from './pg-connection.js';
 
 /**
  * Postgres `pg_try_advisory_lock` argument used to guarantee at most
@@ -337,6 +338,14 @@ export class BackupWorker implements OnModuleDestroy {
       throw new Error('DATABASE_URL is not set on the worker process');
     }
 
+    // The password goes to the child by environment, never argv (argv is
+    // world-readable via /proc and `ps`). Throws a generic error that
+    // does not quote the URL.
+    const conn = buildPgChildConnection(databaseUrl);
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, ...conn.env };
+    // The child needs neither the full URL nor a second copy of it.
+    delete childEnv.DATABASE_URL;
+
     return new Promise((resolve, reject) => {
       const child = spawn(
         'pg_dump',
@@ -344,13 +353,11 @@ export class BackupWorker implements OnModuleDestroy {
           '--format=custom',
           '--no-owner',
           '--no-acl',
-          // `--dbname` lets pg_dump consume the full connection URL
-          // (host + port + db + user + password) without us having to
-          // split the URI manually. The password lives only in this
-          // child process's argv for the duration of the dump.
-          `--dbname=${databaseUrl}`,
+          // The URL minus its password; PGPASSWORD (in `env` below)
+          // supplies it.
+          `--dbname=${conn.dbname}`,
         ],
-        { stdio: ['ignore', 'pipe', 'pipe'] },
+        { stdio: ['ignore', 'pipe', 'pipe'], env: childEnv },
       );
 
       const hash = createHash('sha256');
@@ -372,7 +379,7 @@ export class BackupWorker implements OnModuleDestroy {
 
       child.on('error', (err) => {
         out.destroy();
-        reject(err);
+        reject(new Error(redactSecrets(err.message, conn.secrets)));
       });
 
       child.on('close', (code) => {
@@ -380,9 +387,10 @@ export class BackupWorker implements OnModuleDestroy {
           if (code === 0) {
             resolve({ sizeBytes: bytes, sha256: hash.digest('hex') });
           } else {
-            const stderr = Buffer.concat(stderrChunks)
-              .toString('utf8')
-              .trim();
+            const stderr = redactSecrets(
+              Buffer.concat(stderrChunks).toString('utf8').trim(),
+              conn.secrets,
+            );
             reject(
               new Error(
                 `pg_dump exited with code ${code}${stderr ? `: ${stderr}` : ''}`,

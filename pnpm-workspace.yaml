@@ -152,6 +152,14 @@ overrides:
   # throws on hostile array elements, fixed in 6.16.1. Via express 5
   # (^6.14.0) under Nest and the MCP SDK.
   qs: 6.16.2
+  # Security advisories in handlebars 4.7.9, fixed in 4.7.10. Scope
+  # limiter, like nanoid above: ts-jest 29.4.14 declares handlebars
+  # ^4.7.9, so the range admits the fix, but `pnpm update handlebars -r`
+  # is wider than one package warrants. Dev-only: ts-jest is a
+  # devDependency of every workspace app and nothing in the application
+  # source imports handlebars. Drop once ts-jest's lockfile entry resolves
+  # >=4.7.10 on its own. Pinned exactly, for the same reason as postcss.
+  handlebars: 4.7.10
 
 supportedArchitectures:
   os:
