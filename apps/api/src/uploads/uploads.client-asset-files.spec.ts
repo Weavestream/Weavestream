@@ -27,6 +27,7 @@ function upload(over: Partial<Upload> & { id: string }): Upload {
     thumbnailKey: null,
     attachedToType: 'asset',
     attachedToId: 'asset-1',
+    fileFieldUpload: false,
     deletedAt: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     ...over,
@@ -73,9 +74,19 @@ function build(rows: Upload[], fieldValues: FieldValueRow[], existingAssets = ['
     async (args: { where: { id: { in: string[] }; companyId: string } }) =>
       args.where.id.in.filter((id) => existingAssets.includes(id)).map((id) => ({ id })),
   );
+  // A client list page is chosen in SQL (`clientPageRows`); here it is every
+  // row after the cursor, so the service's own filter still decides.
+  const pageQuery = jest.fn(async (query: Prisma.Sql) => {
+    const cursor = query.values.find((v) => rows.some((r) => r.id === v));
+    const take = query.values[query.values.length - 1] as number;
+    const from = cursor ? rows.findIndex((r) => r.id === cursor) + 1 : 0;
+    return rows.slice(from, from + take).map((r) => ({ id: r.id }));
+  });
   const audit = { log: jest.fn() };
   const prisma = {
-    $queryRaw: refsQuery,
+    $queryRaw: jest.fn((query: Prisma.Sql) =>
+      query.sql.includes('ORDER BY u.created_at') ? pageQuery(query) : refsQuery(query),
+    ),
     upload: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       findFirstOrThrow: jest
@@ -89,7 +100,28 @@ function build(rows: Upload[], fieldValues: FieldValueRow[], existingAssets = ['
         .mockImplementation(async (args: { where: { id: string } }) =>
           rows.find((r) => r.id === args.where.id) ?? null,
         ),
-      findMany: jest.fn().mockResolvedValue(rows),
+      // The flag lookup (`fileFieldUpload: true`) is answered from the rows;
+      // a listing pages through them in the given order, by id cursor.
+      findMany: jest.fn(
+        async (args?: {
+          where?: { id?: { in: string[] }; fileFieldUpload?: boolean };
+          take?: number;
+          cursor?: { id: string };
+          skip?: number;
+        }) => {
+          if (args?.where?.fileFieldUpload === true) {
+            return rows
+              .filter((r) => r.fileFieldUpload && (args.where?.id?.in ?? []).includes(r.id))
+              .map((r) => ({ id: r.id }));
+          }
+          if (args?.where?.id?.in) return rows.filter((r) => args.where!.id!.in.includes(r.id));
+          const from = args?.cursor
+            ? rows.findIndex((r) => r.id === args.cursor!.id) + (args.skip ?? 0)
+            : 0;
+          const rest = rows.slice(from);
+          return args?.take ? rest.slice(0, args.take) : rest;
+        },
+      ),
     },
     asset: { findMany: assetFindMany },
     article: { findMany: jest.fn().mockResolvedValue([]) },
@@ -103,7 +135,7 @@ function build(rows: Upload[], fieldValues: FieldValueRow[], existingAssets = ['
     audit as never,
     { values: { MAX_UPLOAD_MB: 1, ALLOWED_UPLOAD_MIME: '' } } as never,
   );
-  return { service, prisma, refsQuery, assetFindMany };
+  return { service, prisma, refsQuery, pageQuery, assetFindMany };
 }
 
 describe('UploadsService asset uploads and hidden FILE fields (single read)', () => {
@@ -256,6 +288,151 @@ describe('UploadsService.heldOnlyByHiddenFields', () => {
     ]);
     const held = await service.heldOnlyByHiddenFields(CO, ['u-hidden', 'u-both', 'u-visible', 'u-archived', 'u-panel']);
     expect([...held].sort()).toEqual(['u-archived', 'u-hidden']);
+  });
+});
+
+describe('UploadsService a file that was a FILE field value', () => {
+  // Cleared or replaced in a hidden field: no field holds it, but it is not a
+  // panel attachment either.
+  it('is denied to a client once no field holds it', async () => {
+    const { service } = build([upload({ id: 'u1', fileFieldUpload: true })], []);
+    await expect(service.get(CO, 'u1', clientActor)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('stays readable to a client while a visible field holds it', async () => {
+    const { service } = build(
+      [upload({ id: 'u1', fileFieldUpload: true })],
+      [fileValue(['u1'], { visibleToClients: true })],
+    );
+    await expect(service.get(CO, 'u1', clientActor)).resolves.toMatchObject({ id: 'u1' });
+  });
+
+  it('is left out of a client photo listing, beside a panel attachment that stays', async () => {
+    const { service, assetFindMany } = build(
+      [upload({ id: 'u-former', fileFieldUpload: true }), upload({ id: 'u-panel' })],
+      [],
+    );
+    const page = await service.listPhotos(CO, { actor: clientActor });
+    expect(page.items.map((i) => i.id)).toEqual(['u-panel']);
+    // The flagged file needs no asset lookup.
+    expect(assetFindMany).toHaveBeenCalledWith({
+      where: { id: { in: ['asset-1'] }, companyId: CO },
+      select: { id: true },
+    });
+  });
+
+  it('stays readable to staff', async () => {
+    const { service } = build([upload({ id: 'u1', fileFieldUpload: true })], []);
+    await expect(service.get(CO, 'u1', staffActor)).resolves.toMatchObject({ id: 'u1' });
+  });
+});
+
+describe('UploadsService client-readable FILE entries (asset version history)', () => {
+  const former = 'aa000000-0000-4000-8000-000000000001';
+  const panel = 'aa000000-0000-4000-8000-000000000002';
+
+  it('applies the upload read rule, by id in any case, and skips ids that are not UUIDs', async () => {
+    const { service, prisma } = build([upload({ id: former, fileFieldUpload: true }), upload({ id: panel })], []);
+    const readable = await service.clientReadableFileUploadIds(CO, [former, panel.toUpperCase(), 'not-a-uuid'], clientActor);
+    expect([...readable]).toEqual([panel]);
+    const where = (prisma.upload.findMany as jest.Mock).mock.calls[0]![0].where;
+    expect(where).toMatchObject({ companyId: CO, deletedAt: null, attachedToType: 'asset' });
+    expect(where.id.in).toEqual([former, panel]);
+  });
+
+  it('reads nothing for no ids', async () => {
+    const { service, prisma } = build([], []);
+    expect(await service.clientReadableFileUploadIds(CO, ['x'], clientActor)).toEqual(new Set());
+    expect(prisma.upload.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('UploadsService list pages for a client', () => {
+  // Hidden rows lead the list and sit between visible ones.
+  const rows = [
+    upload({ id: 'h1', fileFieldUpload: true }),
+    upload({ id: 'h2', fileFieldUpload: true }),
+    upload({ id: 'h3', fileFieldUpload: true }),
+    upload({ id: 'p1' }),
+    upload({ id: 'p2' }),
+    upload({ id: 'h4', fileFieldUpload: true }),
+    upload({ id: 'p3' }),
+  ];
+  const hidden = ['h1', 'h2', 'h3', 'h4'];
+
+  it('fills each page with readable rows and never returns a hidden id as the cursor', async () => {
+    const { service } = build(rows, []);
+    const first = await service.listPhotos(CO, { actor: clientActor, limit: 2 });
+    expect(first.items.map((i) => i.id)).toEqual(['p1', 'p2']);
+    expect(first.nextCursor).toBe('p2');
+    const second = await service.listPhotos(CO, { actor: clientActor, limit: 2, cursor: first.nextCursor! });
+    expect(second.items.map((i) => i.id)).toEqual(['p3']);
+    expect(second.nextCursor).toBeNull();
+    for (const cursor of [first.nextCursor, second.nextCursor]) {
+      expect(hidden).not.toContain(cursor);
+    }
+  });
+
+  it('ends with no cursor when only hidden rows are left', async () => {
+    const { service } = build([upload({ id: 'p1' }), ...hidden.map((id) => upload({ id, fileFieldUpload: true }))], []);
+    const page = await service.listPhotos(CO, { actor: clientActor, limit: 1 });
+    expect(page.items.map((i) => i.id)).toEqual(['p1']);
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it('keeps paging when a selected row is deleted before it is fetched', async () => {
+    const list = ['p1', 'p2', 'p3', 'p4'].map((id) => upload({ id }));
+    const { service, prisma } = build(list, []);
+    const findMany = prisma.upload.findMany as jest.Mock;
+    const real = findMany.getMockImplementation()!;
+    // p2 is chosen by the page query, then deleted before the row fetch.
+    findMany.mockImplementation(async (args: { where?: { id?: { in?: string[] } } }) => {
+      const found = (await real(args)) as Upload[];
+      return args?.where?.id?.in ? found.filter((r) => r.id !== 'p2') : found;
+    });
+    const page = await service.listPhotos(CO, { actor: clientActor, limit: 2 });
+    expect(page.items.map((i) => i.id)).toEqual(['p1', 'p3']);
+    expect(page.nextCursor).toBe('p3');
+  });
+
+  it('checks a cursor from the caller against the read rule, but not its own continuation', async () => {
+    const { service, pageQuery } = build(rows, []);
+    // From the caller's cursor h1, the first batch (h2, h3, p1) fills one
+    // item of two, so a second batch starts after p1.
+    await service.listPhotos(CO, { actor: clientActor, limit: 2, cursor: 'h1' });
+    expect(pageQuery).toHaveBeenCalledTimes(2);
+    const [first, second] = pageQuery.mock.calls.map(([q]) => q);
+    expect(first!.sql).toContain('c.deleted_at IS NULL');
+    expect(first!.values).toContain('h1');
+    expect(second!.sql).not.toContain('c.deleted_at IS NULL');
+    expect(second!.values).toContain('p1');
+  });
+
+  it('chooses a client page in the database by the client read rule', async () => {
+    const { service, pageQuery } = build(rows, []);
+    await service.listPhotos(CO, { actor: clientActor, limit: 2 });
+    const { sql } = pageQuery.mock.calls[0]![0];
+    expect(sql).toContain('file_field_upload');
+    expect(sql).toContain('ORDER BY u.created_at DESC, u.id ASC');
+  });
+
+  it('pages staff through every row', async () => {
+    const { service, pageQuery } = build(rows, []);
+    const first = await service.listPhotos(CO, { actor: staffActor, limit: 2 });
+    expect(first.items.map((i) => i.id)).toEqual(['h1', 'h2']);
+    expect(first.nextCursor).toBe('h2');
+    expect(pageQuery).not.toHaveBeenCalled();
+  });
+
+  it('reads one batch for a staff page, even when the page comes out short', async () => {
+    const { service, prisma } = build(rows, []);
+    const findMany = prisma.upload.findMany as jest.Mock;
+    // The gallery filter drops every row of this batch.
+    jest.spyOn(service as never, 'filterForActor').mockResolvedValue([] as never);
+    const page = await service.listPhotos(CO, { actor: staffActor, limit: 2 });
+    expect(page.items).toEqual([]);
+    expect(page.nextCursor).toBe('h2');
+    expect(findMany.mock.calls.filter(([args]) => args?.orderBy)).toHaveLength(1);
   });
 });
 

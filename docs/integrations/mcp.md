@@ -14,7 +14,7 @@ Weavestream speaks the [Model Context Protocol](https://modelcontextprotocol.io)
 | Address | `https://<your-instance>/mcp` | `node apps/mcp/dist/index.js` on your machine |
 | Sign-in | Your normal Weavestream login and MFA (OAuth) | An [API key](../security/api-keys.md) |
 | Turned on by | **Admin → Settings → API & MCP → Allow remote AI connections** | **Admin → Settings → API & MCP → Allow API keys** |
-| Managed in | **Account → AI connections** | **Account → API keys** |
+| Managed in | **Profile → AI connections** | **Profile → API keys** |
 | Reaches | The MCP tools only | Every REST route its owner can use |
 
 ## Remote: AI apps over OAuth
@@ -30,7 +30,7 @@ An administrator chooses which AI apps can sign in at `/mcp`, in **Admin → Set
 
 Everything else is the same for both choices: the **Allow remote AI connections** switch, sign-in with MFA, the consent page with a step-up, **Read only** or **Read and change**, tokens that work only on `/mcp`, revocation, and the audit trail.
 
-Changing from **Any MCP app** back to **Claude and ChatGPT only** refuses connections from other apps at once, but does not delete them. They stay listed in **Account → AI connections** and the Security center, where they can be revoked, and they work again if you allow any MCP app again.
+Changing from **Any MCP app** back to **Claude and ChatGPT only** refuses connections from other apps at once, but does not delete them. They stay listed in **Profile → AI connections** and the Security center, where they can be revoked, and they work again if you allow any MCP app again.
 
 ### Requirements
 
@@ -101,7 +101,7 @@ Whatever you choose, the app can never see passwords, TOTP codes or vault notes,
 
 ### Revoking a connection
 
-- **You:** **Account → AI connections → Revoke**.
+- **You:** **Profile → AI connections → Revoke**.
 - **An administrator:** **Admin → Security center → AI connections → Revoke** (needs the user-management permission and MFA step-up).
 - **Automatically**, together with your API keys, when you change your password or sign out other sessions, or when an administrator resets your MFA, re-invites or deactivates you, and when the `reset-password`, `reset-mfa` or `rotate-sessions` CLI commands run.
 
@@ -120,7 +120,7 @@ A revoked connection stops working on its next request. Turning **Allow remote A
 `apps/mcp` is a local MCP server. When the administrator has chosen **Any MCP app**, Claude Code can also [connect remotely](#connect-another-app) without an API key; the local server still works in both modes. It calls the Weavestream REST API with an [API key](../security/api-keys.md), so the agent has **exactly** the key owner's permissions.
 
 1. Make sure API keys are turned on: **Admin → Settings → API & MCP → Allow API keys** (an administrator does this once).
-2. Create an API key: **Account → API keys → New API key**.
+2. Create an API key: **Profile → API keys → New API key**.
    - Leave **Allow this key to make changes** off if the agent only needs to answer questions. The write tools then fail with a clear error.
    - Leave **Allow password reveal** off: the MCP server never reveals passwords, so an agent's key does not need it.
 3. Build the server and the shared package it uses: `pnpm --filter @weavestream/mcp... build`.

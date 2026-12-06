@@ -3,7 +3,7 @@ import jsxA11y from 'eslint-plugin-jsx-a11y';
 import tseslint from 'typescript-eslint';
 
 /**
- * CLAUDE.md: mobile is a separate app, not a responsive skin.
+ * AGENTS.md: mobile is a separate app, not a responsive skin.
  * `DataTable`/`DataColumn` are a desktop standard, the icon set is drawn
  * for a 16px viewport, and the radius scale is 3–8px against mobile's
  * 9–30px. Sharing components would drag both toward a compromise neither
@@ -18,7 +18,7 @@ import tseslint from 'typescript-eslint';
 const NO_APPS_WEB = {
   group: ['**/apps/web/**', '**/web/src/**', '**/../web/**'],
   message:
-    'Do not import from apps/web. Promote shared logic into packages/shared instead (CLAUDE.md).',
+    'Do not import from apps/web. Promote shared logic into packages/shared instead (AGENTS.md).',
 };
 
 export default tseslint.config(

@@ -13,7 +13,7 @@ import {
  * per `{accent}-{themePref}` pair, and the `/m` route handler picks one
  * by this key — a lookup into a closed set generated from compile-time
  * enums, never string substitution of request data into HTML
- * (CLAUDE.md §3).
+ * (root AGENTS.md §3).
  *
  * `parseUiCookie` already degrades unknown values to the defaults, but
  * this validates against the enums again on purpose: the key becomes a

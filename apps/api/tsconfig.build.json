@@ -12,6 +12,8 @@
     "src/integrations/reconstruction/reconstruction-test-database.ts",
     // In-memory ioredis stand-in for the membership cache specs.
     "src/cache/in-memory-redis.testing.ts",
+    // In-memory People store for the match specs.
+    "src/assets/people-world.testing.ts",
     // Breeze contract check (CI tooling, scripts/check-breeze-contract.ts);
     // it loads the TypeScript compiler, which the images do not ship.
     "src/integrations/drivers/breeze/breeze-upstream-contract.ts"

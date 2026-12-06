@@ -21,7 +21,7 @@ import { FieldTypesRegistry } from '../field-types/field-types.registry.js';
  * the helper itself only depends on a Prisma TransactionClient.
  */
 describe('AssetsService.linkFileFieldUploadsToAsset', () => {
-  type Tx = { upload: { updateMany: jest.Mock } };
+  type Tx = { upload: { updateMany: jest.Mock }; $executeRaw: jest.Mock };
 
   function makeService(): {
     service: AssetsService;
@@ -29,7 +29,8 @@ describe('AssetsService.linkFileFieldUploadsToAsset', () => {
     tx: Tx;
   } {
     const updateMany = jest.fn().mockResolvedValue({ count: 0 });
-    const tx: Tx = { upload: { updateMany } };
+    // The shared lock that orders the save against upload confirmation.
+    const tx: Tx = { upload: { updateMany }, $executeRaw: jest.fn().mockResolvedValue(1) };
     const service = new AssetsService(
       {} as never,
       {} as never,
@@ -90,7 +91,8 @@ describe('AssetsService.linkFileFieldUploadsToAsset', () => {
       }
     ).linkFileFieldUploadsToAsset(tx, 'c1', 'asset-1', layout, values);
 
-    expect(updateMany).toHaveBeenCalledTimes(1);
+    // Link, then flag as a FILE field file.
+    expect(updateMany).toHaveBeenCalledTimes(2);
     const call = updateMany.mock.calls[0][0] as {
       where: {
         id: { in: string[] };
@@ -107,6 +109,42 @@ describe('AssetsService.linkFileFieldUploadsToAsset', () => {
     expect(call.where.deletedAt).toBeNull();
     expect(call.where.id.in.sort()).toEqual(['u-1', 'u-2', 'u-3']);
     expect(call.data.attachedToId).toBe('asset-1');
+  });
+
+  it('flags every FILE-field upload of the company, whichever asset it is linked to', async () => {
+    const { service, updateMany, tx } = makeService();
+    const layout = { fields: [fileField('photo'), fileField('docs')] };
+    const values = {
+      photo: [{ uploadId: 'u-1', filename: 'a.png', mimeType: 'image/png', sizeBytes: 1 }],
+      docs: [{ uploadId: 'u-2', filename: 'b.pdf', mimeType: 'application/pdf', sizeBytes: 1 }],
+    };
+
+    await (
+      service as unknown as {
+        linkFileFieldUploadsToAsset: (
+          tx: unknown,
+          companyId: string,
+          assetId: string,
+          layout: unknown,
+          values: Record<string, unknown>,
+        ) => Promise<void>;
+      }
+    ).linkFileFieldUploadsToAsset(tx, 'c1', 'asset-1', layout, values);
+
+    const flag = updateMany.mock.calls[1][0] as {
+      where: Record<string, unknown> & { id: { in: string[] } };
+      data: Record<string, unknown>;
+    };
+    expect(flag.where.companyId).toBe('c1');
+    expect(flag.where.attachedToType).toBe('asset');
+    expect(flag.where).not.toHaveProperty('attachedToId');
+    expect(flag.where.id.in.sort()).toEqual(['u-1', 'u-2']);
+    expect(flag.data).toEqual({ fileFieldUpload: true });
+    // The shared per-upload lock is taken before the writes, in sorted order.
+    const lock = tx.$executeRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+    expect(lock[0].join('?')).toContain('pg_advisory_xact_lock_shared');
+    expect(lock[1]).toEqual(['upload-file-field:u-1', 'upload-file-field:u-2']);
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(updateMany.mock.invocationCallOrder[0]!);
   });
 
   it('is a no-op when there are no FILE fields with uploads', async () => {
@@ -151,7 +189,7 @@ describe('AssetsService.linkFileFieldUploadsToAsset', () => {
       }
     ).linkFileFieldUploadsToAsset(tx, 'c1', 'asset-1', layout, values);
 
-    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(updateMany).toHaveBeenCalledTimes(2);
     const call = updateMany.mock.calls[0][0] as { where: { id: { in: string[] } } };
     expect(call.where.id.in).toEqual(['u-real']);
   });

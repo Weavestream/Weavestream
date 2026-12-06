@@ -20,6 +20,8 @@ import {
   IntegrationDomainSyncService,
   domainSyncWarning,
   hasDomainFeed,
+  IntegrationCompanyProfileService,
+  profileFillWarning,
 } from '@weavestream/api/integrations';
 import {
   createManagedWorker,
@@ -55,6 +57,7 @@ export class IntegrationSyncMappingWorker implements OnModuleDestroy {
     private readonly runner: IntegrationSyncRunnerService,
     private readonly audit: AuditLogService,
     private readonly providerDomains: IntegrationDomainSyncService,
+    private readonly companyProfile: IntegrationCompanyProfileService,
   ) {}
 
   async start(): Promise<void> {
@@ -269,6 +272,18 @@ export class IntegrationSyncMappingWorker implements OnModuleDestroy {
         this.logger.warn(
           `${message} (mapping=${mapping.id}): ${err instanceof Error ? err.message : String(err)}`,
         );
+        outcomes.at(-1)?.conflicts.push({ kind: 'validation_error', externalId: '', message });
+      }
+    }
+    // Opt-in company profile fill (phone, address, website; preserve_manual):
+    // once per mapping run, after the resources. The service checks the
+    // mapping's own opt-in. A failure is a run warning, never a failed mapping.
+    if (this.companyProfile.supports(run.integration.driver) && !legacy && !payload.dryRun) {
+      try {
+        await this.companyProfile.syncMapping(mapping.id, auditActorId);
+      } catch (err) {
+        const message = profileFillWarning(err);
+        this.logger.warn(`${message} (mapping=${mapping.id}): ${err instanceof Error ? err.name : 'unknown error'}`);
         outcomes.at(-1)?.conflicts.push({ kind: 'validation_error', externalId: '', message });
       }
     }

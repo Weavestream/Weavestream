@@ -13,6 +13,7 @@ import type { CreateApiKeyInput } from '@weavestream/shared';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import type { RequestMeta } from '../common/request-meta.js';
 import {
+  assertDelegationAllowed,
   lockUserForDelegatedMint,
   revokeDelegatedAccessForUser,
   type RevokedDelegatedAccess,
@@ -26,7 +27,7 @@ import {
  * is 32 bytes of CSPRNG output, base64url encoded, and is compared against a
  * stored SHA-256 digest in constant time.
  *
- * On the choice of SHA-256 over Argon2id (CLAUDE.md §2): the rule exists
+ * On the choice of SHA-256 over Argon2id (AGENTS.md §2): the rule exists
  * because passwords are low-entropy and must survive offline cracking. This
  * secret is 256 bits of `randomBytes` with no structure to guess, so a fast
  * digest is preimage-safe, and it is verified on every single request where a
@@ -55,7 +56,7 @@ export interface MintedApiKey {
   record: ApiKey;
   /**
    * The full token, returned exactly once at creation and never recoverable.
-   * Permitted under the one-time-delivery carve-out in CLAUDE.md §2: it is
+   * Permitted under the one-time-delivery carve-out in AGENTS.md §2: it is
    * server-generated for this authorized request, never reflected from the
    * request body, never logged, and the mint itself is audited by id.
    */
@@ -238,7 +239,7 @@ export class ApiKeyService {
 
   /**
    * Audited mint. The audit row records the key's id, name and scopes — never
-   * the secret (CLAUDE.md §2: audit the transition by reference, not value).
+   * the secret (AGENTS.md §2: audit the transition by reference, not value).
    */
   async create(actor: AuthedUser, dto: CreateApiKeyInput, meta: RequestMeta) {
     // A key minted while the switch is off would be dead on arrival, and the
@@ -246,9 +247,10 @@ export class ApiKeyService {
     if (!(await this.settings.apiKeysEnabled())) {
       throw new ForbiddenException('API keys are turned off for this workspace.');
     }
+    assertDelegationAllowed(actor);
 
     // Key row and audit row commit together. If the audit write fails the key
-    // never exists: no unaudited credential (CLAUDE.md §2) and no live key the
+    // never exists: no unaudited credential (AGENTS.md §2) and no live key the
     // caller never received.
     const { record, token } = await this.prisma.$transaction(async (tx) => {
       // Serialize with a concurrent role/access edit on this user, so the
@@ -302,7 +304,7 @@ export class ApiKeyService {
   /**
    * Audited revoke, scoped to the acting user. A guessed id belonging to
    * someone else matches nothing and is indistinguishable from absent, so this
-   * cannot be used to probe for other users' keys (CLAUDE.md §1).
+   * cannot be used to probe for other users' keys (AGENTS.md §1).
    */
   async revoke(actor: AuthedUser, id: string, meta: RequestMeta): Promise<void> {
     const { count } = await this.prisma.apiKey.updateMany({

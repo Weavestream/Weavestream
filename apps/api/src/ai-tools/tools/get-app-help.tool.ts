@@ -14,7 +14,7 @@ export class GetAppHelpAiTool implements AiReadTool {
   constructor(private readonly help: AppHelpService) {}
 
   async resolveCompanyId(ctx: AiToolExecutionContext): Promise<'self-scoped' | null> {
-    // Defense-in-depth (CLAUDE.md §7): app-help is not offered to
+    // Defense-in-depth (AGENTS.md §7): app-help is not offered to
     // CLIENT_USER (portal role) — the corpus is admin/operator how-to
     // they can't act on (F13) — but the model is not a trusted principal,
     // so deny at execution too. `null` routes to the shared unavailable

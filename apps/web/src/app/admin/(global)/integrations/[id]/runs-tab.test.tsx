@@ -315,3 +315,36 @@ it('shows a run with a mass-removal hold as warnings, not as a routine first mis
   expect(screen.queryByText('succeeded')).not.toBeInTheDocument();
   expect(screen.getAllByText(/4 held for review/).length).toBeGreaterThan(0);
 });
+
+it('puts identity conflicts first, with a banner that counts them across companies', async () => {
+  const run = {
+    id: 'run-identity', mode: 'full', kind: 'manual', status: 'succeeded', dryRun: false,
+    createdAt: '2026-07-14T00:00:00.000Z', startedAt: null, totals: null,
+  };
+  const identity = { kind: 'identity_conflict', externalId: 'raw-id', message: 'Different directory account.' };
+  const result = (id: string, conflicts: unknown[]) => ({
+    id, integrationCompanyMappingId: `m-${id}`, companyId: `c-${id}`, companyName: `Company ${id}`, status: 'succeeded', totals: null, error: null, conflicts,
+  });
+  apiFetch.mockResolvedValueOnce({ ok: true, data: { run, companyResults: [
+    result('1', [{ kind: 'validation_error', externalId: '', message: 'Something else.' }, identity]),
+    result('2', [identity]),
+  ] } });
+  render(<RunsTab integration={{ id: 'integration-1', resources: [] } as never} mappings={[]} runs={[run] as never} />);
+  fireEvent.click(screen.getByRole('button', { name: 'View run details' }));
+  const banner = await screen.findByRole('alert');
+  expect(banner).toHaveTextContent('2 identity conflicts');
+  expect(banner).toHaveTextContent('Company 1, Company 2');
+  const items = screen.getAllByRole('listitem').map((li) => li.textContent);
+  expect(items[0]).toMatch(/identity conflict.*Different directory account/);
+  expect(items[1]).toMatch(/Something else/);
+  expect(screen.queryByText(/raw-id/)).not.toBeInTheDocument();
+});
+
+it('shows no identity banner without identity conflicts', async () => {
+  const run = { id: 'run-none', mode: 'full', kind: 'manual', status: 'succeeded', dryRun: false, createdAt: '2026-07-14T00:00:00.000Z', startedAt: null, totals: null };
+  apiFetch.mockResolvedValueOnce({ ok: true, data: { run, companyResults: [] } });
+  render(<RunsTab integration={{ id: 'integration-1', resources: [] } as never} mappings={[]} runs={[run] as never} />);
+  fireEvent.click(screen.getByRole('button', { name: 'View run details' }));
+  expect(await screen.findByText('No company results recorded.')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});

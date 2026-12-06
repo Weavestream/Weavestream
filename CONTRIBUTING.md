@@ -21,7 +21,7 @@ Participation in this project is governed by our
 
 ## Development setup
 
-See [docs/DEVELOPING.md](docs/DEVELOPING.md) for the full contributor
+See [docs/development/index.md](docs/development/index.md) for the full contributor
 quickstart (pnpm install, running tests, the `compose.build.yml`
 override for building images locally, etc.).
 
@@ -31,7 +31,7 @@ Short version:
 pnpm install
 cp .env.example .env
 ./scripts/keygen.sh >> .env   # or scripts\keygen.ps1 on Windows
-docker compose -f compose.yml -f compose.build.yml up -d --build postgres redis minio
+docker compose -f compose.yml -f compose.build.yml up -d postgres redis
 pnpm prisma:migrate
 pnpm dev
 ```
@@ -59,8 +59,19 @@ Before opening a PR, please make sure:
       just for the handful that are commonly tuned.
 - [ ] If you added a new Prisma migration, it's included and CI's
       `prisma-migrate-dry-run` job is green.
+- [ ] `git diff --check` is clean.
+- [ ] User-visible changes have an entry under `## [Unreleased]` in
+      [docs/overview/changelog.md](docs/overview/changelog.md).
 - [ ] The PR description explains **why** the change is needed, not only
       what it does.
+- [ ] Security-relevant changes (new endpoints, authz/crypto/data-access
+      changes, new dependencies, security config) are listed under
+      **Security notes** in the PR description.
+
+For a design-level change (a new provider, a new subsystem, a different
+approach to an existing feature), open an issue or Discussion first.
+The coding rules every PR is reviewed against are in
+[AGENTS.md](AGENTS.md) — read it even if you do not use an AI assistant.
 
 ## Commit style
 
@@ -79,7 +90,7 @@ guessing. Closes #123.
 
 End-users pull tagged images from GHCR. The full release process — git
 tag → GitHub Actions → GHCR multi-arch image — is documented in
-[docs/RELEASING.md](docs/RELEASING.md). Maintainers only.
+[docs/development/releasing.md](docs/development/releasing.md). Maintainers only.
 
 ## Questions
 

@@ -10,7 +10,7 @@ import { McpConnectionsService } from './mcp-connections.service.js';
 /**
  * A user's own remote AI connections. Scoped to the acting user in the
  * query; no user id is ever taken from the client, and another user's
- * connection id is a 404 (CLAUDE.md §1). Interactive only: neither a key nor
+ * connection id is a 404 (AGENTS.md §1). Interactive only: neither a key nor
  * a connection may list or revoke connections.
  */
 @Controller({ path: 'me/mcp-connections', version: '1' })

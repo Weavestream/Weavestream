@@ -57,7 +57,7 @@ const TOUCH_INTERVAL_MS = 5 * 60_000;
  * usable-looking is left behind.
  *
  * Every read and write by a user is scoped to that user in the query
- * (CLAUDE.md §1). Admin paths are separate methods behind their own
+ * (AGENTS.md §1). Admin paths are separate methods behind their own
  * permission.
  */
 @Injectable()

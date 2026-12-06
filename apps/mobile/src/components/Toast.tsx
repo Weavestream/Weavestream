@@ -46,7 +46,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   // Monotonic counter rather than `crypto.randomUUID()`: the app is
   // routinely served over plain HTTP to LAN devices in development,
-  // where secure-context crypto is undefined (CLAUDE.md).
+  // where secure-context crypto is undefined (AGENTS.md).
   const nextId = useRef(0);
   const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
 

@@ -1,6 +1,6 @@
 {
   "version": "4.6.0",
-  "created": "2026-11-07T18:10:25Z",
+  "created": "2026-11-30T12:17:28Z",
   "files": [
     {
       "path": ".nojekyll"
@@ -486,6 +486,18 @@
     },
     {
       "path": "guides/security-center/index.html"
+    },
+    {
+      "path": "guides/sso-google-workspace.md"
+    },
+    {
+      "path": "guides/sso-google-workspace/index.html"
+    },
+    {
+      "path": "guides/sso-microsoft-entra.md"
+    },
+    {
+      "path": "guides/sso-microsoft-entra/index.html"
     },
     {
       "path": "guides/writing-articles.md"

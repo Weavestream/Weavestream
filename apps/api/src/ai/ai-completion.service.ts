@@ -86,7 +86,7 @@ export function visibleText(content: string): string {
 }
 
 /**
- * Model output is untrusted input (CLAUDE.md §7). Reduce a raw
+ * Model output is untrusted input (AGENTS.md §7). Reduce a raw
  * completion to a bounded plain-text summary: think-strip → flatten any
  * markdown the model emitted → drop control characters → collapse
  * whitespace → cap at the shared 280-char excerpt budget (word-boundary

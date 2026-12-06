@@ -2,7 +2,7 @@
  * Defensive extractors for Tiptap node attributes.
  *
  * `normaliseTiptapDoc` validates only the ROOT of a stored doc; every
- * attr below it is untrusted `unknown` (CLAUDE.md §3/§7 — stored docs
+ * attr below it is untrusted `unknown` (AGENTS.md §3/§7 — stored docs
  * are user input). React throws outright on object-valued children, so
  * nothing from `attrs` may reach JSX without passing through one of
  * these.

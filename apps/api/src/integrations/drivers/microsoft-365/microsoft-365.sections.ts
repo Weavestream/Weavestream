@@ -72,6 +72,8 @@ export function userStandardFields(u: MicrosoftUser): Record<string, string> {
     job_title: str(u.jobTitle),
     department: str(u.department),
     phone: business ?? normalizePhone(str(u.mobilePhone)),
+    // The Graph user id is the Entra object id; Halo reports the same value as `azureoid`.
+    entra_object_id: str(u.id)?.toLowerCase(),
   });
 }
 

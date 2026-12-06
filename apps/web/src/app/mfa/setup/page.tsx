@@ -1,6 +1,6 @@
 import { AuthShell } from '../../../components/shell/auth-shell';
 import MfaSetupClient from './mfa-setup-client';
-import { safeNextPath } from '../../../lib/safe-next-path';
+import { safeNextPath } from '@weavestream/shared';
 
 export default async function MfaSetupPage({
   searchParams,

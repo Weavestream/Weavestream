@@ -25,6 +25,7 @@ export { Checkbox } from './checkbox';
 export { Kbd } from './kbd';
 export { Panel } from './panel';
 export { ShowMore } from './show-more';
+export { TextAction } from './text-action';
 export { CompanyMark } from './company-mark';
 export { CompanyAvatar } from './company-avatar';
 export { LayoutSwatch } from './layout-swatch';

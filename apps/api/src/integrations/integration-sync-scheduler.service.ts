@@ -15,6 +15,13 @@ import {
 import { IntegrationDriverRegistry } from './drivers/integration-driver.registry.js';
 
 /**
+ * Sync crons are UTC everywhere the UI shows them ("00:00 UTC", "Daily at
+ * 00:35 UTC"). Without `tz`, BullMQ reads the pattern in the process time
+ * zone, so a host with `TZ` set would run every schedule at a shifted hour.
+ */
+const SYNC_SCHEDULE_TZ = 'Etc/UTC';
+
+/**
  * Phase 11 — owns BullMQ repeatable registrations for Integration sync
  * schedules. Lives in `IntegrationsCoreModule` so `IntegrationsService`
  * (also in core) can call `refreshFor` from CRUD paths without crossing
@@ -165,7 +172,7 @@ export class IntegrationSyncSchedulerService {
     if (kind === 'security') {
       await queue.upsertJobScheduler(
         schedulerId,
-        { pattern },
+        { pattern, tz: SYNC_SCHEDULE_TZ },
         {
           name: CloudflareDriftSweepJobNames.scheduled,
           data: { integrationId },
@@ -174,7 +181,7 @@ export class IntegrationSyncSchedulerService {
     } else {
       await queue.upsertJobScheduler(
         schedulerId,
-        { pattern },
+        { pattern, tz: SYNC_SCHEDULE_TZ },
         {
           name: IntegrationSyncOrchestratorJobNames.scheduled,
           data: { kind: 'scheduled', integrationId },

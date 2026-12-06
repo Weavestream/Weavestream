@@ -26,9 +26,10 @@ export const fileEntriesSql = Prisma.sql`jsonb_array_elements(
  *                   embedded in the live body (content, else markdown_source)
  *                   of a visible, non-archived article
  *   asset        -> held by a FILE field value: only if at least one such field
- *                   is visible and not archived; otherwise, when linked to an
- *                   asset, only if that asset still exists in the company;
- *                   when unlinked, only for its uploader
+ *                   is visible and not archived; otherwise not if it was ever
+ *                   a FILE field value (`file_field_upload`); otherwise, when
+ *                   linked to an asset, only if that asset still exists in
+ *                   the company; when unlinked, only for its uploader
  *   anything else, including no type -> not readable
  *
  * A soft-deleted upload is not readable. An embedded URL must name the
@@ -39,7 +40,7 @@ export const fileEntriesSql = Prisma.sql`jsonb_array_elements(
  * `uploadAlias` is the alias of the `uploads` row in the surrounding query (a
  * constant of the caller, never user input); the actor id is a bound value.
  */
-export function clientReadableUploadSql(uploadAlias: 'u', actorId: string): Prisma.Sql {
+export function clientReadableUploadSql(uploadAlias: 'u' | 'c', actorId: string): Prisma.Sql {
   const u = Prisma.raw(uploadAlias);
   return Prisma.sql`(
     ${u}.deleted_at IS NULL
@@ -78,6 +79,7 @@ export function clientReadableUploadSql(uploadAlias: 'u', actorId: string): Pris
             AND lower(e.entry ->> 'uploadId') = ${u}.id::text
         ),
         CASE
+          WHEN ${u}.file_field_upload THEN FALSE
           WHEN ${u}.attached_to_id IS NOT NULL THEN EXISTS (
             SELECT 1 FROM assets a
             WHERE a.id = ${u}.attached_to_id AND a.company_id = ${u}.company_id
@@ -89,4 +91,32 @@ export function clientReadableUploadSql(uploadAlias: 'u', actorId: string): Pris
       ELSE FALSE
     END
   )`;
+}
+
+/**
+ * Orders an asset save that puts uploads in FILE fields against the
+ * confirmation of those uploads. A save can name an upload before its row
+ * exists (the id is known from the presign), so each side flags
+ * `file_field_upload` with what it can see: the save the rows that exist,
+ * confirmation the field values already committed. The save holds a shared
+ * lock per upload until it commits; confirmation takes the exclusive lock,
+ * then reads the field values and creates the row in the same transaction.
+ * Whichever gets the lock second sees the other's committed write. Saves
+ * never wait for each other.
+ */
+export async function lockFileFieldUploads(
+  tx: Prisma.TransactionClient,
+  uploadIds: string[],
+  mode: 'save' | 'confirm',
+): Promise<void> {
+  const keys = [...new Set(uploadIds.map((id) => `upload-file-field:${id.toLowerCase()}`))].sort();
+  if (keys.length === 0) return;
+  // Sorted, and the subquery keeps that order, so the locks are taken in it.
+  await (mode === 'save'
+    ? tx.$executeRaw`
+        SELECT pg_advisory_xact_lock_shared(hashtextextended(k.key, 0))
+          FROM (SELECT key FROM unnest(${keys}::text[]) WITH ORDINALITY AS u(key, n) ORDER BY n OFFSET 0) AS k`
+    : tx.$executeRaw`
+        SELECT pg_advisory_xact_lock(hashtextextended(k.key, 0))
+          FROM (SELECT key FROM unnest(${keys}::text[]) WITH ORDINALITY AS u(key, n) ORDER BY n OFFSET 0) AS k`);
 }

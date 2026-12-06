@@ -14,7 +14,9 @@ import {
   SecretEncryptionService,
   passwordVaultAad,
 } from './crypto/secret-encryption.service.js';
-import { revokeDelegatedAccessForUser } from './auth/revoke-api-keys.js';
+import { lockUserForAuthorityChange, revokeDelegatedAccessForUser } from './auth/revoke-api-keys.js';
+import { pruneAssetVersions } from './assets/asset-versions-retention.js';
+import { AUDIT_ACTIONS } from './audit/audit-actions.js';
 
 async function bootstrap() {
   const app = await NestFactory.createApplicationContext(AppModule, { bufferLogs: true });
@@ -35,6 +37,9 @@ async function bootstrap() {
       case 'reset-mfa':
         await resetMfa(prisma, audit, rest[0]);
         break;
+      case 'sso-unlink':
+        await ssoUnlink(prisma, audit, rest[0]);
+        break;
       case 'list-users':
         await listUsers(prisma);
         break;
@@ -49,6 +54,9 @@ async function bootstrap() {
         break;
       case 'reencrypt-passwords':
         await reencryptPasswords(prisma, app.get(SecretEncryptionService), audit, rest);
+        break;
+      case 'prune-asset-versions':
+        await pruneAssetVersionsCommand(prisma, audit, rest);
         break;
       default:
         printUsage();
@@ -68,6 +76,8 @@ Commands:
   create-admin [--force]         Create the initial SUPER_ADMIN user
   reset-password <email>         Reset a user's password, revoke their sessions
   reset-mfa <email>              Clear MFA, backup codes, and active sessions
+  sso-unlink <email>             Remove a user's single sign-on links, revoke
+                                 their sessions, API keys and AI connections
   list-users                     List users (id, email, role, active, mfa)
   rotate-sessions                Revoke every active session
   reindex-search                 Rebuild the Phase 6 search index from scratch
@@ -81,6 +91,11 @@ Commands:
                                  default pass upgrades legacy pre-AAD blobs to the
                                  record-bound format); pass --force to re-wrap
                                  regardless.
+  prune-asset-versions --older-than-days=<n> [--apply]
+                                 Delete asset version history older than n days
+                                 (1-3650). The first and latest version of every
+                                 asset are always kept. Dry run unless --apply.
+                                 Schedule it (cron) for a retention window.
 `);
 }
 
@@ -91,6 +106,68 @@ function parseFlag(args: string[], name: string): string | undefined {
   if (i >= 0 && i + 1 < args.length) return args[i + 1];
   return undefined;
 }
+
+async function pruneAssetVersionsCommand(
+  prisma: PrismaService,
+  audit: AuditLogService,
+  args: string[],
+): Promise<void> {
+  const raw = parseFlag(args, 'older-than-days');
+  const days = raw === undefined ? NaN : Number(raw);
+  if (!Number.isInteger(days)) {
+    console.error('prune-asset-versions needs --older-than-days=<whole number of days>.');
+    process.exit(1);
+  }
+  const apply = args.includes('--apply');
+  if (!apply) {
+    const dry = await pruneAssetVersions(prisma, { olderThanDays: days, dryRun: true });
+    console.log(
+      `Dry run: ${dry.eligible} asset versions created before ${dry.cutoff.toISOString()} would be deleted. Re-run with --apply.`,
+    );
+    return;
+  }
+  // Bounded batches, each committed with its own audit row: a large backlog
+  // makes steady progress instead of one long transaction that times out
+  // and rolls back, and a deletion is never permanent without its record.
+  const now = new Date();
+  let total = 0;
+  let cutoff = now;
+  for (;;) {
+    const r = await prisma.$transaction(async (tx) => {
+      const batch = await pruneAssetVersions(tx, {
+        olderThanDays: days,
+        dryRun: false,
+        now,
+        limit: PRUNE_BATCH_SIZE,
+      });
+      if (batch.deleted > 0) {
+        await audit.logWithClient(tx, {
+          actorId: null,
+          action: AUDIT_ACTIONS.asset.versionsPruned,
+          entityType: 'Asset',
+          entityId: null,
+          ip: 'cli',
+          userAgent: 'cli',
+          before: null,
+          after: { olderThanDays: days, cutoff: batch.cutoff.toISOString(), deleted: batch.deleted },
+        });
+      }
+      return batch;
+    });
+    total += r.deleted;
+    cutoff = r.cutoff;
+    // Stop only when the scan finds nothing: a concurrent delete (the
+    // per-asset cap, another prune) can make a batch delete fewer rows, or
+    // none, while eligible rows remain.
+    if (r.eligible === 0) break;
+  }
+  console.log(
+    `Deleted ${total} asset versions created before ${cutoff.toISOString()} (first and latest of each asset kept).`,
+  );
+}
+
+/** Rows per prune transaction (see `pruneAssetVersionsCommand`). */
+const PRUNE_BATCH_SIZE = 2000;
 
 async function createAdmin(
   prisma: PrismaService,
@@ -281,6 +358,67 @@ async function resetMfa(
   });
   console.log(
     `MFA reset for ${user.email}. Backup codes removed, sessions, ${apiKeysRevoked} API keys and ${mcpConnectionsRevoked} AI connections revoked.`,
+  );
+}
+
+/**
+ * Break-glass for a compromised or wrong single sign-on link: remove every
+ * provider link the user has and end their access, in one unit. The next
+ * sign-in through the provider then follows the normal first-sign-in rules
+ * (refused unless linking or provisioning allows it). The self-service
+ * unlink refuses this for passwordless or SSO-only accounts, so an operator
+ * needs this path.
+ */
+async function ssoUnlink(
+  prisma: PrismaService,
+  audit: AuditLogService,
+  email: string | undefined,
+): Promise<void> {
+  if (!email) {
+    console.error('Usage: sso-unlink <email>');
+    process.exit(1);
+  }
+  const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+  if (!user) {
+    console.error('No such user.');
+    process.exit(1);
+  }
+  const { identitiesRemoved, sessionsRevoked, apiKeysRevoked, mcpConnectionsRevoked } =
+    await prisma.$transaction(async (tx) => {
+      // Holds off an in-flight self-service link (and key or connection
+      // mint) until this commits; they re-check under the same row lock.
+      await lockUserForAuthorityChange(tx, user.id);
+      const identities = await tx.userIdentity.deleteMany({ where: { userId: user.id } });
+      const sessions = await tx.session.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      // Keys die with sessions on every break-glass path.
+      const revoked = await revokeDelegatedAccessForUser(tx, user.id);
+      await audit.logWithClient(tx, {
+        actorId: null,
+        action: 'admin.sso-unlink',
+        entityType: 'User',
+        entityId: user.id,
+        ip: 'cli',
+        userAgent: 'cli',
+        before: null,
+        after: {
+          identitiesRemoved: identities.count,
+          sessionsRevoked: sessions.count,
+          apiKeysRevoked: revoked.apiKeys,
+          mcpConnectionsRevoked: revoked.mcpConnections,
+        },
+      });
+      return {
+        identitiesRemoved: identities.count,
+        sessionsRevoked: sessions.count,
+        apiKeysRevoked: revoked.apiKeys,
+        mcpConnectionsRevoked: revoked.mcpConnections,
+      };
+    });
+  console.log(
+    `Removed ${identitiesRemoved} single sign-on links for ${user.email}. Revoked ${sessionsRevoked} sessions, ${apiKeysRevoked} API keys and ${mcpConnectionsRevoked} AI connections.`,
   );
 }
 

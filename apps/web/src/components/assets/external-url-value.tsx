@@ -8,7 +8,7 @@ import { Icon } from '../ui';
  * The stored value is untrusted: current write paths validate the shape,
  * but legacy/pre-validation rows can hold anything, and a raw
  * `<a href={value}>` turns a scheme-less string into an in-app relative
- * route and honours whatever scheme is present (CLAUDE.md §3). The href
+ * route and honours whatever scheme is present (root AGENTS.md §3). The href
  * therefore always goes through `safeExternalHref`; a rejected value is
  * shown as plain text so the row still communicates what is stored,
  * and a blank value renders the usual `—` placeholder.

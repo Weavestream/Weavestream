@@ -135,7 +135,7 @@ See [CONTRIBUTING.md](https://github.com/Weavestream/Weavestream/blob/main/CONTR
 
 ## Shared Web Controls
 
-Radio and checkbox option cards use `RadioOption` and `CheckboxOption` from `apps/web/src/components/ui`. Their appearance is defined by the `.ws-choice` classes in `apps/web/src/app/globals.css`: selected cards have an accent border and soft accent fill, and the native indicator stays visible. Use `Checkbox` for bare inline checkboxes. Consumer classes may adjust layout, but must not override border, fill, or focus styling. See the repository's `CLAUDE.md` for the full UI rules.
+Radio and checkbox option cards use `RadioOption` and `CheckboxOption` from `apps/web/src/components/ui`. Their appearance is defined by the `.ws-choice` classes in `apps/web/src/app/globals.css`: selected cards have an accent border and soft accent fill, and the native indicator stays visible. Use `Checkbox` for bare inline checkboxes. Consumer classes may adjust layout, but must not override border, fill, or focus styling. See the repository's `AGENTS.md` for the full UI rules.
 
 ## Markdown Editor Dependencies
 

@@ -79,6 +79,7 @@ const U = {
   embeddedUpperCase: id('e019'),
   embeddedInJson: id('e01a'),
   inBothFields: id('e01b'),
+  formerFieldFile: id('e01c'),
 };
 /** A company 2 file; never in the client's scope, nor in a company 1 pinned search. */
 const OTHER_CO_UPLOAD = id('e0f0');
@@ -301,6 +302,8 @@ describeIfDb('search: client upload visibility (DB integration)', () => {
         file(U.embeddedUpperCase, 'embedded upper case', { attachedToType: 'article', attachedToId: null }),
         file(U.embeddedInJson, 'embedded in json', { attachedToType: 'article', attachedToId: null }),
         file(U.inBothFields, 'in a visible and a hidden field'),
+        // Was a FILE field value; cleared or replaced since, so no field holds it.
+        file(U.formerFieldFile, 'former field file', { fileFieldUpload: true }),
         // A company 1 file whose parent lives in company 2: not a valid parent.
         file(U.parentInOtherCompany, 'parent in other company', { attachedToType: 'password', attachedToId: PW_OTHER_CO }),
         // Embedded only by a company 2 article: does not count for company 1.
@@ -396,6 +399,10 @@ describeIfDb('search: client upload visibility (DB integration)', () => {
       expect(got).not.toContain(hidden);
     }
     expect(got).toContain(U.visibleAssetField);
+  });
+
+  it('a file that was a FILE field value and no field holds now is hidden', async () => {
+    expect(await ids(CLIENT)).not.toContain(U.formerFieldFile);
   });
 
   it('a file whose asset is gone, or belongs to another company, is hidden', async () => {

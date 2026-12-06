@@ -24,7 +24,7 @@ describe('TabBar', () => {
 
   it('is named "Ask anything", never "Ask Weave"', () => {
     // The design handoff says "Ask Weave"; the product is never abbreviated
-    // to "Weave" and the feature is "Ask anything" (CLAUDE.md).
+    // to "Weave" and the feature is "Ask anything" (AGENTS.md).
     render(<TabBar activeTab="passwords" onSelectTab={noop} onAsk={noop} />);
     expect(screen.queryByText(/weave/i)).not.toBeInTheDocument();
     expect(

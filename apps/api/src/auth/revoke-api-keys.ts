@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { Prisma, type PrismaClient } from '@prisma/client';
 
 type Client = Prisma.TransactionClient | PrismaClient;
@@ -5,6 +6,21 @@ type Client = Prisma.TransactionClient | PrismaClient;
 export interface RevokedDelegatedAccess {
   apiKeys: number;
   mcpConnections: number;
+}
+
+/**
+ * Refuse to mint an API key or approve a remote MCP connection for a user
+ * with no TOTP enrolment. Both credentials authenticate only while the user
+ * is enrolled (`AuthGuard` API-key principal, MCP token exchange), so one
+ * minted without it would be dead on arrival. Only a single sign-on session
+ * whose provider MFA is trusted (`idpMfa`) gets this far without enrolment.
+ */
+export function assertDelegationAllowed(actor: { mfaEnforcementCompletedAt: Date | null }): void {
+  if (actor.mfaEnforcementCompletedAt === null) {
+    throw new ForbiddenException(
+      'Set up two-factor authentication in Profile first: API keys and AI connections need it.',
+    );
+  }
 }
 
 /**

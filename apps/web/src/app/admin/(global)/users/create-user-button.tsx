@@ -10,8 +10,6 @@ import type {
 } from '@weavestream/shared';
 import {
   GlobalAccessValues,
-  MANAGER_PRESET,
-  PlatformCapabilityValues,
   problemMessage,
 } from '@weavestream/shared';
 import { apiFetch } from '../../../../lib/api';
@@ -29,13 +27,13 @@ import {
   type CompanyPickerValue,
 } from '../../../../components/ui';
 import {
-  capabilityLabel,
   globalAccessLabel,
   membershipRoleLabel,
   roleLabel,
 } from '../../../../lib/roles';
 import { capitalize } from '../../../../lib/term';
 import { useTerm } from '../../../../lib/term-context';
+import { PlatformCapabilitiesField } from './platform-capabilities-field';
 
 const ROLES: UserRole[] = [
   'SUPER_ADMIN',
@@ -598,18 +596,6 @@ function OperatorAxes({
   capabilities: PlatformCapability[];
   onCapabilities: (c: PlatformCapability[]) => void;
 }) {
-  const allChecked =
-    capabilities.length === MANAGER_PRESET.length &&
-    MANAGER_PRESET.every((c) => capabilities.includes(c));
-
-  function toggle(c: PlatformCapability) {
-    onCapabilities(
-      capabilities.includes(c)
-        ? capabilities.filter((x) => x !== c)
-        : [...capabilities, c],
-    );
-  }
-
   return (
     <div
       style={{
@@ -639,56 +625,11 @@ function OperatorAxes({
           ))}
         </Select>
       </Field>
-      <Field
-        label="Platform capabilities"
+      <PlatformCapabilitiesField
+        value={capabilities}
+        onChange={onCapabilities}
         help="Granular admin tasks beyond company access. SUPER_ADMIN holds these implicitly."
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <label
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 8,
-              fontSize: 12.5,
-              padding: '6px 8px',
-              borderRadius: 5,
-              background: allChecked ? 'var(--accent-soft)' : 'transparent',
-              border: '1px dashed var(--line)',
-              cursor: 'pointer',
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={allChecked}
-              onChange={(e) =>
-                onCapabilities(e.target.checked ? [...MANAGER_PRESET] : [])
-              }
-            />
-            <span style={{ fontWeight: 500 }}>Manager preset</span>
-            <Tag tone="outline">{MANAGER_PRESET.length} capabilities</Tag>
-          </label>
-          {PlatformCapabilityValues.map((c) => (
-            <label
-              key={c}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-                fontSize: 12.5,
-                padding: '4px 6px',
-                cursor: 'pointer',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={capabilities.includes(c)}
-                onChange={() => toggle(c)}
-              />
-              <span>{capabilityLabel(c)}</span>
-            </label>
-          ))}
-        </div>
-      </Field>
+      />
     </div>
   );
 }

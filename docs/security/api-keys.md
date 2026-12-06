@@ -17,7 +17,7 @@ While the switch is off, every request with a key is refused, and no one can cre
 
 ## Creating a key
 
-**Account → API keys → New API key.** Creating a key asks for your MFA code again (step-up). The key is shown **once**: copy it into your password manager. Weavestream stores only a SHA-256 hash.
+**Profile → API keys → New API key.** Creating a key asks for your MFA code again (step-up). The key is shown **once**: copy it into your password manager. Weavestream stores only a SHA-256 hash.
 
 Send it on every request:
 
@@ -66,7 +66,7 @@ Remote AI apps such as ChatGPT and Claude do not use API keys. They connect to `
 
 ## Revocation
 
-Revoke a key from **Account → API keys**. An administrator with the user-management permission can also see and revoke **every** user's key in **Admin → Security center → API keys** (this asks for MFA again). Every key you hold is also revoked automatically when:
+Revoke a key from **Profile → API keys**. An administrator with the user-management permission can also see and revoke **every** user's key in **Admin → Security center → API keys** (this asks for MFA again). Every key you hold is also revoked automatically when:
 
 - you change your password, or sign out all other sessions
 - an admin resets your MFA, re-invites you, or deactivates you

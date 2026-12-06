@@ -47,7 +47,7 @@ describe('env validation', () => {
     expect(() => loadEnv(env)).toThrow(/NODE_ENV/);
   });
 
-  it('emits paste-ready replacement lines for missing encryption keys', () => {
+  it('names missing encryption keys without printing a generated value', () => {
     const env = validEnv();
     delete env.SMTP_SECRET_KEY;
     delete env.SMTP_SECRET_KEY_KID;
@@ -58,9 +58,12 @@ describe('env validation', () => {
       message = err instanceof Error ? err.message : String(err);
     }
     expect(message).toMatch(/Missing required encryption key/);
-    expect(message).toMatch(/SMTP_SECRET_KEY=[A-Za-z0-9+/=]{40,}/);
-    // SMTP_SECRET_KEY_KID now has a schema default ('1'), so deleting it does
-    // not make it "missing" and no paste-ready KID line is suggested.
-    expect(message).not.toMatch(/SMTP_SECRET_KEY_KID=/);
+    expect(message).toMatch(/- SMTP_SECRET_KEY \(32 random bytes, base64\)/);
+    expect(message).toMatch(/openssl rand -base64 32/);
+    // The boot error goes to container logs: it must never carry a key.
+    expect(message).not.toMatch(/SMTP_SECRET_KEY=/);
+    expect(message).not.toMatch(/[A-Za-z0-9+/]{40,}={0,2}/);
+    // SMTP_SECRET_KEY_KID has a schema default ('1'), so it is not missing.
+    expect(message).not.toMatch(/SMTP_SECRET_KEY_KID/);
   });
 });

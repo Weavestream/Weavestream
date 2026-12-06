@@ -9,6 +9,11 @@ Security issues go through SECURITY.md, not this form.
 
 <!-- What does this change and why? Keep it focused on the "why". -->
 
+## Security notes
+
+<!-- New endpoints, authz/crypto/data-access changes, new dependencies,
+security-relevant config. Write "None" if there are none. -->
+
 ## Related issues
 
 <!-- Closes #123, Refs #456 -->
@@ -26,7 +31,8 @@ Security issues go through SECURITY.md, not this form.
 - [ ] `pnpm lint` passes
 - [ ] `pnpm typecheck` passes
 - [ ] `pnpm test` passes (or new tests added for the behavior)
-- [ ] Updated `.env.example` and `docs/CONFIGURATION.md` for any new/changed env vars
+- [ ] Env var docs updated per CONTRIBUTING.md (`docs/configuration/environment.md`, and `.env.example` for required vars)
 - [ ] Added a Prisma migration (if schema changed) and CI's `prisma-migrate-dry-run` is green
-- [ ] Added a `CHANGELOG.md` entry under `## Unreleased`
+- [ ] Added an entry under `## [Unreleased]` in `docs/overview/changelog.md`
+- [ ] Followed the rules in [AGENTS.md](../AGENTS.md)
 - [ ] I agree my contributions are licensed under AGPL-3.0 (see [CONTRIBUTING.md](../CONTRIBUTING.md))

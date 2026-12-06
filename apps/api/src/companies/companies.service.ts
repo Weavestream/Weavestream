@@ -624,7 +624,7 @@ function pickAuditable(row: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function normalizeWebsite(value: string | null): string | null {
+export function normalizeWebsite(value: string | null): string | null {
   if (!value) return null;
   const trimmed = value.trim();
   if (trimmed.length === 0) return null;

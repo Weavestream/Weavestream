@@ -83,6 +83,40 @@ Under **Passwords → Password access**, choose **All internal users** (the defa
 
 See [Managing Passwords](/guides/managing-passwords/#setting-a-global-password-access-policy) for the workflow and [Password access restrictions](/features/passwords/#access-restrictions) for the full rule order. This policy applies to lists, search, attachments, stars, related items, PDF exports, and programmatic access as the user.
 
+## Single Sign-On
+
+**Admin → Settings → Single sign-on** sets up sign-in with Microsoft Entra ID or another OpenID Connect provider without any environment variables. Only a `SUPER_ADMIN` sees this tab: it decides who can sign in and whether the provider's MFA replaces Weavestream's, so `SETTINGS_MANAGE` alone is not enough. Saving needs step-up authentication. For a full walkthrough, see [Set up Microsoft Entra single sign-on](/guides/sso-microsoft-entra/) or [Set up Google Workspace single sign-on](/guides/sso-google-workspace/).
+
+The other fields show only while **Enable single sign-on** is ticked. A save while it is unticked changes only that switch (and removes the saved client secret if you asked for that): the saved provider, client ID and secret stay, so SSO can be turned on again without entering them again. Edits you made before unticking are not saved.
+
+The provider type decides which fields you fill in. It is not stored: the tab picks it from the saved issuer URL.
+
+- **Microsoft Entra ID** (the default for a new setup): enter the **Directory (tenant) ID**. The tab builds the issuer URL `https://login.microsoftonline.com/<tenant-id>/v2.0` from it, shows it, and accepts sign-ins from that tenant only. The government and China clouds use **Other OpenID Connect provider**, with the tenant under **Advanced settings**.
+- **Other OpenID Connect provider**: enter the **Issuer URL**.
+
+Changing the provider type empties the issuer, tenant, client ID and any client secret you typed, so a secret is never saved for the wrong provider. Changing back to the saved type brings the saved values back. A client secret also belongs to the issuer (or tenant ID) and client ID on screen when you typed it: editing either one empties it, and the tab asks for the secret again. The same goes for a saved secret: with a new issuer or client ID the tab asks for a new secret instead of showing **Secret set**.
+
+| Field | What it does |
+|---|---|
+| **Enable single sign-on** | Shows "Sign in with …" on the login page. Needs the issuer, client ID and client secret. |
+| **Provider name** | The name on the button. Up to 60 characters. |
+| **Directory (tenant) ID** | Entra only. A GUID; the Microsoft personal-accounts tenant is refused. |
+| **Issuer URL** | Other providers only. Must be https. The Entra multi-tenant endpoints (`common`, `organizations`, `consumers`) are refused. |
+| **Client ID** | The application (client) ID from the provider. |
+| **Client secret** | Write-only. Once saved the tab shows **Secret set** with **Replace**. To delete the saved secret, untick **Enable single sign-on**, select **Remove saved secret** and save; the value is encrypted at rest (the same key as the AI key) and never shown or returned again. Leaving it alone keeps it. |
+| **Scopes** | Space separated. Default `openid profile email`. |
+| **Allowed tenant ID** | Other providers only, under **Advanced settings** (shown in the open once saved). Optional: only accept sign-ins from this Entra tenant, for example a government or China cloud tenant. With **Microsoft Entra ID** it is set to the tenant ID. |
+| **Link accounts by email** | First SSO sign-in connects to the active user with the same verified email. Super admins are never linked this way. |
+| **Create accounts automatically** | Someone with no match gets an Operator account with no access until an admin grants it. |
+| **Trust the provider's multi-factor sign-in** | A session whose ID token says `mfa` skips Weavestream's own two-factor code. |
+| **Allow password sign-in** | Turn off to require SSO for everyone except super admins (break-glass). Refused (409) until at least one active super admin has linked their account at this provider. |
+
+The tab also shows the **Callback URL** to register at the provider (with a copy button; whether it is registered cannot be checked from here), a **Test connection** button that checks the provider's discovery document, issuer match and signing keys without signing anyone in, and a short setup checklist. The test, and sign-in with a provider configured here, only contact public internet addresses; private, loopback and link-local addresses are refused. The exception is a deployment that allows private addresses for all outbound requests (`EGRESS_ALLOWED_PRIVATE_CIDRS` or `EGRESS_ALLOW_PRIVATE_NETWORKS`): the same allowance then applies here, for example to an identity provider on your own network.
+
+**Managed by environment variables.** If `SSO_OIDC_ISSUER` is set in the deployment's environment, the environment configures SSO entirely. The tab is then read-only, shows a banner naming which `SSO_*` variables are set (never their values), and still allows **Test connection**. See [Environment variables](environment.md#single-sign-on-oidc).
+
+Changes apply within a few seconds. Every save is audited as `settings.sso.change` with the names of the fields changed, never their values.
+
 ## Integrations
 
 **Admin > Settings > Integrations** holds the integration priority order: which integration's values win when several sync the same asset. See [Several integrations on one asset](/integrations/#several-integrations-on-one-asset).

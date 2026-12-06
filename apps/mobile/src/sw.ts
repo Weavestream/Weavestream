@@ -34,7 +34,7 @@ import {
  *    route and no precache entry is never intercepted by Workbox, so
  *    this worker structurally cannot cache, buffer, or delay
  *    credential-bearing traffic or the Ask anything SSE stream.
- *    Reveal/detail responses must never touch disk (CLAUDE.md); do not
+ *    Reveal/detail responses must never touch disk (AGENTS.md); do not
  *    add an /api route here, not even NetworkOnly.
  *
  * ## Deadlines — the Phase 5a P0 fix

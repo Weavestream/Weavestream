@@ -35,8 +35,8 @@ if (envPath) {
 }
 
 // Run env validation at the earliest possible moment so an operator
-// sees the actionable error block (with paste-ready replacement lines
-// for missing encryption keys) at the very top of the container log
+// sees the actionable error block (which names missing encryption keys
+// but never prints a value for them) at the very top of the container log
 // rather than buried inside a Nest DI stack trace from `EnvService`.
 try {
   loadEnv(process.env);

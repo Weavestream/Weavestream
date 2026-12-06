@@ -49,10 +49,13 @@ describeIfDb('IPAM occupants for client users (DB integration)', () => {
   const ipam = new IpamService(prisma, { log: async () => undefined } as never);
 
   async function cleanup() {
+    // `subnets` has no foreign key to `companies`: delete it by name, or a
+    // second run on the same database fails on the subnet id.
+    await prisma.subnet.deleteMany({ where: { id: SUBNET, companyId: COMPANY } });
     await prisma.asset.deleteMany({ where: { companyId: COMPANY } });
     await prisma.assetField.deleteMany({ where: { assetLayoutId: LAYOUT } });
     await prisma.assetLayout.deleteMany({ where: { id: LAYOUT } });
-    await prisma.company.deleteMany({ where: { id: COMPANY } }); // cascades the subnet
+    await prisma.company.deleteMany({ where: { id: COMPANY } });
   }
 
   beforeAll(async () => {

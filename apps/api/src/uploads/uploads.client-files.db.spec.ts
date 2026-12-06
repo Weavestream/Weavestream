@@ -18,7 +18,7 @@ import { FULL_PASSWORD_ACCESS } from '../passwords/password-access-policy.js';
 const describeIfDb =
   process.env.WEAVESTREAM_RUN_DB_INTEGRATION_TESTS === '1' ? describe : describe.skip;
 
-const id = (suffix: string) => `3fc00000-0000-4000-8000-${suffix.padStart(12, '0')}`;
+const id = (suffix: string) => `3fc10000-0000-4000-8000-${suffix.padStart(12, '0')}`;
 
 const COMPANY = id('c001');
 const OTHER_COMPANY = id('c002');
@@ -166,12 +166,14 @@ describeIfDb('uploads: client access to files in hidden FILE fields (DB integrat
     });
     await prisma.upload.createMany({
       data: [
-        row(U.inHidden),
-        row(U.inVisible),
-        row(U.inBoth),
-        row(U.inArchived),
+        // An asset save flags every upload it puts in a FILE field.
+        row(U.inHidden, { fileFieldUpload: true }),
+        row(U.inVisible, { fileFieldUpload: true }),
+        row(U.inBoth, { fileFieldUpload: true }),
+        row(U.inArchived, { fileFieldUpload: true }),
         row(U.panel),
-        row(U.noLongerHeld),
+        // Cleared or replaced in a field since: flagged, held by none.
+        row(U.noLongerHeld, { fileFieldUpload: true }),
         row(U.purgedAsset, { attachedToId: PURGED_ASSET }),
         row(U.assetOfOtherCompany, { attachedToId: OTHER_ASSET }),
         row(U.inHiddenUpperCase),
@@ -218,9 +220,10 @@ describeIfDb('uploads: client access to files in hidden FILE fields (DB integrat
     expect(await readable(U.panel, CLIENT)).toBe(true);
   });
 
-  // No stored record links it to the field that held it.
-  it('treats a file no field holds as a panel attachment', async () => {
-    expect(await readable(U.noLongerHeld, CLIENT)).toBe(true);
+  // Cleared or replaced in a hidden field: version history keeps the file,
+  // and the field it came from is no longer known.
+  it('denies a client a file that was a FILE field value and no field holds now', async () => {
+    expect(await readable(U.noLongerHeld, CLIENT)).toBe(false);
   });
 
   it('denies a client a file whose asset is gone, or belongs to another company', async () => {
@@ -245,9 +248,34 @@ describeIfDb('uploads: client access to files in hidden FILE fields (DB integrat
   it('filters a client photo listing the same way, and leaves staff the full list', async () => {
     const clientPage = await uploads.listPhotos(COMPANY, { actor: CLIENT, limit: 50 });
     expect(clientPage.items.map((i) => i.id).sort()).toEqual(
-      [U.inVisible, U.inBoth, U.panel, U.noLongerHeld].sort(),
+      [U.inVisible, U.inBoth, U.panel].sort(),
     );
     const staffPage = await uploads.listPhotos(COMPANY, { actor: OPERATOR, limit: 50 });
     expect(staffPage.items).toHaveLength(Object.keys(U).length);
+  });
+
+  it('pages a client from a hidden upload id as from an id that does not exist', async () => {
+    const fromHidden = await uploads.listPhotos(COMPANY, { actor: CLIENT, limit: 50, cursor: U.inHidden });
+    const fromMissing = await uploads.listPhotos(COMPANY, {
+      actor: CLIENT,
+      limit: 50,
+      cursor: '3fc10000-0000-4000-8000-00000000ffff',
+    });
+    expect(fromHidden).toEqual({ items: [], nextCursor: null });
+    expect(fromMissing).toEqual({ items: [], nextCursor: null });
+  });
+
+  it('pages a client one row at a time through the same rows, in the staff order', async () => {
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 10; i++) {
+      const page = await uploads.listPhotos(COMPANY, { actor: CLIENT, limit: 1, cursor });
+      seen.push(...page.items.map((item) => item.id));
+      if (!page.nextCursor) break;
+      expect(page.items.map((item) => item.id)).toEqual([page.nextCursor]);
+      cursor = page.nextCursor;
+    }
+    const staffOrder = (await uploads.listPhotos(COMPANY, { actor: OPERATOR, limit: 50 })).items.map((i) => i.id);
+    expect(seen).toEqual(staffOrder.filter((id) => [U.inVisible, U.inBoth, U.panel].includes(id)));
   });
 });

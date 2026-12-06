@@ -20,7 +20,7 @@ import { UUID_RE } from './uuid';
  * request is re-authorized server-side against the acting user;
  * `GET /companies` scopes to the caller's live memberships in its own
  * `WHERE` clause, and `company.read` is re-derived per request. Holding
- * an id here is safe precisely because nothing trusts it (CLAUDE.md §1).
+ * an id here is safe precisely because nothing trusts it (AGENTS.md §1).
  */
 
 const STORAGE_KEY = 'ws_m_org';

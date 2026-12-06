@@ -3,7 +3,7 @@
  * (init → PUT → confirm), shared by `apps/web` and `apps/mobile`.
  *
  * Promoted out of `apps/web/src/lib/upload-client.ts` in Phase 2c
- * (CLAUDE.md: shared logic lives here, never copied across app
+ * (AGENTS.md: shared logic lives here, never copied across app
  * boundaries). What stays per-app is the thin `uploadFile`
  * orchestration, because the two apps have deliberately different
  * `apiFetch` contracts (web returns `{ok, data, problem}`, mobile

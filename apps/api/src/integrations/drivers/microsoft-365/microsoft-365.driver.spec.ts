@@ -297,7 +297,7 @@ describe('Microsoft365Driver users', () => {
     expect(pages).toBe(2);
     expect(records.map((r) => r.externalId)).toEqual([U1, U2, U3]);
     const one = records[0]!;
-    expect(one.fields).toEqual({ name: 'User One', email: 'one@contoso.example', job_title: 'Engineer', department: 'IT', phone: '+14255550100' });
+    expect(one.fields).toEqual({ name: 'User One', email: 'one@contoso.example', job_title: 'Engineer', department: 'IT', phone: '+14255550100', entra_object_id: U1.toLowerCase() });
     // Mail falls back to the UPN; phone falls back to mobile.
     expect(records[2]!.fields).toMatchObject({ email: 'nomail@contoso.example', phone: '+14255550199' });
     expect(rowOf(one, 'licences', 'Assigned')).toEqual({ kind: 'list', label: 'Assigned', value: ['Microsoft 365 Business Premium'] });

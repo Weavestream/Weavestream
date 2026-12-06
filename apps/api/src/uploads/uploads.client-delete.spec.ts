@@ -33,6 +33,7 @@ function upload(over: Partial<Upload> & { id: string }): Upload {
     thumbnailKey: null,
     attachedToType: 'article',
     attachedToId: 'parent-1',
+    fileFieldUpload: false,
     deletedAt: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     ...over,
@@ -80,6 +81,10 @@ function build(row: Upload, parents: Parents) {
       findFirst: jest.fn(async (a: { where: Record<string, unknown> }) => matches(parents.assetField, a.where)),
     },
     asset: { findFirst: jest.fn().mockResolvedValue({ id: 'asset-1' }) },
+    // A client list page is chosen in SQL (`clientPageRows`): here the one row.
+    $queryRaw: jest.fn(async (query: { sql: string }) =>
+      query.sql.includes('ORDER BY u.created_at') ? [{ id: row.id }] : [],
+    ),
   };
   const audit = { log: jest.fn() };
   const redisGet = jest.fn();

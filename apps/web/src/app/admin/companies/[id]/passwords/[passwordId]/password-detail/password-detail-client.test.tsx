@@ -55,6 +55,7 @@ jest.mock('../../../../../../../components/ui', () => {
     MenuItem: actual.MenuItem,
     MenuDivider: actual.MenuDivider,
     StarGlyph: actual.StarGlyph,
+    TextAction: actual.TextAction,
     useStarToggle: () => ({
       starred: false,
       pending: false,
@@ -111,6 +112,7 @@ jest.mock('../../../../../../../components/ui', () => {
     Select: (props: React.SelectHTMLAttributes<HTMLSelectElement>) => (
       <select {...props} />
     ),
+    RadioOption: actual.RadioOption,
     // Real component, not a stub: it starts collapsed, and the point of
     // these tests is what a reader sees before opening anything.
     ShowMore: actual.ShowMore,

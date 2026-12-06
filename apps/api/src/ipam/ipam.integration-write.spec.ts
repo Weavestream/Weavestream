@@ -300,7 +300,7 @@ describe('IpamService integration system writes', () => {
       companyId: ids.company,
       change: 'created',
     });
-    expect(audit.assertIntegrationActor).toHaveBeenCalledWith(ids.actor, ids.company);
+    expect(audit.assertIntegrationActor).toHaveBeenCalledWith(ids.actor, ids.company, undefined);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(audit.logWithClient).toHaveBeenCalledWith(
       tx,

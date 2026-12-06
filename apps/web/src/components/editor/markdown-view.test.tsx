@@ -25,7 +25,7 @@ jest.mock('./mermaid-block', () => ({
  * which meant the *same* invariant was enforced on one surface only.
  *
  * **Never add `rehype-raw`.** react-markdown drops raw-HTML nodes by
- * default, and that is the neutralization CLAUDE.md §3 requires of
+ * default, and that is the neutralization root AGENTS.md §3 requires of
  * stored article content — every article body is authored by an MSP
  * admin and rendered to client-portal users, so passthrough would turn
  * every runbook into a cross-tenant XSS vector. These tests lock it in.
