@@ -1,6 +1,6 @@
 {
   "version": "4.6.0",
-  "created": "2026-11-30T12:17:28Z",
+  "created": "2026-12-02T15:54:00Z",
   "files": [
     {
       "path": ".nojekyll"
@@ -540,6 +540,12 @@
     },
     {
       "path": "integrations/google-workspace/index.html"
+    },
+    {
+      "path": "integrations/halopsa.md"
+    },
+    {
+      "path": "integrations/halopsa/index.html"
     },
     {
       "path": "integrations/index.html"
