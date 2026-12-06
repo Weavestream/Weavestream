@@ -139,6 +139,15 @@ function makeService(args: {
         jest.fn().mockResolvedValue(null),
       update: args.sessionUpdate ?? jest.fn().mockResolvedValue(undefined),
     },
+    // The owner's authority, read after its row is locked.
+    user: {
+      findUnique: jest.fn().mockResolvedValue({
+        role: 'CLIENT_USER',
+        globalAccess: null,
+        platformCapabilities: [],
+      }),
+    },
+    $queryRaw: jest.fn().mockResolvedValue([]),
   };
   // Interactive transaction runs against the same mocks.
   prisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma));

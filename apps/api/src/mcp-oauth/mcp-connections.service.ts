@@ -10,6 +10,7 @@ import { AuditLogService } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { lockUserForDelegatedMint } from '../auth/revoke-api-keys.js';
+import { assertActorMayManageUser } from '../rbac/actor-authority.js';
 import { clientHostOf, isVerifiedClientId } from './mcp-oauth.constants.js';
 
 type Meta = { ip: string; userAgent: string };
@@ -242,9 +243,17 @@ export class McpConnectionsService {
     await this.prisma.$transaction(async (tx) => {
       const row = await tx.mcpConnection.findFirst({
         where: { ...where, revokedAt: null },
-        select: { id: true, userId: true, grantId: true, clientId: true },
+        select: {
+          id: true,
+          userId: true,
+          grantId: true,
+          clientId: true,
+        },
       });
       if (!row) throw new NotFoundException('Connection not found');
+      // Admin path only: a user revoking their own connection is scoped to
+      // their own row in the query above and is never refused here.
+      if (reason === 'admin') await assertActorMayManageUser(tx, actor, row.userId);
       const { count } = await tx.mcpConnection.updateMany({
         where: { id: row.id, revokedAt: null },
         data: { revokedAt: new Date() },

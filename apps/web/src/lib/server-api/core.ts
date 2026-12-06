@@ -4,6 +4,7 @@ import { problemMessage } from '@weavestream/shared';
 import { getResolvedClientIp } from '../client-ip';
 import { API_INTERNAL_URL, SESSION_COOKIE_NAME } from '../api-config';
 import { ApiUnavailableError, RateLimitedError } from '../api-errors';
+import { redactLinkTokens } from '../redact-link-tokens';
 
 // Server-side transport for RSC pages, layouts, and `generateMetadata`:
 // cookie and client-IP forwarding, the cold-boot retry schedule, response
@@ -246,9 +247,14 @@ export async function serverApiFetch<T>(
   // outages stay visible, and return a synthetic failure flagged with
   // `networkError: true` so hard-fail callers (getMe, getSettings) can
   // distinguish "API is down" from "API returned 401/404".
-  const message = lastError instanceof Error ? lastError.message : String(lastError);
+  // Redacted: the path (and an error message that echoes the URL) can carry
+  // an invite or setup token, which must not reach the logs or
+  // the `detail` handed back to callers.
+  const message = redactLinkTokens(
+    lastError instanceof Error ? lastError.message : String(lastError),
+  );
   console.warn(
-    `[server-api] ${method} ${path} failed after ${maxAttempts} attempt(s): ${message}`,
+    `[server-api] ${method} ${redactLinkTokens(path)} failed after ${maxAttempts} attempt(s): ${message}`,
   );
   return {
     ok: false,

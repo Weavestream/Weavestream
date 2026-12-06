@@ -16,6 +16,7 @@ import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import type { RequestMeta } from '../common/request-meta.js';
 import { claimOnce } from '../common/claim-once.js';
+import { redactSetupTokenPath } from '../common/redact-setup-token.js';
 import { EnvService } from '../config/env.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { IpRuleCacheService } from './ip-rule-cache.service.js';
@@ -88,8 +89,10 @@ export class IpRulesService {
     );
     if (!claimed) return;
 
+    // The web tier reports the path it saw, which can be a link token
+    // (`/setup/:token`, `/auth/invite/:token`). Redact first, then clamp.
     const path = input.path
-      ? (input.path.split('?')[0] ?? '').slice(0, 500) || null
+      ? redactSetupTokenPath(input.path.split('?')[0] ?? '').slice(0, 500) || null
       : null;
     await this.audit.log({
       actorId: null,

@@ -107,7 +107,8 @@ function expected(
   );
   let effective: GlobalAccess | null;
   if (active) {
-    effective = active.role;
+    // A client user's membership never grants more than READONLY.
+    effective = user.role === 'CLIENT_USER' ? 'READONLY' : active.role;
   } else if (user.role === 'OPERATOR') {
     effective = user.globalAccess ?? 'NONE';
   } else {
@@ -543,6 +544,29 @@ describe('PermissionService.evaluate — semantic checks', () => {
         [],
       ).allowed,
     ).toBe(false);
+  });
+
+  it('CLIENT_USER gets no write from a FULL membership row left from before the READONLY rule', () => {
+    const m: MembershipSnapshot = {
+      companyId: THE_COMPANY,
+      role: 'FULL',
+      expiresAt: null,
+      revokedAt: null,
+      passwordAccess: 'inherit' as const,
+    };
+    const client = buildUser('CLIENT_USER');
+    expect(
+      PermissionService.evaluate(client, 'asset.write', [m], { companyId: THE_COMPANY }).allowed,
+    ).toBe(false);
+    expect(
+      PermissionService.evaluate(client, 'asset.read', [m], { companyId: THE_COMPANY }).allowed,
+    ).toBe(true);
+    // Other roles keep what the row grants.
+    expect(
+      PermissionService.evaluate(buildUser('CONTRACTOR'), 'asset.write', [m], {
+        companyId: THE_COMPANY,
+      }).allowed,
+    ).toBe(true);
   });
 
   it('CLIENT_USER cannot manage memberships even with a FULL row (defensive)', () => {

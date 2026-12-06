@@ -5,11 +5,11 @@ import type { IpRulesService } from './ip-rules.service.js';
 
 type Rule = { cidr: string; action: string; priority: number };
 
-function ctxFor(ip: string): ExecutionContext {
+function ctxFor(ip: string, originalUrl = '/api/v1/companies?page=2'): ExecutionContext {
   const req = {
     ip,
     headers: { 'user-agent': 'GuardSpec/1.0' },
-    originalUrl: '/api/v1/companies?page=2',
+    originalUrl,
   };
   return {
     switchToHttp: () => ({
@@ -162,6 +162,19 @@ describe('IpRuleGuard', () => {
         path: '/api/v1/companies?page=2',
         userAgent: 'GuardSpec/1.0',
       },
+      'api',
+    );
+  });
+
+  it('never reports a setup token that travelled in the path', async () => {
+    const { guard, service } = makeGuard(async () => [
+      { cidr: '203.0.113.0/24', action: 'DENY', priority: 7 },
+    ]);
+    // Fictional sentinel, deliberately not realistic. Do not "fix" it.
+    const url = '/api/v1/auth/invite/SENTINEL-INVITE-TOKEN-NOT-REAL?x=1';
+    await expect(guard.canActivate(ctxFor('203.0.113.5', url))).rejects.toThrow(ForbiddenException);
+    expect(service.recordBlockedRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ path: '/api/v1/auth/invite/[redacted]' }),
       'api',
     );
   });

@@ -846,7 +846,8 @@ function makeInviteService(
     apiKey: { updateMany: jest.Mock };
     mcpConnection: { findMany: jest.Mock; updateMany: jest.Mock };
     oAuthArtifact: { deleteMany: jest.Mock };
-    session: { create: jest.Mock };
+    session: { create: jest.Mock; updateMany: jest.Mock };
+    $queryRaw: jest.Mock;
     $transaction: jest.Mock;
   } = {
     user: {
@@ -864,7 +865,13 @@ function makeInviteService(
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     oAuthArtifact: { deleteMany: jest.fn().mockResolvedValue({ count: 3 }) },
-    session: { create: jest.fn().mockResolvedValue({ id: 's-new' }) },
+    session: {
+      create: jest.fn().mockResolvedValue({ id: 's-new' }),
+      updateMany: jest.fn().mockResolvedValue({ count: 2 }),
+    },
+    // The user-row lock taken before the token is consumed: one row means
+    // the user exists.
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 'locked' }]),
     // Pass the same mock object as the transaction client so the guarded
     // tx.userSetupToken.updateMany above is the one asserted below.
     $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
@@ -919,6 +926,36 @@ describe('AuthService.acceptInvite', () => {
     );
   });
 
+  it('revokes every existing session of the user inside the locked transaction, before the new session is minted', async () => {
+    const { svc, prisma, audit } = makeInviteService();
+
+    await svc.acceptInvite('tok', 'new-password', '1.2.3.4', 'jest');
+
+    expect(prisma.session.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.session.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'u-1', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    const revokeAt = prisma.session.updateMany.mock.invocationCallOrder[0]!;
+    // Inside the transaction, after the user-row lock...
+    expect(revokeAt).toBeGreaterThan(prisma.$queryRaw.mock.invocationCallOrder[0]!);
+    // ...and strictly before the session this call mints, which must survive.
+    expect(revokeAt).toBeLessThan(prisma.session.create.mock.invocationCallOrder[0]!);
+    expect(prisma.session.create).toHaveBeenCalledTimes(1);
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'user.invite.accepted',
+        after: expect.objectContaining({ sessionId: 's-new', sessionsRevoked: 2 }),
+      }),
+    );
+  });
+
+  it('does not revoke sessions when the token consume loses the race', async () => {
+    const { svc, prisma } = makeInviteService({ consumeCount: 0 });
+    await svc.acceptInvite('tok', 'new-password', '1.2.3.4', 'jest').catch(() => undefined);
+    expect(prisma.session.updateMany).not.toHaveBeenCalled();
+  });
+
   it('revokes the user\'s AI connections with their keys, in the same transaction', async () => {
     const { svc, prisma } = makeInviteService();
 
@@ -946,6 +983,67 @@ describe('AuthService.acceptInvite', () => {
     expect((err as BadRequestException).message).toBe('Setup link is invalid or expired');
 
     // The transaction rolls back and nothing downstream runs.
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.session.create).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('locks the user row before it consumes the token', async () => {
+    const { svc, prisma } = makeInviteService();
+
+    await svc.acceptInvite('tok', 'new-password', '1.2.3.4', 'jest');
+
+    const sql = prisma.$queryRaw.mock.calls[0][0] as { strings: string[]; values: unknown[] };
+    expect(sql.strings.join('?')).toMatch(/FROM users WHERE id = \?::uuid FOR NO KEY UPDATE/);
+    expect(sql.values).toEqual(['u-1']);
+    // Same order as re-issue and promotion (user row, then token row), so
+    // the three cannot deadlock.
+    expect(prisma.$queryRaw.mock.invocationCallOrder[0]!).toBeLessThan(
+      (prisma.userSetupToken.updateMany as jest.Mock).mock.invocationCallOrder[0]!,
+    );
+    expect(prisma.$queryRaw.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      prisma.$transaction.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('rejects with the generic error when the locked row is gone, consuming nothing', async () => {
+    const { svc, prisma, audit } = makeInviteService();
+    prisma.$queryRaw.mockResolvedValue([]);
+
+    const err = await svc
+      .acceptInvite('tok', 'new-password', '1.2.3.4', 'jest')
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect((err as BadRequestException).message).toBe('Setup link is invalid or expired');
+    expect(prisma.userSetupToken.updateMany).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.session.create).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('rejects with the generic error when the locked row was deactivated meanwhile', async () => {
+    const { svc, prisma, audit } = makeInviteService();
+    const active = {
+      id: 'u-1',
+      email: 'u@example.com',
+      name: 'U',
+      role: 'OPERATOR',
+      isActive: true,
+    };
+    // First read (before the transaction) sees an active user; the read on
+    // the locked row sees that a concurrent edit deactivated them.
+    prisma.user.findUnique
+      .mockResolvedValueOnce(active)
+      .mockResolvedValueOnce({ ...active, isActive: false });
+
+    const err = await svc
+      .acceptInvite('tok', 'new-password', '1.2.3.4', 'jest')
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect((err as BadRequestException).message).toBe('Setup link is invalid or expired');
+    expect(prisma.userSetupToken.updateMany).not.toHaveBeenCalled();
     expect(prisma.user.update).not.toHaveBeenCalled();
     expect(prisma.session.create).not.toHaveBeenCalled();
     expect(audit.log).not.toHaveBeenCalled();

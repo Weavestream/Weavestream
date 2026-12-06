@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -38,10 +39,18 @@ export class MembershipsCompanyController {
 
   @Get()
   // Reading the roster only requires FULL/READONLY effective access on
-  // the company — anyone who can see the company can see who else has
-  // access. Adding/removing members is gated on `membership.manage`.
+  // the company — staff who can see the company can see who else has
+  // access. A client user can see the company but not its roster: it holds
+  // staff emails, roles and MFA state. Adding/removing members is gated on
+  // `membership.manage`.
   @RequirePermission('membership.read', { companyIdFrom: 'params.id' })
-  async list(@Param('id', new ParseUUIDPipe()) companyId: string) {
+  async list(
+    @CurrentUser() user: AuthedUser,
+    @Param('id', new ParseUUIDPipe()) companyId: string,
+  ) {
+    if (user.role === 'CLIENT_USER') {
+      throw new ForbiddenException('The member roster is not available to client users');
+    }
     return this.memberships.listForCompany(companyId);
   }
 
@@ -68,13 +77,18 @@ export class MembershipsCompanyController {
   @Post('bulk')
   @InteractiveOnly()
   @HttpCode(HttpStatus.OK)
-  @RequirePermission('user.manage')
+  @RequirePermission('membership.manage', { companyIdFrom: 'params.id' })
   async bulk(
     @CurrentUser() user: AuthedUser,
     @Param('id', new ParseUUIDPipe()) companyId: string,
     @Body(new ZodBody(bulkCreateMembershipSchema)) dto: BulkCreateMembershipInput,
     @Req() req: Request,
   ) {
+    // Same rule as a single create, decided for the whole batch before any
+    // row is written.
+    if (dto.memberships.some((m) => membershipChangeNeedsStepUp(null, m))) {
+      await this.stepUp.assertVerified(user);
+    }
     return this.memberships.bulkCreate(user, companyId, dto.memberships, {
       ip: ipOf(req),
       userAgent: uaOf(req),
