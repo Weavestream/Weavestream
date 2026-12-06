@@ -885,6 +885,10 @@ export class PasswordsService {
     input: RevealPasswordInput,
     meta: AuditMeta,
   ): Promise<PasswordRevealPayload> {
+    // A version records no client visibility, so an old secret may be from a
+    // time the entry was staff-only. Client users reveal the current secret
+    // only; the answer is the same 404 as a version that does not exist.
+    if (actor.role === 'CLIENT_USER') throw new NotFoundException('version not found');
     const row = await this.loadForReveal(actor, companyId, id);
     if (row.requireReasonToView && !input.reason) {
       throw new BadRequestException({

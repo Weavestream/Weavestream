@@ -77,6 +77,20 @@ describe('buildPgChildConnection', () => {
     expect(c.env.PGPASSWORD).toBe('b');
   });
 
+  it('refuses a raw # anywhere after the authority, without quoting the URL', () => {
+    for (const url of ['postgresql://u@h/db?password=top#secretvalue', 'postgresql://u:pw@h/db#x']) {
+      let message = '';
+      try {
+        buildPgChildConnection(url);
+      } catch (err) {
+        message = (err as Error).message;
+      }
+      expect(message).toMatch(/percent-encode/);
+      expect(message).not.toContain('secretvalue');
+      expect(message).not.toContain('pw');
+    }
+  });
+
   it('takes the last of several password= parameters, as libpq does', () => {
     const c = buildPgChildConnection('postgresql://u@h/db?password=b&sslmode=require&password=c');
     expect(c.dbname).toBe('postgresql://u@h/db?sslmode=require');

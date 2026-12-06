@@ -193,8 +193,9 @@ export function UserActions({ user, isSelf }: { user: UserDetail; isSelf: boolea
         }
       >
         <p style={{ margin: 0, fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
-          {user.name}'s API keys and AI connections will be revoked now, before the
-          link is used. Their browser sessions stay signed in.
+          {user.name}'s API keys, AI connections and browser sessions will be
+          revoked now, before the link is used. If you reset yourself, the
+          session you are using stays signed in.
         </p>
       </Dialog>
 

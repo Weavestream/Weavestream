@@ -967,6 +967,33 @@ describe('PasswordsService — revealVersion / generateTotpCode', () => {
     expect(out.password).toBe('old-secret');
   });
 
+  it('revealVersion gives a client user the 404 of a missing version, even on a shared entry', async () => {
+    const { svc, versions, crypto } = makeStubs({
+      passwords: [passwordRow({ id: 'pwd-a', visibleToClients: true })],
+    });
+    versions.push({
+      id: 'pv-1',
+      passwordId: 'pwd-a',
+      companyId: 'co-1',
+      version: 1,
+      changedFields: ['password'],
+      changedBy: 'user-op',
+      changeReason: null,
+      passwordCiphertext: 'ENC(staff-only-era)',
+      notesCiphertext: null,
+      totpSecretCiphertext: null,
+      createdAt: new Date('2026-01-02T00:00:00Z'),
+    } as unknown as StoredVersion);
+
+    const existing = await svc.revealVersion(CLIENT, 'co-1', 'pwd-a', 1, {}, META).catch((e: unknown) => e);
+    const missing = await svc.revealVersion(CLIENT, 'co-1', 'pwd-a', 99, {}, META).catch((e: unknown) => e);
+    expect(existing).toBeInstanceOf(NotFoundException);
+    expect((existing as NotFoundException).getResponse()).toEqual(
+      (missing as NotFoundException).getResponse(),
+    );
+    expect(crypto.decrypt).not.toHaveBeenCalled();
+  });
+
   it('restoreVersion keeps a JSON-shaped plain-text note verbatim', async () => {
     const { svc, versions, passwords } = makeStubs({
       passwords: [passwordRow({ id: 'pwd-a', notesCiphertext: 'ENC(current)' })],

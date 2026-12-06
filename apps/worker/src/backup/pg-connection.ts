@@ -80,6 +80,12 @@ export function buildPgChildConnection(databaseUrl: string): PgChildConnection {
   if (at === -1 && databaseUrl.includes('@', scheme.length + authority.length)) {
     throw new Error(`${INVALID_URL}: percent-encode special characters ("@" is %40)`);
   }
+  // libpq does not end the query at a '#', so a raw '#' in a password=
+  // parameter would leave the rest of the password in the URL. A database URL
+  // has no use for a fragment: refuse, as for a raw '#' in the userinfo.
+  if (fragment !== undefined) {
+    throw new Error(`${INVALID_URL}: percent-encode special characters ("#" is %23)`);
+  }
   const userinfo = at === -1 ? '' : authority.slice(0, at);
   const hostPart = at === -1 ? authority : authority.slice(at + 1);
   const colon = userinfo.indexOf(':');
@@ -110,8 +116,7 @@ export function buildPgChildConnection(databaseUrl: string): PgChildConnection {
     (user === '' ? '' : `${user}@`) +
     hostPart +
     pathPart +
-    (keptParams.length > 0 ? `?${keptParams.join('&')}` : '') +
-    (fragment ?? '');
+    (keptParams.length > 0 ? `?${keptParams.join('&')}` : '');
 
   if (password === '') return { dbname: stripped, env: {}, secrets: [] };
 
