@@ -544,6 +544,11 @@ export class AuthService {
       // could deadlock with them (Postgres 40P01). Existence and activity
       // are re-judged on the locked row: the read above may be stale by now.
       // Same generic error as every other invalid-link outcome.
+      // The issuer's row is share-locked too (see setupLinkIssuerMayStillIssue).
+      // Both rows are locked in id order, so two admins redeeming links they
+      // issued to each other cannot deadlock.
+      const issuerId = lookup.row.createdBy;
+      if (issuerId && issuerId < user.id) await shareLockUser(tx, issuerId);
       if (!(await lockUserForAuthorityChange(tx, user.id))) {
         throw new BadRequestException('Setup link is invalid or expired');
       }
@@ -846,10 +851,9 @@ async function setupLinkIssuerMayStillIssue(
   if (!createdBy) return false;
   // Hold the issuer's row still until the redemption commits, so a
   // deactivation or a capability change cannot land between this check and
-  // the password reset. A share lock, taken after the target's row lock:
-  // the issuer's own updates lock only the issuer's row, so there is no
-  // cycle.
-  await tx.$queryRaw(Prisma.sql`SELECT id FROM users WHERE id = ${createdBy}::uuid FOR SHARE`);
+  // the password reset. `acceptInvite` already took this lock when the
+  // issuer's id sorts before the target's; taking it again is a no-op.
+  await shareLockUser(tx, createdBy);
   const issuer = await tx.user.findUnique({
     where: { id: createdBy },
     select: { isActive: true, role: true, globalAccess: true, platformCapabilities: true },
@@ -866,4 +870,8 @@ async function setupLinkIssuerMayStillIssue(
     throw err;
   }
   return true;
+}
+
+async function shareLockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+  await tx.$queryRaw(Prisma.sql`SELECT id FROM users WHERE id = ${userId}::uuid FOR SHARE`);
 }

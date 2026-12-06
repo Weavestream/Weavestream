@@ -373,6 +373,19 @@ describeIfDb('super-admin roster and setup-link races (DB)', () => {
     }
   });
 
+  it('never deadlocks when two admins redeem setup links they issued to each other', async () => {
+    for (let i = 0; i < ROUNDS; i++) {
+      const one = await setupTokens.issue(SA_ONE, SA_TWO);
+      const two = await setupTokens.issue(SA_TWO, SA_ONE);
+      const results = await Promise.allSettled([
+        auth.acceptInvite(one.token, 'a-long-enough-password', '127.0.0.1', 'db-spec'),
+        auth.acceptInvite(two.token, 'a-long-enough-password', '127.0.0.1', 'db-spec'),
+      ]);
+      results.forEach(expectNoDeadlock);
+      expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    }
+  });
+
   it('lets a token that references a locked user be written', async () => {
     // The cycle above, one half at a time: while SA_ONE is locked for an
     // authority change, SA_ONE can still issue a link for someone else.

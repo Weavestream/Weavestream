@@ -901,7 +901,7 @@ describe('AuthService.issueSession (shared by password and SSO sign-in)', () => 
 // both mint a session.
 function makeInviteService(
   opts: {
-    lookup?: { row: { id: string; userId: string }; valid: boolean } | null;
+    lookup?: { row: { id: string; userId: string; createdBy?: string | null }; valid: boolean } | null;
     user?: Record<string, unknown> | null;
     consumeCount?: number;
     issuer?: Record<string, unknown> | null;
@@ -1058,6 +1058,27 @@ describe('AuthService.acceptInvite', () => {
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
+  it('locks the issuer and the user rows in id order', async () => {
+    const lockedIds = (prisma: { $queryRaw: jest.Mock }) =>
+      prisma.$queryRaw.mock.calls.map((c) => (c[0] as { values: unknown[] }).values[0]);
+    // Issuer id sorts before the user's ('admin-1' < 'u-1'): issuer first.
+    const before = makeInviteService();
+    await before.svc.acceptInvite('tok', 'new-password', '1.2.3.4', 'jest');
+    expect(lockedIds(before.prisma).slice(0, 2)).toEqual(['admin-1', 'u-1']);
+    // Issuer id sorts after: the user's row first.
+    const after = makeInviteService({
+      lookup: { row: { id: 'st-1', userId: 'u-1', createdBy: 'zz-admin' }, valid: true },
+    });
+    after.prisma.user.findUnique.mockImplementation(async (args: { where: { id: string } }) =>
+      args.where.id === 'zz-admin'
+        ? { isActive: true, role: 'SUPER_ADMIN', globalAccess: null, platformCapabilities: [] }
+        : { id: 'u-1', email: 'u@example.com', name: 'U', role: 'OPERATOR', isActive: true, globalAccess: 'FULL', platformCapabilities: [], uiTheme: 'SYSTEM', uiAccent: 'BLUE' },
+    );
+    await after.svc.acceptInvite('tok', 'new-password', '1.2.3.4', 'jest');
+    expect(lockedIds(after.prisma)[0]).toBe('u-1');
+    expect(lockedIds(after.prisma)).toContain('zz-admin');
+  });
+
   it('accepts a link from a user manager who may still manage the account', async () => {
     const { svc, prisma } = makeInviteService({
       issuer: { isActive: true, role: 'OPERATOR', globalAccess: 'FULL', platformCapabilities: ['USER_MANAGE'] },
@@ -1110,12 +1131,16 @@ describe('AuthService.acceptInvite', () => {
 
     await svc.acceptInvite('tok', 'new-password', '1.2.3.4', 'jest');
 
-    const sql = prisma.$queryRaw.mock.calls[0][0] as { strings: string[]; values: unknown[] };
+    // The issuer's share lock may come first (id order); find the user lock.
+    const at = prisma.$queryRaw.mock.calls.findIndex((c) =>
+      (c[0] as { strings: string[] }).strings.join('?').includes('FOR NO KEY UPDATE'),
+    );
+    const sql = prisma.$queryRaw.mock.calls[at]![0] as { strings: string[]; values: unknown[] };
     expect(sql.strings.join('?')).toMatch(/FROM users WHERE id = \?::uuid FOR NO KEY UPDATE/);
     expect(sql.values).toEqual(['u-1']);
     // Same order as re-issue and promotion (user row, then token row), so
     // the three cannot deadlock.
-    expect(prisma.$queryRaw.mock.invocationCallOrder[0]!).toBeLessThan(
+    expect(prisma.$queryRaw.mock.invocationCallOrder[at]!).toBeLessThan(
       (prisma.userSetupToken.updateMany as jest.Mock).mock.invocationCallOrder[0]!,
     );
     expect(prisma.$queryRaw.mock.invocationCallOrder[0]!).toBeGreaterThan(
