@@ -13,6 +13,8 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-06
+
 ### Added
 
 - **Integrations can sync once a day at a set time.** The sync schedule picker has a new **Daily at a set time (UTC)** option, so you can spread integrations across the night.
