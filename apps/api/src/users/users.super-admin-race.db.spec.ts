@@ -35,9 +35,11 @@ import { FULL_PASSWORD_ACCESS } from '../passwords/password-access-policy.js';
  * Needs a database with NO other active super admin, so the "last two" claim
  * is true; the suite refuses to run otherwise rather than pass vacuously.
  *
- * Opt-in via `WEAVESTREAM_RUN_DB_INTEGRATION_TESTS=1` (same gating as
+ * Other DB specs create super admins, so this spec is left out of the
+ * parallel `pnpm test` run (apps/api/jest.config.js) and runs alone. Opt-in
+ * via `WEAVESTREAM_RUN_DB_INTEGRATION_TESTS=1` (same gating as
  * `users.authority-race.db.spec.ts`). Run locally with:
- *   WEAVESTREAM_RUN_DB_INTEGRATION_TESTS=1 pnpm --filter @weavestream/api test -- users.super-admin-race
+ *   WEAVESTREAM_RUN_DB_INTEGRATION_TESTS=1 pnpm --filter @weavestream/api test:serial-db
  */
 const describeIfDb =
   process.env.WEAVESTREAM_RUN_DB_INTEGRATION_TESTS === '1' ? describe : describe.skip;
