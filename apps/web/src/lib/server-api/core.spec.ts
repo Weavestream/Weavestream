@@ -307,6 +307,38 @@ describe('serverApiFetch retries and transport errors', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  describe('failure log never carries a link token', () => {
+    // Fictional sentinel, deliberately not realistic. Do not "fix" it.
+    const TOKEN = 'SENTINEL-LINK-TOKEN-NOT-REAL';
+
+    it.each([
+      [`/auth/invite/${TOKEN}`, '/auth/invite/[redacted]'],
+      [`/auth/invite/${encodeURIComponent('A/B C')}${TOKEN}?x=${TOKEN}`, '/auth/invite/[redacted]'],
+      [`/setup/${TOKEN}`, '/setup/[redacted]'],
+    ])('redacts %s in the warning and in the returned problem', async (path, shown) => {
+      // A non-transient failure (no retries), whose message echoes the path
+      // (as an absolute URL for API routes; `/setup` is a web-tier path).
+      const echoed = path.startsWith('/setup') ? path : `http://api:4000/api/v1${path}`;
+      fetchMock.mockRejectedValue(new TypeError(`fetch failed for ${echoed}`));
+
+      const res = await serverApiFetch(path);
+
+      expect(warnMock).toHaveBeenCalledTimes(1);
+      const logged = String(warnMock.mock.calls[0]?.[0]);
+      expect(logged).toContain(shown);
+      expect(JSON.stringify(warnMock.mock.calls)).not.toContain(TOKEN);
+      expect(JSON.stringify(res)).not.toContain(TOKEN);
+    });
+
+    it('leaves ordinary paths readable in the warning', async () => {
+      fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+      await serverApiFetch('/companies/abc/assets?limit=5');
+      expect(warnMock.mock.calls[0]?.[0]).toBe(
+        '[server-api] GET /companies/abc/assets?limit=5 failed after 6 attempt(s): fetch failed',
+      );
+    });
+  });
+
   it('gives up after the full GET schedule and flags a network error', async () => {
     fetchMock.mockRejectedValue(networkError('ECONNREFUSED'));
 

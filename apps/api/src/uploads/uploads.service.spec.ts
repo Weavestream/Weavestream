@@ -33,6 +33,7 @@ function baseUpload(over: Partial<Upload> = {}): Upload {
     thumbnailKey: null,
     attachedToType: 'asset',
     attachedToId: 'a1',
+    fileFieldUpload: false,
     deletedAt: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     ...over,
@@ -617,6 +618,29 @@ describe('UploadsService.classifyArticleUploads', () => {
     expect(result.get(UPLOAD_LIVE_AND_VERSION)?.state).toBe('versioned');
   });
 
+  it('finds an id written in upper case, in both scans', async () => {
+    const id = 'abcdef00-0000-4000-8000-00000000000a';
+    const { service, queryRaw } = makeService({
+      liveRows: [
+        {
+          id: LIVE_ARTICLE,
+          slug: 'live-one',
+          title: 'Live One',
+          archived_at: null,
+          content_text: null,
+          markdown_source: `![](${url(id.toUpperCase())})`,
+        },
+      ],
+      versionRows: [],
+    });
+    const result = await service.classifyArticleUploads(COMPANY, [id]);
+    expect(result.get(id)?.state).toBe('live');
+    for (const [query] of queryRaw.mock.calls as Array<[{ sql: string }]>) {
+      expect(query.sql.match(/ ~\* /g)).toHaveLength(2);
+      expect(query.sql).not.toMatch(/ ~ /);
+    }
+  });
+
   it('marks every requested id as orphan when none survives the UUID filter', async () => {
     const { service, queryRaw } = makeService({
       liveRows: [],
@@ -815,6 +839,8 @@ describe('UploadsService.assertReadable (CLIENT_USER gate)', () => {
     const prisma = {
       upload: {
         findFirst: jest.fn().mockResolvedValue(upload),
+        // The "was a FILE field value" flag lookup: never set here.
+        findMany: jest.fn().mockResolvedValue([]),
       },
       article: {
         findFirst: jest.fn().mockResolvedValue(opts.article ?? null),
@@ -824,6 +850,14 @@ describe('UploadsService.assertReadable (CLIENT_USER gate)', () => {
       },
       assetField: {
         findFirst: jest.fn().mockResolvedValue(opts.assetField ?? null),
+      },
+      // Asset uploads are checked against FILE field values (none here) and
+      // against their linked asset, which exists.
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      asset: {
+        findMany: jest.fn(async (args: { where: { id: { in: string[] } } }) =>
+          args.where.id.in.map((id) => ({ id })),
+        ),
       },
     };
     const storage = {
@@ -870,6 +904,18 @@ describe('UploadsService.assertReadable (CLIENT_USER gate)', () => {
     );
     expect(result).not.toBeNull();
     expect(storage.getObjectStream).toHaveBeenCalled();
+  });
+
+  it('answers a missing upload with the same bare 404 as a hidden one', async () => {
+    const { service, storage } = makeService({ upload: null });
+    const err = await service
+      .openImageStream('c1', 'u1', 'original', clientActor)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect((err as NotFoundException).getResponse()).toEqual(
+      new NotFoundException().getResponse(),
+    );
+    expect(storage.getObjectStream).not.toHaveBeenCalled();
   });
 
   it('denies CLIENT_USER on an upload attached to a hidden article', async () => {
@@ -1381,6 +1427,16 @@ describe('UploadsService.paginatedList CLIENT_USER filter', () => {
       .fn()
       .mockImplementation(async (args: { where: Record<string, unknown> }) => {
         const w = args.where;
+        // The "was a FILE field value" flag lookup.
+        if (w.fileFieldUpload === true) {
+          const wanted = (w.id as { in: string[] }).in;
+          return uploads.filter((u) => u.fileFieldUpload && wanted.includes(u.id)).map((u) => ({ id: u.id }));
+        }
+        // The rows of a client page (`clientPageRows`), by id.
+        if (w.id && typeof w.id === 'object' && 'in' in w.id) {
+          const wanted = (w.id as { in: string[] }).in;
+          return uploads.filter((u) => wanted.includes(u.id));
+        }
         return uploads.filter((u) => {
           if (w.companyId && u.companyId !== w.companyId) return false;
           if (w.deletedAt === null && u.deletedAt !== null) return false;
@@ -1411,6 +1467,17 @@ describe('UploadsService.paginatedList CLIENT_USER filter', () => {
       article: { findMany: articleFindMany },
       password: { findMany: passwordFindMany },
       assetField: { findMany: assetFieldFindMany },
+      // A client page is chosen in SQL (`clientPageRows`): here every row, so
+      // the service's own filter decides. Asset uploads are checked against
+      // FILE field values (none here) and their linked asset, which exists.
+      $queryRaw: jest.fn(async (query: { sql: string }) =>
+        query.sql.includes('ORDER BY u.created_at') ? uploads.map((u) => ({ id: u.id })) : [],
+      ),
+      asset: {
+        findMany: jest.fn(async (args: { where: { id: { in: string[] } } }) =>
+          args.where.id.in.map((id) => ({ id })),
+        ),
+      },
     };
     const service = new UploadsService(
       prisma as never,
@@ -1589,8 +1656,14 @@ describe('UploadsService.confirm — streamed hashing + storage-read races', () 
     head: Buffer | null;
     body: Buffer;
     streamNull?: boolean;
+    /** An asset upload (no asset id) that a FILE field value names, or not. */
+    asset?: { held: boolean };
   }) {
-    const prisma = {
+    const prisma: Record<string, unknown> & { upload: Record<string, jest.Mock> } = {
+      // Confirmation of an asset upload: lock, read FILE references, flag.
+      $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn(async () => (opts.asset?.held ? [{ upload_id: 'u-1', visible: false }] : [])),
       upload: {
         create: jest
           .fn()
@@ -1633,7 +1706,7 @@ describe('UploadsService.confirm — streamed hashing + storage-read races', () 
             sizeBytes: opts.body.length,
             storageKey: 'c1/uploads/u-1/note.txt',
             uploaderId: 'user-1',
-            attachedToType: null,
+            attachedToType: opts.asset ? 'asset' : null,
             attachedToId: null,
           }),
         ),
@@ -1674,6 +1747,35 @@ describe('UploadsService.confirm — streamed hashing + storage-read races', () 
         data: expect.objectContaining({ sha256: expected, isImage: false }),
       }),
     );
+  });
+
+  it('creates an asset upload a FILE field already names with its flag, under its lock', async () => {
+    const body = Buffer.from('hello world');
+    const { service, prisma } = makeService({ head: body, body, asset: { held: true } });
+    await service.confirm(operator, 'c1', { uploadId: 'u-1' } as never, auditMeta);
+    const lock = (prisma.$executeRaw as jest.Mock).mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+    expect(lock[0].join('?')).toContain('pg_advisory_xact_lock(');
+    expect(lock[1]).toEqual(['upload-file-field:u-1']);
+    expect((prisma.$executeRaw as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (prisma.$queryRaw as jest.Mock).mock.invocationCallOrder[0]!,
+    );
+    expect((prisma.$queryRaw as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.upload.create!.mock.invocationCallOrder[0]!,
+    );
+    // One transaction: no row is ever committed without its flag.
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.upload.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ id: 'u-1', attachedToType: 'asset', fileFieldUpload: true }),
+    });
+  });
+
+  it('does not flag an asset upload no FILE field names', async () => {
+    const body = Buffer.from('hello world');
+    const { service, prisma } = makeService({ head: body, body, asset: { held: false } });
+    await service.confirm(operator, 'c1', { uploadId: 'u-1' } as never, auditMeta);
+    expect(prisma.upload.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ id: 'u-1', fileFieldUpload: false }),
+    });
   });
 
   it('returns a shaped 400 (not a 500) when the head read races to null', async () => {

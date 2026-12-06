@@ -392,12 +392,20 @@ function makeWorld() {
     dispatch: jest.fn(),
   };
   const searchIndex = { upsertAsset: jest.fn().mockResolvedValue(undefined) };
+  // The upload ids a client may read now (the upload read rule is tested in
+  // the uploads specs); every other id is not readable.
+  const clientReadableUploads = new Set<string>();
+  const uploads = {
+    clientReadableFileUploadIds: jest.fn(
+      async (_companyId: string, ids: string[]) => new Set(ids.filter((i) => clientReadableUploads.has(i))),
+    ),
+  };
   const service = new AssetsService(
     prisma as never,
     audit as never,
     new FieldTypesRegistry() as never,
     {} as never,
-    {} as never,
+    uploads as never,
     searchIndex as never,
     {} as never,
     {} as never,
@@ -416,6 +424,7 @@ function makeWorld() {
     liveUploads,
     liveTags,
     layoutReads,
+    clientReadableUploads,
     /** Run `fn` between update()'s pre-read and its transaction (a concurrent commit). */
     beforeTx: (fn: () => void) => {
       beforeTransaction = fn;
@@ -544,6 +553,25 @@ describe('asset version history: listing and secrecy', () => {
     expect(detail.values).toEqual({ [F_HOST]: 'edge-01', [F_NOTES]: 'rack 5' });
     expect(detail.changedFields).toEqual([F_NOTES]);
     expect(list.items.every((i) => i.changedBy === null && i.changedByName === null && i.changeReason === null)).toBe(true);
+  });
+
+  it('shows a client only the files of a version it may read now, in the version and the one before', async () => {
+    const { service, versions, clientReadableUploads, id } = await seeded();
+    const shown = { uploadId: '12000000-0000-4000-8000-00000000f001', filename: 'shown.pdf', mimeType: 'application/pdf', sizeBytes: 1 };
+    // Cleared from the field while it was hidden: the file itself is not
+    // readable, and its name must not come back through history.
+    const gone = { uploadId: '12000000-0000-4000-8000-00000000f002', filename: 'secret-plan.pdf', mimeType: 'application/pdf', sizeBytes: 2 };
+    (versions[0]!['fieldValues'] as Record<string, unknown>)[F_FILE] = [shown, gone];
+    clientReadableUploads.add(shown.uploadId);
+    await service.update(staff, CO, id, { fieldValues: { notes: 'rack 5' } }, meta);
+
+    const v1 = await service.getVersion(client, CO, id, 1);
+    expect(v1.values[F_FILE]).toEqual([shown]);
+    const v2 = await service.getVersion(client, CO, id, 2);
+    expect(v2.previous?.values[F_FILE]).toEqual([shown]);
+    expect(JSON.stringify({ v1, v2 })).not.toContain('secret-plan.pdf');
+    // Staff keep every entry.
+    expect((await service.getVersion(staff, CO, id, 1)).values[F_FILE]).toEqual([shown, gone]);
   });
 
   it('reads field visibility after the version values, so a field hidden meanwhile stays hidden', async () => {

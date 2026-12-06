@@ -45,7 +45,7 @@ Action tags are colour-coded:
 The **Lockouts** tab displays accounts and IPs currently under temporary lockout due to failed login attempts.
 
 **How lockouts work:**
-- After **5 failed attempts** within **15 minutes**, the IP/email is locked out
+- After **5 failed attempts** within **15 minutes** (the defaults), an IP, or one email from one IP, is locked out. One email counted across all clients locks at 10 times that number. One address cannot reach that; about ten distinct addresses can, or fewer taking turns over several windows
 - Lockouts reset automatically after the TTL expires
 - Counters below the threshold show as "Warming" (not yet locked)
 
@@ -53,7 +53,7 @@ The **Lockouts** tab displays accounts and IPs currently under temporary lockout
 - **By IP** — lockouts tied to source IP addresses
 - **By email** — lockouts tied to target email addresses
 
-Each row shows the failure count, lock state (Locked/Warming), and time until reset.
+Each row shows the failure count against that row's own limit (for example `12 / 50` for an email counted across all clients), the lock state (Locked/Warming), and the time until reset. A row for one email from one IP is listed under **By email** as "email from IP".
 
 ## Rate-Limit Blocks
 

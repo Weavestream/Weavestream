@@ -307,6 +307,56 @@ describe('DomainsService — client visibility', () => {
   });
 });
 
+describe('DomainsService — staff and integration identity (client readers)', () => {
+  const STAFF_ID = 'staff-creator-1';
+  const WS_INTEGRATION = 'int-workspace-1';
+  const MS_INTEGRATION = 'int-microsoft-1';
+
+  async function seeded() {
+    const stubs = makeStubs();
+    const created = await stubs.svc.create(
+      OPERATOR,
+      'co-1',
+      { hostname: 'public.example.com', visibleToClients: true },
+      META,
+    );
+    Object.assign(stubs.domains[0]!, {
+      createdBy: STAFF_ID,
+      workspaceIntegrationId: WS_INTEGRATION,
+      microsoftIntegrationId: MS_INTEGRATION,
+    });
+    return { ...stubs, id: created.id };
+  }
+
+  it('list and detail serve null ids to a client, the keys present', async () => {
+    const { svc, id } = await seeded();
+    const { items } = await svc.list(CLIENT, 'co-1');
+    const detail = await svc.getById(CLIENT, 'co-1', id);
+    for (const d of [items[0]!, detail]) {
+      expect(d).toMatchObject({
+        createdBy: null,
+        workspaceIntegrationId: null,
+        microsoftIntegrationId: null,
+      });
+    }
+    expect(JSON.stringify([items, detail])).not.toContain(WS_INTEGRATION);
+    expect(JSON.stringify([items, detail])).not.toContain(STAFF_ID);
+  });
+
+  it('staff are unchanged', async () => {
+    const { svc, id } = await seeded();
+    const { items } = await svc.list(OPERATOR, 'co-1');
+    const detail = await svc.getById(OPERATOR, 'co-1', id);
+    for (const d of [items[0]!, detail]) {
+      expect(d).toMatchObject({
+        createdBy: STAFF_ID,
+        workspaceIntegrationId: WS_INTEGRATION,
+        microsoftIntegrationId: MS_INTEGRATION,
+      });
+    }
+  });
+});
+
 describe('DomainsService — archive/restore', () => {
   it('allows re-monitoring the same hostname after archive', async () => {
     const { svc } = makeStubs();

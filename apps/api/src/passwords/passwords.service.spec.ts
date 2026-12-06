@@ -967,6 +967,33 @@ describe('PasswordsService — revealVersion / generateTotpCode', () => {
     expect(out.password).toBe('old-secret');
   });
 
+  it('revealVersion gives a client user the 404 of a missing version, even on a shared entry', async () => {
+    const { svc, versions, crypto } = makeStubs({
+      passwords: [passwordRow({ id: 'pwd-a', visibleToClients: true })],
+    });
+    versions.push({
+      id: 'pv-1',
+      passwordId: 'pwd-a',
+      companyId: 'co-1',
+      version: 1,
+      changedFields: ['password'],
+      changedBy: 'user-op',
+      changeReason: null,
+      passwordCiphertext: 'ENC(staff-only-era)',
+      notesCiphertext: null,
+      totpSecretCiphertext: null,
+      createdAt: new Date('2026-01-02T00:00:00Z'),
+    } as unknown as StoredVersion);
+
+    const existing = await svc.revealVersion(CLIENT, 'co-1', 'pwd-a', 1, {}, META).catch((e: unknown) => e);
+    const missing = await svc.revealVersion(CLIENT, 'co-1', 'pwd-a', 99, {}, META).catch((e: unknown) => e);
+    expect(existing).toBeInstanceOf(NotFoundException);
+    expect((existing as NotFoundException).getResponse()).toEqual(
+      (missing as NotFoundException).getResponse(),
+    );
+    expect(crypto.decrypt).not.toHaveBeenCalled();
+  });
+
   it('restoreVersion keeps a JSON-shaped plain-text note verbatim', async () => {
     const { svc, versions, passwords } = makeStubs({
       passwords: [passwordRow({ id: 'pwd-a', notesCiphertext: 'ENC(current)' })],
@@ -1169,8 +1196,8 @@ describe('PasswordsService — listVersions captured fields', () => {
   it('withholds the captured name/username/url from CLIENT_USER (portal) reads', async () => {
     // A credential shared with the client portal may have had a different
     // name, username or URL before it was shared. The history metadata
-    // (who/when/which fields) stays visible, as before; the captured values
-    // are internal-only.
+    // (when/which fields, and the author id) stays visible; the author name is withheld
+    // and the captured values are internal-only.
     const { svc, versions } = makeStubs({
       passwords: [passwordRow({ id: 'pwd-a', visibleToClients: true })],
     });
@@ -1191,6 +1218,78 @@ describe('PasswordsService — listVersions captured fields', () => {
     expect(json).not.toContain('Internal name');
     expect(json).not.toContain('internal-admin@example.test');
     expect(json).not.toContain('internal.example.test');
+  });
+});
+
+describe('PasswordsService — staff names are not served to CLIENT_USER', () => {
+  const STAFF = 'user-staff-author';
+  const seed = () => {
+    const stubs = makeStubs({
+      passwords: [
+        passwordRow({
+          id: 'pwd-a',
+          visibleToClients: true,
+          createdBy: STAFF,
+          updatedBy: STAFF,
+        }),
+      ],
+    });
+    // The author is a real user, so a leaked name would show.
+    stubs.prisma.user.findMany = async () => [{ id: STAFF, name: 'Sam Staff' }];
+    return stubs;
+  };
+
+  it('version history serves no author name to a client', async () => {
+    const { svc, versions } = seed();
+    versions.push(versionRow({ version: 1, changedBy: STAFF }));
+    const [row] = await svc.listVersions(CLIENT, 'co-1', 'pwd-a');
+    // Neither the name nor the staff user id leaves the server.
+    expect(row).toMatchObject({ version: 1, changedBy: null, changedByName: null });
+  });
+
+  it('version history serves a client only the generated restore reason, and skips the name lookup', async () => {
+    const { svc, versions, prisma } = seed();
+    const lookup = jest.fn(async () => [{ id: STAFF, name: 'Sam Staff' }]);
+    prisma.user.findMany = lookup;
+    versions.push(
+      versionRow({ version: 3, changedBy: STAFF, changeReason: 'restore from v1' }),
+      versionRow({ version: 2, changedBy: STAFF, changeReason: 'restore name, url from v1' }),
+      versionRow({ version: 1, changedBy: STAFF, changeReason: 'rotated after the Acme breach' }),
+    );
+    const rows = await svc.listVersions(CLIENT, 'co-1', 'pwd-a');
+    expect(rows.map((r) => r.changeReason)).toEqual(['restore from v1', null, null]);
+    expect(lookup).not.toHaveBeenCalled();
+    lookup.mockClear();
+    const staffRows = await svc.listVersions(OPERATOR, 'co-1', 'pwd-a');
+    expect(staffRows.map((r) => r.changeReason)).toEqual([
+      'restore from v1',
+      'restore name, url from v1',
+      'rotated after the Acme breach',
+    ]);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('list and detail serve no staff user ids to a client', async () => {
+    const { svc } = seed();
+    const [item] = await svc.list(CLIENT, 'co-1', {});
+    expect(item).toMatchObject({ createdBy: null, updatedBy: null });
+    const detail = await svc.getDetail(CLIENT, 'co-1', 'pwd-a');
+    expect(detail).toMatchObject({ createdBy: null, updatedBy: null });
+  });
+
+  it('list and detail still serve staff user ids to staff', async () => {
+    const { svc } = seed();
+    const [item] = await svc.list(OPERATOR, 'co-1', {});
+    expect(item).toMatchObject({ createdBy: STAFF, updatedBy: STAFF });
+    const detail = await svc.getDetail(OPERATOR, 'co-1', 'pwd-a');
+    expect(detail).toMatchObject({ createdBy: STAFF, updatedBy: STAFF });
+  });
+
+  it('staff responses are unchanged', async () => {
+    const { svc, versions } = seed();
+    versions.push(versionRow({ version: 1, changedBy: STAFF }));
+    const [v] = await svc.listVersions(OPERATOR, 'co-1', 'pwd-a');
+    expect(v).toMatchObject({ changedBy: STAFF, changedByName: 'Sam Staff' });
   });
 });
 

@@ -317,7 +317,7 @@ export class ArticlesService {
     });
     const hasMore = rows.length > limit;
     const slice = hasMore ? rows.slice(0, limit) : rows;
-    const items = slice.map((r) => this.serializeSummary(r));
+    const items = slice.map((r) => this.serializeSummary(r, actor.role));
     await this.markDrafts(actor, companyId, items);
     await this.hydrateActors(items);
     return {
@@ -365,11 +365,15 @@ export class ArticlesService {
     out.isStarred = await this.stars.isStarred(actor.id, 'article', id);
     Object.assign(out, await this.resolveDraftState(companyId, id));
     await this.hydrateActors([out]);
-    out.provenance = await readTargetProvenance(this.prisma, {
-      companyId,
-      targetKind: 'article',
-      targetId: id,
-    });
+    // Where a record came from (integration ids and names) is staff
+    // information; a client reader gets the key with an empty list.
+    if (actor.role !== 'CLIENT_USER') {
+      out.provenance = await readTargetProvenance(this.prisma, {
+        companyId,
+        targetKind: 'article',
+        targetId: id,
+      });
+    }
     return out;
   }
 
@@ -389,11 +393,13 @@ export class ArticlesService {
     out.isStarred = await this.stars.isStarred(actor.id, 'article', row.id);
     Object.assign(out, await this.resolveDraftState(companyId, row.id));
     await this.hydrateActors([out]);
-    out.provenance = await readTargetProvenance(this.prisma, {
-      companyId,
-      targetKind: 'article',
-      targetId: row.id,
-    });
+    if (actor.role !== 'CLIENT_USER') {
+      out.provenance = await readTargetProvenance(this.prisma, {
+        companyId,
+        targetKind: 'article',
+        targetId: row.id,
+      });
+    }
     return out;
   }
 
@@ -1759,15 +1765,18 @@ export class ArticlesService {
     });
     if (rows.length === 0) return [];
 
+    const hideAuthor = actor.role === 'CLIENT_USER';
     const userIds = Array.from(new Set(rows.map((r) => r.changedBy)));
-    const users = await this.prisma.user.findMany({
-      where: { id: { in: userIds } },
-      select: { id: true, name: true, email: true },
-    });
+    const users = hideAuthor
+      ? []
+      : await this.prisma.user.findMany({
+          where: { id: { in: userIds } },
+          select: { id: true, name: true, email: true },
+        });
     const nameById = new Map(
       users.map((u) => [u.id, u.name || u.email] as const),
     );
-    return rows.map((r) => this.serializeVersionSummary(r, nameById));
+    return rows.map((r) => this.serializeVersionSummary(r, nameById, hideAuthor));
   }
 
   /**
@@ -1808,13 +1817,16 @@ export class ArticlesService {
     });
     if (!row) throw new NotFoundException();
 
-    const user = await this.prisma.user.findUnique({
-      where: { id: row.changedBy },
-      select: { id: true, name: true, email: true },
-    });
+    const hideAuthor = actor.role === 'CLIENT_USER';
+    const user = hideAuthor
+      ? null
+      : await this.prisma.user.findUnique({
+          where: { id: row.changedBy },
+          select: { id: true, name: true, email: true },
+        });
     const nameById = new Map<string, string>();
     if (user) nameById.set(user.id, user.name || user.email);
-    return this.serializeVersionDetail(row, nameById);
+    return this.serializeVersionDetail(row, nameById, hideAuthor);
   }
 
   /**
@@ -2292,6 +2304,7 @@ export class ArticlesService {
   private serializeVersionSummary(
     v: ArticleVersion,
     nameById: Map<string, string>,
+    hideAuthor = false,
   ): ArticleVersionSummary {
     const fromIntegration = isIntegrationVersion(v.changeReason);
     return {
@@ -2301,8 +2314,10 @@ export class ArticlesService {
       slug: v.slug,
       editorMode: v.editorMode as 'tiptap' | 'markdown',
       changedFields: v.changedFields,
-      changedBy: v.changedBy,
-      changedByName: fromIntegration ? null : nameById.get(v.changedBy) ?? null,
+      // Client readers get neither the author id nor the name.
+      changedBy: hideAuthor ? null : v.changedBy,
+      changedByName:
+        hideAuthor || fromIntegration ? null : nameById.get(v.changedBy) ?? null,
       changeReason: fromIntegration
         ? INTEGRATION_CHANGE_REASON_LABEL
         : v.changeReason,
@@ -2315,9 +2330,10 @@ export class ArticlesService {
   private serializeVersionDetail(
     v: ArticleVersion,
     nameById: Map<string, string>,
+    hideAuthor = false,
   ): ArticleVersionDetail {
     return {
-      ...this.serializeVersionSummary(v, nameById),
+      ...this.serializeVersionSummary(v, nameById, hideAuthor),
       folderId: v.folderId,
       visibleToClients: v.visibleToClients,
       content: v.content as Prisma.JsonValue | null,
@@ -2338,7 +2354,11 @@ export class ArticlesService {
    * never consulted (its provenance is unknowable; read paths have
    * always ignored it).
    */
-  private serializeSummary(row: ArticleSummaryRow): SerializedArticleSummary {
+  private serializeSummary(
+    row: ArticleSummaryRow,
+    role: UserRole,
+  ): SerializedArticleSummary {
+    const staff = role !== 'CLIENT_USER';
     return {
       id: row.id,
       companyId: row.companyId,
@@ -2349,8 +2369,11 @@ export class ArticlesService {
       visibleToClients: row.visibleToClients,
       revision: row.revision,
       archivedAt: row.archivedAt,
-      createdBy: row.createdBy,
-      updatedBy: row.updatedBy,
+      // Staff ids and names are not served to client users. The keys stay
+      // present as null so client types hold, and with no id left
+      // `hydrateActors` has nothing to look up.
+      createdBy: staff ? row.createdBy : null,
+      updatedBy: staff ? row.updatedBy : null,
       createdByUser: null,
       updatedByUser: null,
       createdAt: row.createdAt,
@@ -2363,9 +2386,10 @@ export class ArticlesService {
 
   private serialize(row: Article, role: UserRole): SerializedArticle {
     // Client users never see the raw authoring doc for hidden articles —
-    // the list/get filters catch that before we get here. We still scrub
-    // the `updatedBy` field for symmetry with Asset serialization.
-    const _ = role;
+    // the list/get filters catch that before we get here. The staff
+    // ids are scrubbed for client users, and `hydrateActors` skips a
+    // null id, so no name is resolved either.
+    const staff = role !== 'CLIENT_USER';
     return {
       id: row.id,
       companyId: row.companyId,
@@ -2385,8 +2409,8 @@ export class ArticlesService {
       visibleToClients: row.visibleToClients,
       revision: row.revision,
       archivedAt: row.archivedAt,
-      createdBy: row.createdBy,
-      updatedBy: row.updatedBy,
+      createdBy: staff ? row.createdBy : null,
+      updatedBy: staff ? row.updatedBy : null,
       createdByUser: null,
       updatedByUser: null,
       createdAt: row.createdAt,

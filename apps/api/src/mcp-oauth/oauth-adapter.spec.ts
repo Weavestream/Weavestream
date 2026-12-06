@@ -67,6 +67,7 @@ function makeFixture() {
     },
   };
   const onReplay = jest.fn().mockResolvedValue(undefined);
+  const onGrantEnded = jest.fn().mockResolvedValue(undefined);
   class InvalidGrant extends Error {}
   class InvalidClientAuth extends Error {}
   const adapter = oauthAdapterFactory({
@@ -74,8 +75,9 @@ function makeFixture() {
     invalidGrant: (d) => new InvalidGrant(d),
     invalidClientAuth: (d) => new InvalidClientAuth(d),
     onReplay,
+    onGrantEnded,
   });
-  return { rows, prisma, onReplay, adapter, InvalidGrant, InvalidClientAuth };
+  return { rows, prisma, onReplay, onGrantEnded, adapter, InvalidGrant, InvalidClientAuth };
 }
 
 const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
@@ -147,6 +149,26 @@ describe('PrismaOAuthAdapter', () => {
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
     expect(onReplay).toHaveBeenCalledWith('g-1');
+  });
+
+  it('destroying a grant reports it once; destroying anything else does not', async () => {
+    const { adapter, onGrantEnded } = makeFixture();
+    await adapter('RefreshToken').destroy('rt');
+    await adapter('AccessToken').destroy('at');
+    expect(onGrantEnded).not.toHaveBeenCalled();
+    await adapter('Grant').destroy('g-1');
+    expect(onGrantEnded.mock.calls).toEqual([['g-1']]);
+  });
+
+  it('a grant is gone before its connection is revoked, and a failure is thrown', async () => {
+    const { rows, adapter, onGrantEnded } = makeFixture();
+    await adapter('Grant').upsert('g-1', { jti: 'g-1' } as never, 3600);
+    const failure = new Error('database unavailable');
+    onGrantEnded.mockImplementation(async () => {
+      expect(rows.size).toBe(0);
+      throw failure;
+    });
+    await expect(adapter('Grant').destroy('g-1')).rejects.toBe(failure);
   });
 
   it('revokeByGrantId deletes only its own model\'s rows', async () => {

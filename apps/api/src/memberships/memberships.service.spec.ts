@@ -463,8 +463,9 @@ describe('MembershipsService — step-up gate runs on the locked row', () => {
   function locked(passwordAccess: string, expiresAt: Date | null = null) {
     const prisma = makePrismaMock();
     const order: string[] = [];
-    prisma.$queryRaw.mockImplementation(async () => {
-      order.push('lock');
+    prisma.$queryRaw.mockImplementation(async (strings: TemplateStringsArray | { strings: string[] }) => {
+      const sql = ('strings' in strings ? strings.strings : [...strings]).join('?');
+      order.push(/FOR SHARE/.test(sql) ? 'lock user' : 'lock');
       return [];
     });
     prisma.membership.findUnique.mockImplementation(async () => {
@@ -496,7 +497,7 @@ describe('MembershipsService — step-up gate runs on the locked row', () => {
       order.push('gate');
     });
     await svc.update(SUPER, 'm-1', { passwordAccess: 'allow' }, META, gate);
-    expect(order).toEqual(['lock', 'read', 'gate', 'write']);
+    expect(order).toEqual(['lock user', 'lock', 'read', 'gate', 'write']);
     // The gate sees the row read under the lock, not a value from the caller.
     expect(gate).toHaveBeenCalledWith({ passwordAccess: 'deny', expiresAt: null });
   });
@@ -535,6 +536,73 @@ describe('MembershipsService — step-up gate runs on the locked row', () => {
     expect(prisma.membership.update).not.toHaveBeenCalled();
     expect(cache.invalidate).not.toHaveBeenCalled();
     expect(audit.log).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A role change to CLIENT_USER downgrades FULL memberships under the user-row
+ * lock. A grant must judge the role under a lock that conflicts with it, or a
+ * FULL membership could be written just after the downgrade.
+ */
+describe('MembershipsService: the user row is share-locked before a grant', () => {
+  function ordered(role: string, revoked: unknown = null) {
+    const prisma = makePrismaMock();
+    const order: string[] = [];
+    prisma.$queryRaw.mockImplementation(async (q: { strings: string[]; values: unknown[] }) => {
+      expect(q.strings.join('?')).toMatch(/FROM users WHERE id = \?::uuid FOR SHARE/);
+      expect(q.values).toEqual([USER_ID]);
+      order.push('lock user');
+      return [];
+    });
+    prisma.user.findUnique.mockImplementation(async () => {
+      order.push('read user');
+      return { id: USER_ID, isActive: true, role };
+    });
+    prisma.company.findUnique.mockResolvedValue({ id: COMPANY_ID });
+    prisma.membership.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(revoked);
+    prisma.membership.create.mockImplementation(async ({ data }) => {
+      order.push('write');
+      return { id: 'm-1', ...data };
+    });
+    prisma.membership.updateMany.mockImplementation(async () => {
+      order.push('write');
+      return { count: 1 };
+    });
+    prisma.membership.findUniqueOrThrow.mockResolvedValue({ id: 'm-revoked', role: 'FULL' });
+    const svc = new MembershipsService(prisma as never, makeAudit() as never, makeCache() as never);
+    return { prisma, order, svc };
+  }
+  const GRANT = { userId: USER_ID, role: 'FULL' as const };
+
+  it('on a create', async () => {
+    const { svc, order, prisma } = ordered('CONTRACTOR');
+    await svc.create(SUPER, COMPANY_ID, GRANT, META);
+    expect(order).toEqual(['lock user', 'read user', 'write']);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('on a reactivation, in the same transaction', async () => {
+    const { svc, order, prisma } = ordered('CONTRACTOR', {
+      id: 'm-revoked',
+      revokedAt: new Date('2020-01-01'),
+    });
+    await svc.create(SUPER, COMPANY_ID, GRANT, META);
+    expect(order).toEqual(['lock user', 'read user', 'write']);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('on every row of a bulk create', async () => {
+    const { svc, order } = ordered('CONTRACTOR');
+    await svc.bulkCreate(SUPER, COMPANY_ID, [GRANT], META);
+    expect(order).toEqual(['lock user', 'read user', 'write']);
+  });
+
+  it('refuses FULL when the locked row says CLIENT_USER', async () => {
+    const { svc, prisma } = ordered('CLIENT_USER');
+    await expect(svc.create(SUPER, COMPANY_ID, GRANT, META)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(prisma.membership.create).not.toHaveBeenCalled();
   });
 });
 

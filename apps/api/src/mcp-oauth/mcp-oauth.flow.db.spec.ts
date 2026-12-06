@@ -9,6 +9,7 @@ import { McpConnectionsService } from './mcp-connections.service.js';
 import { OAuthProviderService } from './oauth-provider.service.js';
 import { OAuthConsentService } from './oauth-consent.service.js';
 import { OAuthProviderController } from './oauth-provider.controller.js';
+import { PrismaOAuthAdapter } from './oauth-adapter.js';
 import { McpAccessTokenGuard } from '../mcp/mcp-access-token.guard.js';
 import { FULL_PASSWORD_ACCESS } from '../passwords/password-access-policy.js';
 
@@ -591,8 +592,6 @@ describeIfDb('remote MCP OAuth flow (DB integration)', () => {
     expect(replay).toMatchObject({ status: 400, json: { error: 'invalid_grant' } });
     expect((await refresh(CLAUDE, r1.json.refresh_token!)).status).toBe(400);
     expect(await usable(r1.json.access_token!)).toBe(false);
-    // The event handler records the revocation asynchronously.
-    await new Promise((ok) => setTimeout(ok, 200));
     expect(audit.logWithClient).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -628,6 +627,54 @@ describeIfDb('remote MCP OAuth flow (DB integration)', () => {
       }
     },
   );
+
+  it('a code replayed while its access token is being stored: the connection is revoked before the answer', async () => {
+    const browser = new Browser();
+    const flow = await authorize(browser, CLAUDE, CLAUDE_CB);
+    const code = (await approve(browser, flow)).callback!.searchParams.get('code')!;
+    const { grantId } = await prisma.mcpConnection.findFirstOrThrow({
+      where: { userId: USER_A },
+      orderBy: { createdAt: 'desc' },
+      select: { grantId: true },
+    });
+    let release!: () => void;
+    const released = new Promise<void>((ok) => (release = ok));
+    let reached!: () => void;
+    const held = new Promise<void>((ok) => (reached = ok));
+    const upsert = PrismaOAuthAdapter.prototype.upsert;
+    let first = true;
+    jest.spyOn(PrismaOAuthAdapter.prototype, 'upsert').mockImplementation(async function (
+      this: PrismaOAuthAdapter,
+      ...args
+    ) {
+      if (first && args[1].kind === 'AccessToken') {
+        first = false;
+        reached();
+        await released;
+      }
+      return upsert.apply(this, args);
+    });
+    audit.logWithClient.mockClear();
+    const winner = exchange(flow, code);
+    await held;
+
+    try {
+      expect((await exchange(flow, code)).json.error).toBe('invalid_grant');
+      const connection = await prisma.mcpConnection.findUniqueOrThrow({ where: { grantId } });
+      expect(connection.revokedAt).not.toBeNull();
+    } finally {
+      // Let the held exchange finish even when an assertion above fails, so
+      // no request is left open at teardown.
+      release();
+      await winner.catch(() => undefined);
+    }
+    const late = await winner;
+    expect(await usable(late.json.access_token!)).toBe(false);
+    expect((await refresh(CLAUDE, late.json.refresh_token!)).status).toBe(400);
+    expect(audit.logWithClient.mock.calls.map(([, e]) => e)).toEqual([
+      expect.objectContaining({ after: { targetUserId: USER_A, reason: 'token_reuse' } }),
+    ]);
+  });
 
   it('tokens outlive the 10-minute provider browser session', async () => {
     const { tokens } = await connect();

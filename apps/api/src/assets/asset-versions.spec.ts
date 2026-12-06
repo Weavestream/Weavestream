@@ -390,6 +390,28 @@ describe('version projections', () => {
     expect(json).not.toContain('Op Erator');
   });
 
+  it('client users never see the integration identity, nor that it changed', () => {
+    const synced = {
+      ...row,
+      externalId: 'halo-client-42',
+      externalSource: 'halopsa',
+      changedFields: ['name', 'externalId', 'externalSource', F_HOST],
+    };
+    const client = projectVersionDetail(synced, synced, fields, 'CLIENT_USER', names);
+    expect(client.externalId).toBeNull();
+    expect(client.externalSource).toBeNull();
+    expect(client.changedFields).toEqual(['name', F_HOST]);
+    expect(JSON.stringify(client)).not.toContain('halo');
+    expect(projectVersionSummary(synced, fields, 'CLIENT_USER', names).changedFields).toEqual([
+      'name',
+      F_HOST,
+    ]);
+    const staff = projectVersionDetail(synced, null, fields, 'OPERATOR', names);
+    expect(staff.externalId).toBe('halo-client-42');
+    expect(staff.externalSource).toBe('halopsa');
+    expect(staff.changedFields).toEqual(['name', 'externalId', 'externalSource', F_HOST]);
+  });
+
   it('client users get only the generic restore reason', () => {
     const p = projectVersionSummary(row, fields, 'CLIENT_USER', names);
     expect(p.changeReason).toBe('restore from v1');

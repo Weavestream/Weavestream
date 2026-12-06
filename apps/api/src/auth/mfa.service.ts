@@ -1,15 +1,34 @@
 import { Injectable } from '@nestjs/common';
 import { authenticator } from 'otplib';
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import { EnvService } from '../config/env.service.js';
+import { RedisService } from '../redis/redis.service.js';
 
 const ALGO = 'aes-256-gcm';
+/**
+ * How long an accepted TOTP step stays marked as used. A code is accepted
+ * for the step it belongs to plus one step either side (`window: 1`,
+ * 30 s steps), so it can be presented for at most 90 s; 120 s covers it
+ * with margin.
+ */
+const TOTP_USED_TTL_SEC = 120;
+const TOTP_STEP_SEC = 30;
+const TOTP_WINDOW = 1;
+
+/** Outcome of `MfaService.verify`. A replay is a real code, not a guess. */
+export type TotpVerifyResult = 'ok' | 'invalid' | 'replayed';
+
+/** Shown to the user when a valid code is presented a second time. */
+export const TOTP_ALREADY_USED_MESSAGE = 'That code was already used. Wait for the next one.';
 
 @Injectable()
 export class MfaService {
-  constructor(private readonly env: EnvService) {
-    authenticator.options = { window: 1, step: 30 };
+  constructor(
+    private readonly env: EnvService,
+    private readonly redis: RedisService,
+  ) {
+    authenticator.options = { window: TOTP_WINDOW, step: TOTP_STEP_SEC };
   }
 
   generateSecret(): string {
@@ -67,12 +86,53 @@ export class MfaService {
     return { size: size + margin * 2, path };
   }
 
-  verify(token: string, plaintextSecret: string): boolean {
+  /**
+   * Check a TOTP code and consume its time step: a code is usable ONCE.
+   *
+   * The matched step (`checkDelta` tells us which of the accepted steps
+   * the code belongs to) is recorded with `SET NX`, which is atomic, so
+   * of two simultaneous uses exactly one wins. The step is recorded only
+   * after the code matched, so wrong guesses consume nothing. The key is
+   * per user and includes a short HMAC fingerprint of the secret, so a
+   * freshly enrolled secret is not blocked by a step the previous secret
+   * used, and the key holds nothing reversible to the secret.
+   *
+   * The clock is read ONCE. The matching window and the step number both
+   * come from that one reading (passed to a per-call clone of the
+   * authenticator as `epoch`), so a step boundary between two reads can
+   * never record a different step than the one that matched. The shared
+   * `authenticator` options are not touched.
+   *
+   * Returns `'ok'`, `'invalid'` (no match: nothing is consumed) or
+   * `'replayed'` (a match whose step was already used). Callers decide how
+   * to treat a replay; it must never be counted as a guess. A Redis failure
+   * THROWS: a code that cannot be marked as used must not be accepted.
+   * Backup codes are separate (`MfaBackupCodeService`) and unchanged.
+   */
+  async verify(userId: string, token: string, plaintextSecret: string): Promise<TotpVerifyResult> {
+    const now = Date.now();
+    let delta: number | null;
     try {
-      return authenticator.check(token, plaintextSecret);
+      delta = authenticator
+        .clone({ epoch: now, step: TOTP_STEP_SEC, window: TOTP_WINDOW })
+        .checkDelta(token, plaintextSecret);
     } catch {
-      return false;
+      return 'invalid';
     }
+    if (delta === null) return 'invalid';
+    const step = Math.floor(now / 1000 / TOTP_STEP_SEC) + delta;
+    const fingerprint = createHmac('sha256', Buffer.from(this.env.values.MFA_ENCRYPTION_KEY, 'base64'))
+      .update(`totp-replay-fingerprint:${plaintextSecret}`)
+      .digest('hex')
+      .slice(0, 16);
+    const claimed = await this.redis.client.set(
+      `mfa:totp:used:${userId}:${fingerprint}:${step}`,
+      '1',
+      'EX',
+      TOTP_USED_TTL_SEC,
+      'NX',
+    );
+    return claimed === 'OK' ? 'ok' : 'replayed';
   }
 
   encryptSecret(secret: string): string {

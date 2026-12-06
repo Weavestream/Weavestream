@@ -18,8 +18,10 @@ import { AuditLogService } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import { EnvService } from '../config/env.service.js';
 import { StepUpService } from '../auth/step-up/step-up.service.js';
+import { EMAIL_FAILURE_CEILING_MULTIPLIER } from '../auth/lockout.service.js';
 import { ipOf, isPrivatePeer, normalizeIp } from '../common/request-meta.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
+import { assertActorMayManageUser } from '../rbac/actor-authority.js';
 import {
   ADMIN_API_KEY_DEFAULT_PAGE_SIZE,
   type AdminApiKeyPage,
@@ -81,8 +83,8 @@ function forwardedForEntries(chain: string): string[] {
  *      log, both as recent rows and as per-IP / per-email summaries
  *      over a rolling window.
  *   2. Active lockouts — Redis counters maintained by `LockoutService`
- *      (`login:fail:ip:*` / `login:fail:email:*`). We surface both
- *      "currently above threshold" entries (a real lock) and
+ *      (`login:fail:ip:*` / `login:fail:pair:*` / `login:fail:email:*`).
+ *      We surface all "currently above threshold" entries (a real lock) and
  *      "warming" ones (1+ failures, not yet locked) so an operator
  *      can see attempted brute force before the lock kicks in.
  *   3. Throttle blocks — Redis keys written by
@@ -211,14 +213,33 @@ export class SecurityService {
   async activeLockouts(): Promise<LockoutsResponse> {
     const threshold = this.env.values.LOCKOUT_MAX_FAILURES;
     const windowMinutes = this.env.values.LOCKOUT_WINDOW_MIN;
-    const [ip, email] = await Promise.all([
-      this.scanLockouts('login:fail:ip:'),
-      this.scanLockouts('login:fail:email:'),
+    const [ip, email, pair] = await Promise.all([
+      this.scanLockouts('login:fail:ip:', threshold, 'ip'),
+      // The email-wide counter locks at a ceiling, not the plain threshold.
+      this.scanLockouts(
+        'login:fail:email:',
+        threshold * EMAIL_FAILURE_CEILING_MULTIPLIER,
+        'email',
+      ),
+      // (ip, email) pair counters lock at the threshold. The response
+      // shape has no separate list for them, so they are listed with the
+      // email counters, identified as "<email> from <ip>".
+      this.scanLockouts('login:fail:pair:', threshold, 'pair', decodePairIdentifier),
     ]);
-    return { threshold, windowMinutes, ip, email };
+    return {
+      threshold,
+      windowMinutes,
+      ip,
+      email: [...email, ...pair].sort((a, b) => b.failures - a.failures),
+    };
   }
 
-  private async scanLockouts(prefix: string): Promise<LockoutEntry[]> {
+  private async scanLockouts(
+    prefix: string,
+    lockAt: number,
+    scope: NonNullable<LockoutEntry['scope']>,
+    formatIdentifier: (raw: string) => string = (raw) => raw,
+  ): Promise<LockoutEntry[]> {
     const keys = await this.scanKeys(`${prefix}*`, LOCKOUT_KEY_LIMIT);
     if (keys.length === 0) return [];
     const pipeline = this.redis.client.pipeline();
@@ -234,12 +255,14 @@ export class SecurityService {
       const failures = parseInt(value ?? '0', 10);
       if (!Number.isFinite(failures) || failures <= 0) continue;
       const key = keys[i]!;
-      const identifier = key.slice(prefix.length);
+      const identifier = formatIdentifier(key.slice(prefix.length));
       out.push({
         identifier,
         failures,
         ttlSeconds: typeof ttl === 'number' && ttl > 0 ? ttl : null,
-        locked: failures >= this.env.values.LOCKOUT_MAX_FAILURES,
+        locked: failures >= lockAt,
+        threshold: lockAt,
+        scope,
       });
     }
     return out.sort((a, b) => b.failures - a.failures);
@@ -489,6 +512,7 @@ export class SecurityService {
         select: { id: true, userId: true, name: true },
       });
       if (!key) throw new NotFoundException('API key not found');
+      await assertActorMayManageUser(tx, actor, key.userId);
       const { count } = await tx.apiKey.updateMany({
         where: { id: key.id, revokedAt: null },
         data: { revokedAt: new Date() },
@@ -522,6 +546,7 @@ export class SecurityService {
         select: { id: true, userId: true, revokedAt: true },
       });
       if (!session) throw new NotFoundException('Session not found');
+      await assertActorMayManageUser(tx, actor, session.userId);
       if (session.revokedAt) {
         // Already revoked — surface the same response shape so the UI
         // can refresh without showing an error, and emit the audit
@@ -742,6 +767,24 @@ export class SecurityService {
       }
     } while (cursor !== '0');
     return out;
+  }
+}
+
+/**
+ * `login:fail:pair:<enc(ip)>:<enc(email)>` -> `<email> from <ip>`. Both
+ * parts are percent-encoded by `LockoutService`, so the one raw ':' is
+ * the separator. A malformed key is shown raw rather than dropped.
+ */
+function decodePairIdentifier(raw: string): string {
+  const sep = raw.indexOf(':');
+  if (sep < 0) return raw;
+  try {
+    const ip = decodeURIComponent(raw.slice(0, sep));
+    const email = decodeURIComponent(raw.slice(sep + 1));
+    return `${email} from ${ip}`;
+  } catch {
+    // Not a key this service wrote (bad percent-encoding): show it as is.
+    return raw;
   }
 }
 

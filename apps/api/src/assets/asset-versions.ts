@@ -339,11 +339,14 @@ export function reasonForClient(reason: string | null): string | null {
 }
 
 const IDENTITY_TOKENS = new Set<string>(['name', 'externalId', 'externalSource']);
+/** Integration identity is staff-only, as on the asset detail. */
+const STAFF_ONLY_TOKENS = new Set<string>(['externalId', 'externalSource']);
 
 /**
  * List row for `role`: `changedFields` is filtered to readable fields so a
- * client user cannot learn a hidden field exists or changed, and a client
- * never learns who made a change or why (beyond `restore from vN`).
+ * client user cannot learn a hidden field exists or changed, nor that the
+ * integration identity changed, and a client never learns who made a change
+ * or why (beyond `restore from vN`).
  */
 export function projectVersionSummary(
   row: StoredAssetVersionSummary,
@@ -358,7 +361,9 @@ export function projectVersionSummary(
   const fullyRedacted = row.redactedAt !== null && row.redactedFields.length === 0;
   return {
     version: row.version,
-    changedFields: row.changedFields.filter((c) => IDENTITY_TOKENS.has(c) || readable.has(c)),
+    changedFields: row.changedFields.filter(
+      (c) => (IDENTITY_TOKENS.has(c) && !(client && STAFF_ONLY_TOKENS.has(c))) || readable.has(c),
+    ),
     changedBy: client ? null : row.changedBy,
     changedByName: client || !row.changedBy ? null : (nameByUserId.get(row.changedBy) ?? null),
     changeReason: client ? reasonForClient(row.changeReason) : row.changeReason,
@@ -401,11 +406,59 @@ export function projectVersionDetail(
   role: UserRole,
   nameByUserId: ReadonlyMap<string, string>,
 ) {
+  // Integration identity is staff-only (the asset detail sends a client
+  // null for both); present as null so client types hold.
+  const staff = role !== 'CLIENT_USER';
   return {
     ...projectVersionSummary(row, fields, role, nameByUserId),
-    externalId: row.externalId,
-    externalSource: row.externalSource,
+    externalId: staff ? row.externalId : null,
+    externalSource: staff ? row.externalSource : null,
     ...projectVersionState(row, fields, role),
     previous: previous ? projectVersionState(previous, fields, role) : null,
   };
+}
+
+/** The upload ids of the FILE field entries in projected version values. */
+export function fileUploadIdsIn(
+  states: ReadonlyArray<{ values: Record<string, unknown> } | null>,
+  fields: readonly ProjectableField[],
+): string[] {
+  const fileFieldIds = new Set(fields.filter((f) => f.fieldType === 'FILE').map((f) => f.id));
+  const ids: string[] = [];
+  for (const state of states) {
+    if (!state) continue;
+    for (const [fieldId, value] of Object.entries(state.values)) {
+      if (!fileFieldIds.has(fieldId) || !Array.isArray(value)) continue;
+      for (const entry of value) {
+        const uploadId = (entry as { uploadId?: unknown } | null)?.uploadId;
+        if (typeof uploadId === 'string') ids.push(uploadId);
+      }
+    }
+  }
+  return ids;
+}
+
+/**
+ * Drops the FILE field entries whose upload the reader may not read. A field
+ * a client can read now may once have held a file it cannot (cleared while
+ * the field was hidden), and the entry carries the file's name, type and
+ * size. `readable` holds lower-case upload ids.
+ */
+export function withoutUnreadableFiles<T extends { values: Record<string, unknown> }>(
+  state: T,
+  fields: readonly ProjectableField[],
+  readable: ReadonlySet<string>,
+): T {
+  const fileFieldIds = new Set(fields.filter((f) => f.fieldType === 'FILE').map((f) => f.id));
+  const values: Record<string, unknown> = {};
+  for (const [fieldId, value] of Object.entries(state.values)) {
+    values[fieldId] =
+      fileFieldIds.has(fieldId) && Array.isArray(value)
+        ? value.filter((entry) => {
+            const uploadId = (entry as { uploadId?: unknown } | null)?.uploadId;
+            return typeof uploadId === 'string' && readable.has(uploadId.toLowerCase());
+          })
+        : value;
+  }
+  return { ...state, values };
 }

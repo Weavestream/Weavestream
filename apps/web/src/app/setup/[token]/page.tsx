@@ -1,4 +1,4 @@
-import { API_INTERNAL_URL } from '../../../lib/api-config';
+import { serverApiFetch } from '../../../lib/server-api/core';
 import { AuthShell } from '../../../components/shell/auth-shell';
 import SetupForm from './setup-form';
 
@@ -6,17 +6,18 @@ type InviteLookup =
   | { valid: false }
   | { valid: true; email: string; name: string; expiresAt: string };
 
+// Goes through `serverApiFetch`, like every other server-rendered page, so
+// the API sees the visitor's address (the single sanitized X-Forwarded-For
+// entry `proxy.ts` resolved) and the per-IP rate limit counts each visitor
+// on their own. A bare fetch carried no address, so every visitor shared the
+// web container's bucket.
 async function lookup(token: string): Promise<InviteLookup | null> {
-  try {
-    const res = await fetch(
-      `${API_INTERNAL_URL}/api/v1/auth/invite/${encodeURIComponent(token)}`,
-      { cache: 'no-store' },
-    );
-    if (!res.ok) return { valid: false };
-    return (await res.json()) as InviteLookup;
-  } catch {
-    return null;
-  }
+  const res = await serverApiFetch<InviteLookup>(
+    `/auth/invite/${encodeURIComponent(token)}`,
+  );
+  if (res.networkError) return null;
+  if (!res.ok || !res.data) return { valid: false };
+  return res.data;
 }
 
 export default async function SetupPage({

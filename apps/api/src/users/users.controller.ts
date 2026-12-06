@@ -18,6 +18,7 @@ import {
   updateUserSchema,
   UserRoleValues,
   type CreateUserInput,
+  type UpdateMembershipInput,
   type UpdateUserInput,
   type UserRole,
 } from '@weavestream/shared';
@@ -25,6 +26,7 @@ import { UsersService } from './users.service.js';
 import { CurrentUser, type AuthedUser } from '../common/current-user.decorator.js';
 import { RequirePermission } from '../rbac/require-permission.decorator.js';
 import { RequireStepUp } from '../auth/step-up/require-step-up.decorator.js';
+import { membershipChangeNeedsStepUp } from '../memberships/membership-step-up.js';
 import { InteractiveOnly } from '../auth/interactive-only.decorator.js';
 import { ZodBody } from '../common/zod-validation.pipe.js';
 import {
@@ -66,7 +68,8 @@ export class UsersController {
   @InteractiveOnly()
   @RequirePermission('user.manage')
   // Step-up when creating a privileged account (admin/operator, any
-  // platform capability, or non-NONE global access). Raw body — guards
+  // platform capability, or non-NONE global access), and for a membership
+  // under the same rule as a single membership create. Raw body — guards
   // run before the Zod pipe, so optional-chain and compare explicitly.
   @RequireStepUp({
     when: (req) => {
@@ -74,13 +77,15 @@ export class UsersController {
         role?: unknown;
         platformCapabilities?: unknown;
         globalAccess?: unknown;
+        membership?: UpdateMembershipInput | null;
       };
       return (
         b.role === 'SUPER_ADMIN' ||
         b.role === 'OPERATOR' ||
         (Array.isArray(b.platformCapabilities) &&
           b.platformCapabilities.length > 0) ||
-        (typeof b.globalAccess === 'string' && b.globalAccess !== 'NONE')
+        (typeof b.globalAccess === 'string' && b.globalAccess !== 'NONE') ||
+        (b.membership != null && membershipChangeNeedsStepUp(null, b.membership))
       );
     },
   })
@@ -137,6 +142,9 @@ export class UsersController {
   @InteractiveOnly()
   @HttpCode(HttpStatus.OK)
   @RequirePermission('user.manage')
+  // The response carries a setup link that sets a new password and clears
+  // MFA, so it needs a fresh second factor like the other takeover routes.
+  @RequireStepUp()
   async reissueInvite(
     @CurrentUser() actor: AuthedUser,
     @Param('id', new ParseUUIDPipe()) id: string,

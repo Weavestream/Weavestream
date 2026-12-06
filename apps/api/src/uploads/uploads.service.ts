@@ -36,9 +36,11 @@ import type {
   FileFieldEntry,
   InitUploadInput,
   UploadAttachmentType,
+  UserRole,
 } from '@weavestream/shared';
-import { Prisma } from '@prisma/client';
+import { Prisma, type Upload } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { clientReadableUploadSql, fileEntriesSql, lockFileFieldUploads } from './client-upload-visibility.js';
 import { AuditLogService } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import { LocalStorageService } from '../storage/local-storage.service.js';
@@ -663,24 +665,37 @@ export class UploadsService {
       }
     }
 
-    const upload = await this.prisma.upload.create({
-      data: {
-        id: input.uploadId,
-        companyId,
-        uploaderId: pending.uploaderId,
-        filename: pending.filename,
-        mimeType: finalMime,
-        sizeBytes: actualSize,
-        storageKey: pending.storageKey,
-        sha256,
-        isImage,
-        width,
-        height,
-        thumbnailKey,
-        attachedToType: attachedToType ?? null,
-        attachedToId: attachedToId ?? null,
-      },
-    });
+    const data = {
+      id: input.uploadId,
+      companyId,
+      uploaderId: pending.uploaderId,
+      filename: pending.filename,
+      mimeType: finalMime,
+      sizeBytes: actualSize,
+      storageKey: pending.storageKey,
+      sha256,
+      isImage,
+      width,
+      height,
+      thumbnailKey,
+      attachedToType: attachedToType ?? null,
+      attachedToId: attachedToId ?? null,
+    };
+    // An asset save can name this upload in a FILE field before its bytes
+    // are confirmed, and its flag write then finds no row. So the row is
+    // created with the flag the committed field values give, under the lock
+    // that makes any save still running commit first; a save that starts
+    // later sees the row and flags it itself (`lockFileFieldUploads`).
+    const upload =
+      data.attachedToType === 'asset'
+        ? await this.prisma.$transaction(async (tx) => {
+            await lockFileFieldUploads(tx, [data.id], 'confirm');
+            const refs = await this.fileFieldReferences(companyId, [data.id], tx);
+            return tx.upload.create({
+              data: { ...data, fileFieldUpload: refs.has(data.id.toLowerCase()) },
+            });
+          })
+        : await this.prisma.upload.create({ data });
 
     await this.redis.client.del(pendingKey(input.uploadId)).catch(() => undefined);
 
@@ -710,7 +725,7 @@ export class UploadsService {
     // backend stays private. `serialize()` intentionally leaves URL
     // fields null so we don't bake URLs into audit payloads or
     // background jobs that don't care.
-    const base = this.serialize(upload);
+    const base = this.scrubForRole(this.serialize(upload), actor.role);
     base.thumbnailUrl = upload.thumbnailKey
       ? this.apiUploadUrl(companyId, upload.id, { variant: 'thumb' })
       : null;
@@ -759,6 +774,7 @@ export class UploadsService {
         mimeType: true,
         attachedToType: true,
         attachedToId: true,
+        uploaderId: true,
       },
     });
     if (!upload) throw new NotFoundException();
@@ -784,6 +800,7 @@ export class UploadsService {
         thumbnailKey: true,
         attachedToType: true,
         attachedToId: true,
+        uploaderId: true,
       },
     });
     if (!upload) throw new NotFoundException();
@@ -814,7 +831,10 @@ export class UploadsService {
     const upload = await this.prisma.upload.findFirst({
       where: { id: uploadId, companyId, deletedAt: null },
     });
-    if (!upload) return null;
+    // The same bare 404 as `assertReadable`, so a caller cannot tell an
+    // upload it may not read from one that does not exist. Only a readable
+    // upload with no stored bytes returns null (the controller's named 404).
+    if (!upload) throw new NotFoundException();
     await this.assertReadable(companyId, upload, actor);
     const key = variant === 'thumb' ? upload.thumbnailKey : upload.storageKey;
     if (!key) return null;
@@ -920,6 +940,9 @@ export class UploadsService {
           thumbnailKey,
           attachedToType: 'asset',
           attachedToId: null,
+          // A panel attachment that was once a FILE field value stays
+          // unreadable to client users in the target company too.
+          fileFieldUpload: src.fileFieldUpload,
         },
       });
     } catch (err) {
@@ -967,8 +990,9 @@ export class UploadsService {
       where: { id: uploadId, companyId },
     });
     if (!upload) throw new NotFoundException();
+    await this.assertMayDelete(actor, companyId, upload);
     if (upload.deletedAt) {
-      return this.serialize(upload);
+      return this.scrubForRole(this.serialize(upload), actor.role);
     }
     await this.prisma.upload.updateMany({
       where: { id: upload.id, companyId },
@@ -990,7 +1014,48 @@ export class UploadsService {
       after: { deletedAt: updated.deletedAt },
     });
 
-    return this.serialize(updated);
+    return this.scrubForRole(this.serialize(updated), actor.role);
+  }
+
+  /**
+   * A user may not delete a file they may not read (404, same shape as
+   * `assertReadable`):
+   *   - a CLIENT_USER, for every parent type that carries client
+   *     visibility (asset, article, password, asset field), by the exact
+   *     read rule. A client's own article upload that no article holds
+   *     yet stays deletable by them, as before;
+   *   - any non-super role, for a password's attachment: the password
+   *     allow-list holds as on the read path. Archived passwords
+   *     are not filtered here, so staff can still clear their files.
+   * Uploads with no parent type delete as they always did.
+   */
+  private async assertMayDelete(
+    actor: AuthedUser,
+    companyId: string,
+    upload: {
+      id: string;
+      attachedToType: string | null;
+      attachedToId: string | null;
+      uploaderId?: string | null;
+    },
+  ): Promise<void> {
+    const type = upload.attachedToType;
+    if (actor.role === 'CLIENT_USER') {
+      if (type === 'article' && !upload.attachedToId && upload.uploaderId === actor.id) {
+        return;
+      }
+      if (type === 'asset' || type === 'article' || type === 'password' || type === 'asset_field') {
+        await this.assertReadable(companyId, upload, actor);
+      }
+      return;
+    }
+    if (type === 'password' && upload.attachedToId && actor.role !== 'SUPER_ADMIN') {
+      const row = await this.prisma.password.findFirst({
+        where: { id: upload.attachedToId, companyId },
+        select: { id: true, companyId: true, visibleToClients: true, restrictedToUserIds: true },
+      });
+      if (row && !canReadPassword(actor, row)) throw new NotFoundException();
+    }
   }
 
   /**
@@ -1017,8 +1082,9 @@ export class UploadsService {
       where: { id: uploadId, companyId },
     });
     if (!upload) throw new NotFoundException();
+    await this.assertMayDelete(actor, companyId, upload);
     if (upload.deletedAt) {
-      return this.serialize(upload);
+      return this.scrubForRole(this.serialize(upload), actor.role);
     }
     let auditState: ArticleLinkState | null = null;
     if (upload.attachedToType === 'article' && upload.attachedToId == null) {
@@ -1314,7 +1380,7 @@ export class UploadsService {
     });
     if (!upload) throw new NotFoundException();
     await this.assertReadable(companyId, upload, actor);
-    return this.serialize(upload);
+    return this.scrubForRole(this.serialize(upload), actor?.role);
   }
 
   async listPhotos(
@@ -1384,92 +1450,187 @@ export class UploadsService {
       ...(opts.attachedToType ? { attachedToType: opts.attachedToType } : {}),
       ...(opts.attachedToId ? { attachedToId: opts.attachedToId } : {}),
     };
-    const rows = await this.prisma.upload.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-      take: limit + 1,
-      ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
-    });
-    const hasMore = rows.length > limit;
-    const slice = hasMore ? rows.slice(0, limit) : rows;
-    // Stable same-origin URLs pointing at the API streaming endpoint.
-    // `image` renders image bytes inline (so an image tile opens in a
-    // new tab's native viewer); non-image originals are forced to
-    // download by the streaming route regardless of `attachment`, so a
-    // PDF/doc tile saves rather than previewing inline. Everything stays
-    // on the app's own origin, unlike the previous presigned URL flow.
-    const serialized = slice.map((row) => {
-      const base = this.serialize(row);
-      base.thumbnailUrl = row.thumbnailKey
-        ? this.apiUploadUrl(companyId, row.id, { variant: 'thumb' })
-        : null;
-      base.downloadUrl = this.apiUploadUrl(companyId, row.id);
-      return base;
-    });
+    /** The rows of one batch the actor may see, serialized, in order. */
+    const visibleUploads = async (rows: Upload[]): Promise<SerializedUpload[]> => {
+      // Stable same-origin URLs pointing at the API streaming endpoint.
+      // `image` renders image bytes inline (so an image tile opens in a
+      // new tab's native viewer); non-image originals are forced to
+      // download by the streaming route regardless of `attachment`, so a
+      // PDF/doc tile saves rather than previewing inline. Everything stays
+      // on the app's own origin, unlike the previous presigned URL flow.
+      const serialized = rows.map((row) => {
+        const base = this.serialize(row);
+        base.thumbnailUrl = row.thumbnailKey
+          ? this.apiUploadUrl(companyId, row.id, { variant: 'thumb' })
+          : null;
+        base.downloadUrl = this.apiUploadUrl(companyId, row.id);
+        return base;
+      });
 
-    // Article-attached uploads never carry an `attachedToId`, so the
-    // owning article must be resolved by scanning article bodies for
-    // the upload's same-origin URL. We batch the lookup across the
-    // whole page so a single regex sweep covers up to `limit` photos.
-    const articleUploadIds = serialized
-      .filter((p) => p.attachedToType === 'article' && !p.attachedToId)
-      .map((p) => p.id);
-    if (articleUploadIds.length > 0) {
-      const classified = await this.classifyArticleUploads(
-        companyId,
-        articleUploadIds,
-        { visibleToClientsOnly: opts.actor?.role === 'CLIENT_USER' },
-      );
-      for (const item of serialized) {
-        if (item.attachedToType !== 'article' || item.attachedToId) continue;
-        const c = classified.get(item.id);
-        if (c) {
-          item.sourceArticle = c.sourceArticle;
-          item.articleLinkState = c.state;
-        } else {
-          item.sourceArticle = null;
-          item.articleLinkState = 'orphan';
+      // Article-attached uploads never carry an `attachedToId`, so the
+      // owning article must be resolved by scanning article bodies for
+      // the upload's same-origin URL. We batch the lookup across the
+      // whole page so a single regex sweep covers up to `limit` photos.
+      const articleUploadIds = serialized
+        .filter((p) => p.attachedToType === 'article' && !p.attachedToId)
+        .map((p) => p.id);
+      if (articleUploadIds.length > 0) {
+        const classified = await this.classifyArticleUploads(
+          companyId,
+          articleUploadIds,
+          { visibleToClientsOnly: opts.actor?.role === 'CLIENT_USER' },
+        );
+        for (const item of serialized) {
+          if (item.attachedToType !== 'article' || item.attachedToId) continue;
+          const c = classified.get(item.id);
+          if (c) {
+            item.sourceArticle = c.sourceArticle;
+            item.articleLinkState = c.state;
+          } else {
+            item.sourceArticle = null;
+            item.articleLinkState = 'orphan';
+          }
         }
       }
+
+      // Actor parent-visibility filter. Mirrors `assertReadable` rules for
+      // single-upload reads so the list and the detail endpoints agree.
+      const clientFiltered = opts.actor
+        ? await this.filterForActor(companyId, serialized, opts.actor)
+        : serialized;
+
+      // Photos gallery: by default hide article uploads whose link state
+      // isn't `live` so the grid is dominated by current content. Pass
+      // `includeNonLatest` to surface orphan/archived/versioned for
+      // audit + cleanup workflows. Non-article rows (assets,
+      // attachments, asset-field captures) are unaffected by this
+      // toggle — they have no link state concept.
+      return (
+        opts.includeNonLatest === false || opts.includeNonLatest === undefined
+          ? clientFiltered.filter(
+              (p) =>
+                p.attachedToType !== 'article' ||
+                p.attachedToId != null ||
+                p.articleLinkState === null ||
+                p.articleLinkState === 'live',
+            )
+          : clientFiltered
+      );
+    };
+
+    // Staff: one batch per page, and the cursor is the last row read, as
+    // before. A staff page can be short when the gallery filter drops rows;
+    // every id it can carry is one staff may list.
+    if (opts.actor?.role !== 'CLIENT_USER') {
+      const rows = await this.prisma.upload.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        take: limit + 1,
+        ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
+      });
+      const hasMore = rows.length > limit;
+      const slice = hasMore ? rows.slice(0, limit) : rows;
+      return {
+        items: await visibleUploads(slice),
+        nextCursor: hasMore ? slice[slice.length - 1]!.id : null,
+      };
     }
 
-    // Actor parent-visibility filter. The cursor still advances on
-    // the underlying `Upload.id` order, so the response page may be
-    // smaller than `limit` — same property as the article link-state
-    // filter below. Mirrors `assertReadable` rules for single-upload
-    // reads so the list and the detail endpoints agree.
-    const clientFiltered = opts.actor
-      ? await this.filterForActor(companyId, serialized, opts.actor)
-      : serialized;
+    // Client: the page is filled with rows the client may see, and the cursor
+    // is the last of them. A cursor taken from a row the filters dropped would
+    // hand the client the id of an upload they cannot see (and an empty page
+    // could not advance without one), so batches are read until the page is
+    // full or the rows run out. The database picks only readable rows
+    // (`clientPageRows`), so the batches skip nothing they need not.
+    const actor = opts.actor;
+    const visible: SerializedUpload[] = [];
+    // Later batches continue after the last row the database selected,
+    // whatever has happened to that row since.
+    let from: string | ClientPageKey | undefined = opts.cursor;
+    for (;;) {
+      const { rows, more, last } = await this.clientPageRows(companyId, opts, actor, from, limit + 1);
+      visible.push(...(await visibleUploads(rows)));
+      if (visible.length > limit || !more || !last) break;
+      from = last;
+    }
+    const items = visible.slice(0, limit);
 
-    // Photos gallery: by default hide article uploads whose link state
-    // isn't `live` so the grid is dominated by current content. Pass
-    // `includeNonLatest` to surface orphan/archived/versioned for
-    // audit + cleanup workflows. Non-article rows (assets,
-    // attachments, asset-field captures) are unaffected by this
-    // toggle — they have no link state concept.
-    const items =
-      opts.includeNonLatest === false || opts.includeNonLatest === undefined
-        ? clientFiltered.filter(
-            (p) =>
-              p.attachedToType !== 'article' ||
-              p.attachedToId != null ||
-              p.articleLinkState === null ||
-              p.articleLinkState === 'live',
-          )
-        : clientFiltered;
-
+    // The ownership rules ran on the raw rows; only now is the uploader id
+    // withheld from a client reader.
     return {
-      items,
-      nextCursor: hasMore ? slice[slice.length - 1]!.id : null,
+      items: items.map((p) => this.scrubForRole(p, actor.role)),
+      nextCursor: visible.length > limit ? items[items.length - 1]!.id : null,
     };
+  }
+
+  /**
+   * One batch of a client's list, chosen in the database by the rule search
+   * uses (`clientReadableUploadSql`, which `search.client-uploads.db.spec.ts`
+   * keeps equal to `assertReadable`), so a client request does not page
+   * through rows it cannot see. Same order and cursor as the staff query; the
+   * caller still filters every row. A cursor from the caller (an upload id)
+   * must itself be readable, so a hidden upload's id pages like an id that
+   * does not exist. `last` is the sort key of the last row selected, which
+   * the next batch starts after; `more` is whether the database had rows past
+   * this batch. So a row deleted or hidden after it was selected does not end
+   * the list.
+   */
+  private async clientPageRows(
+    companyId: string,
+    filters: { onlyImages?: boolean; attachedToType?: string; attachedToId?: string },
+    actor: AuthedUser,
+    cursor: string | ClientPageKey | undefined,
+    take: number,
+  ): Promise<{ rows: Upload[]; more: boolean; last: ClientPageKey | undefined }> {
+    const page = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT u.id::text AS id
+        FROM uploads u
+       WHERE u.company_id = ${companyId}::uuid
+         AND u.deleted_at IS NULL
+         ${filters.onlyImages ? Prisma.sql`AND u.is_image = TRUE` : Prisma.empty}
+         ${filters.attachedToType ? Prisma.sql`AND u.attached_to_type = ${filters.attachedToType}` : Prisma.empty}
+         ${filters.attachedToId ? Prisma.sql`AND u.attached_to_id = ${filters.attachedToId}::uuid` : Prisma.empty}
+         ${
+           cursor
+             ? Prisma.sql`AND EXISTS (
+                 SELECT 1 FROM uploads c
+                  WHERE c.id = ${typeof cursor === 'string' ? cursor : cursor.afterId}::uuid
+                    AND c.company_id = u.company_id
+                    AND (u.created_at < c.created_at OR (u.created_at = c.created_at AND u.id > c.id))
+                    ${typeof cursor === 'string' ? Prisma.sql`AND ${clientReadableUploadSql('c', actor.id)}` : Prisma.empty}
+               )`
+             : Prisma.empty
+         }
+         AND ${clientReadableUploadSql('u', actor.id)}
+       ORDER BY u.created_at DESC, u.id ASC
+       LIMIT ${take}
+    `);
+    if (page.length === 0) return { rows: [], more: false, last: undefined };
+    const rows = await this.prisma.upload.findMany({
+      where: { id: { in: page.map((r) => r.id) }, companyId, deletedAt: null },
+    });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return {
+      rows: page.map((r) => byId.get(r.id)).filter((r): r is Upload => r !== undefined),
+      more: page.length >= take,
+      last: { afterId: page[page.length - 1]!.id },
+    };
+  }
+
+  /**
+   * A client reader is never told which user uploaded a file. Applied to
+   * the serialized copy only: ownership checks keep reading the raw row.
+   */
+  private scrubForRole<T extends SerializedUpload>(item: T, role?: UserRole): T {
+    return role === 'CLIENT_USER' ? { ...item, uploaderId: null } : item;
   }
 
   /**
    * Drop entries whose parent entity isn't readable to the actor.
    * Batches one query per parent type so the cost is bounded regardless
    * of page size. Mirrors `assertReadable`:
-   *   - `asset` rows pass through (no Asset.visibleToClients flag).
+   *   - `asset` rows follow `clientMayReadAssetUpload` for clients (hidden
+   *     FILE-field files are dropped); staff keep every row.
    *   - `article` with attachedToId → require visible non-archived article.
    *   - `article` without attachedToId → require `state === 'live'`
    *     (already classified above for the same page).
@@ -1505,7 +1666,12 @@ export class UploadsService {
       ),
     );
 
-    const [visibleArticles, visiblePasswords, visibleAssetFields] =
+    const assetUploads =
+      actor.role === 'CLIENT_USER'
+        ? serialized.filter((p) => p.attachedToType === 'asset')
+        : [];
+
+    const [visibleArticles, visiblePasswords, visibleAssetFields, readableAssetUploads] =
       await Promise.all([
         articleIds.length
           ? this.prisma.article.findMany({
@@ -1551,6 +1717,7 @@ export class UploadsService {
               select: { id: true },
             })
           : Promise.resolve([] as { id: string }[]),
+        this.clientReadableAssetUploads(companyId, assetUploads, actor),
       ]);
 
     const articleOk = new Set(visibleArticles.map((r) => r.id));
@@ -1562,7 +1729,8 @@ export class UploadsService {
     return serialized.filter((p) => {
       switch (p.attachedToType) {
         case 'asset':
-          return true;
+          if (actor.role !== 'CLIENT_USER') return true;
+          return readableAssetUploads.has(p.id);
         case 'article':
           if (actor.role !== 'CLIENT_USER') return true;
           if (p.attachedToId) return articleOk.has(p.attachedToId);
@@ -1636,7 +1804,8 @@ export class UploadsService {
     // `/uploads/<uuid>` is the URL shape the rich-text editor embeds
     // (see `extractEmbeddedUploadIds`). Anchoring on the path prefix
     // avoids false positives where the bare UUID appears elsewhere in
-    // the article body (e.g. prose referencing an asset id).
+    // the article body (e.g. prose referencing an asset id). Matched in any
+    // case, like `extractEmbeddedUploadIds` below.
     const pattern = `/uploads/(${uniqueIds.join('|')})`;
 
     const visibilityFilter = opts.visibleToClientsOnly
@@ -1670,7 +1839,7 @@ export class UploadsService {
           FROM articles a
          WHERE a.company_id = ${companyId}::uuid
            ${visibilityFilter}
-           AND (a.content::text ~ ${pattern} OR a.markdown_source ~ ${pattern})
+           AND (a.content::text ~* ${pattern} OR a.markdown_source ~* ${pattern})
       `),
       this.prisma.$queryRaw<VersionRow[]>(Prisma.sql`
         SELECT a.id          AS article_id,
@@ -1684,7 +1853,7 @@ export class UploadsService {
          WHERE v.company_id = ${companyId}::uuid
            AND v.is_draft = FALSE
            ${visibilityFilter}
-           AND (v.content::text ~ ${pattern} OR v.markdown_source ~ ${pattern})
+           AND (v.content::text ~* ${pattern} OR v.markdown_source ~* ${pattern})
       `),
     ]);
 
@@ -1865,6 +2034,7 @@ export class UploadsService {
   ): Promise<void> {
     if (!attachedToType || !attachedToId) return;
 
+    const isClient = actor.role === 'CLIENT_USER';
     const reject = (): never => {
       throw new BadRequestException({
         error: 'AttachmentParentInvalid',
@@ -1885,7 +2055,12 @@ export class UploadsService {
       }
       case 'article': {
         const row = await this.prisma.article.findFirst({
-          where: { id: attachedToId, companyId },
+          where: {
+            id: attachedToId,
+            companyId,
+            // A client may only attach to what `assertReadable` lets them read.
+            ...(isClient ? { visibleToClients: true, archivedAt: null } : {}),
+          },
           select: { id: true },
         });
         if (!row) reject();
@@ -1893,7 +2068,10 @@ export class UploadsService {
       }
       case 'asset_field': {
         const row = await this.prisma.assetField.findFirst({
-          where: { id: attachedToId },
+          where: {
+            id: attachedToId,
+            ...(isClient ? { visibleToClients: true, archivedAt: null } : {}),
+          },
           select: { id: true },
         });
         if (!row) reject();
@@ -1901,7 +2079,11 @@ export class UploadsService {
       }
       case 'password': {
         const row = await this.prisma.password.findFirst({
-          where: { id: attachedToId, companyId },
+          where: {
+            id: attachedToId,
+            companyId,
+            ...(isClient ? { archivedAt: null } : {}),
+          },
           select: {
             id: true,
             companyId: true,
@@ -1916,6 +2098,129 @@ export class UploadsService {
   }
 
   /**
+   * Which of these upload ids (FILE field entries, which name `asset`
+   * uploads) a CLIENT_USER may read, by the rule every upload read applies.
+   * An id with no live upload row of the company (or not a UUID) is not
+   * readable.
+   */
+  async clientReadableFileUploadIds(
+    companyId: string,
+    uploadIds: string[],
+    actor: AuthedUser,
+  ): Promise<Set<string>> {
+    const ids = [
+      ...new Set(uploadIds.map((id) => id.toLowerCase()).filter((id) => UUID_TEXT.test(id))),
+    ];
+    if (ids.length === 0) return new Set();
+    const rows = await this.prisma.upload.findMany({
+      where: { id: { in: ids }, companyId, deletedAt: null, attachedToType: 'asset' },
+      select: { id: true, attachedToId: true, uploaderId: true },
+    });
+    return this.clientReadableAssetUploads(companyId, rows, actor);
+  }
+
+  /**
+   * The subset of `uploads` (all `asset` uploads) a CLIENT_USER may read:
+   * see `clientMayReadAssetUpload`. Two batched lookups at most for the
+   * whole set: FILE field values, then the linked assets of the uploads no
+   * field holds.
+   */
+  private async clientReadableAssetUploads(
+    companyId: string,
+    uploads: Array<{ id: string; attachedToId: string | null; uploaderId?: string | null }>,
+    actor: AuthedUser,
+  ): Promise<Set<string>> {
+    const readable = new Set<string>();
+    if (uploads.length === 0) return readable;
+    const refs = await this.fileFieldReferences(
+      companyId,
+      uploads.map((u) => u.id),
+    );
+    // The flag is read here, not taken from the caller's row, so every read
+    // path applies it without selecting it.
+    const unheld = uploads.filter((u) => !refs.has(u.id)).map((u) => u.id);
+    const formerFieldFiles = unheld.length
+      ? new Set(
+          (
+            await this.prisma.upload.findMany({
+              where: { id: { in: unheld }, companyId, fileFieldUpload: true },
+              select: { id: true },
+            })
+          ).map((row) => row.id),
+        )
+      : new Set<string>();
+    const linkedIds = new Set<string>();
+    for (const u of uploads) {
+      if (u.attachedToId && !refs.has(u.id) && !formerFieldFiles.has(u.id)) {
+        linkedIds.add(u.attachedToId);
+      }
+    }
+    const linkedAssets = linkedIds.size
+      ? await this.prisma.asset.findMany({
+          where: { id: { in: [...linkedIds] }, companyId },
+          select: { id: true },
+        })
+      : [];
+    const existingAssetIds = new Set(linkedAssets.map((row) => row.id));
+    for (const u of uploads) {
+      if (
+        clientMayReadAssetUpload(
+          u,
+          refs.get(u.id),
+          formerFieldFiles.has(u.id),
+          existingAssetIds,
+          actor,
+        )
+      ) {
+        readable.add(u.id);
+      }
+    }
+    return readable;
+  }
+
+  /**
+   * Which of `uploadIds` are held by FILE field values in the company, none of
+   * them visible to clients. A copy of such a file that no field holds would
+   * pass for a panel attachment.
+   */
+  async heldOnlyByHiddenFields(companyId: string, uploadIds: string[]): Promise<Set<string>> {
+    const refs = await this.fileFieldReferences(companyId, uploadIds);
+    return new Set(uploadIds.filter((id) => refs.get(id)?.visible === false));
+  }
+
+  /**
+   * Which of `uploadIds` appear in a FILE field value, and whether any such
+   * field is visible to clients. An asset upload row records only the
+   * asset id, so the field's hidden flag is found here, from the
+   * `asset_field_values` JSON (see `fileEntriesSql` for the id comparison).
+   * One query for the whole batch; company and ids are bound values.
+   *
+   * Archived assets are not treated specially: the asset read path serves
+   * archived assets to client users too (portal shows them tagged), so only
+   * the FIELD's visibility and archive state decide.
+   */
+  private async fileFieldReferences(
+    companyId: string,
+    uploadIds: string[],
+    client: Prisma.TransactionClient = this.prisma,
+  ): Promise<Map<string, FileFieldReference>> {
+    if (uploadIds.length === 0) return new Map();
+    const rows = await client.$queryRaw<Array<{ upload_id: string; visible: boolean }>>(
+      Prisma.sql`
+        SELECT lower(e.entry ->> 'uploadId') AS upload_id,
+               bool_or(f.visible_to_clients AND f.archived_at IS NULL) AS visible
+          FROM asset_field_values afv
+          JOIN asset_fields f ON f.id = afv.asset_field_id AND f.field_type = 'FILE'
+          CROSS JOIN LATERAL ${fileEntriesSql}
+         WHERE afv.company_id = ${companyId}::uuid
+           AND lower(e.entry ->> 'uploadId') = ANY(${uploadIds.map((i) => i.toLowerCase())}::text[])
+         GROUP BY 1
+      `,
+    );
+    return new Map(rows.map((row) => [row.upload_id, { visible: row.visible }] as const));
+  }
+
+  /**
    * Parent-visibility gate for CLIENT_USER on every upload read path.
    * Other roles pass through. The upload row's `companyId` + `upload.read`
    * permission already proves tenant membership; this check ensures a
@@ -1927,7 +2232,10 @@ export class UploadsService {
    *                             article body (no archived/versioned)
    *   password                → require visible, non-archived password
    *   asset_field             → require visible, non-archived field
-   *   asset                   → allowed (Asset has no visibleToClients)
+   *   asset                   → see `clientMayReadAssetUpload`: denied when
+   *                             the file sits in a FILE field hidden from
+   *                             clients, or its asset no longer exists;
+   *                             panel attachments stay readable
    *   null attachedToType     → denied (no parent to authorize against)
    *
    * All failures throw NotFoundException to avoid leaking existence,
@@ -1939,6 +2247,7 @@ export class UploadsService {
       id: string;
       attachedToType: string | null;
       attachedToId: string | null;
+      uploaderId?: string | null;
     },
     actor?: AuthedUser,
   ): Promise<void> {
@@ -1949,8 +2258,12 @@ export class UploadsService {
     };
 
     switch (upload.attachedToType) {
-      case 'asset':
+      case 'asset': {
+        if (actor.role !== 'CLIENT_USER') return;
+        const readable = await this.clientReadableAssetUploads(companyId, [upload], actor);
+        if (!readable.has(upload.id)) return deny();
         return;
+      }
       case 'password': {
         if (!upload.attachedToId) return deny();
         const row = await this.prisma.password.findFirst({
@@ -2066,4 +2379,50 @@ function statePriority(state: ArticleLinkState): number {
     case 'orphan':
       return 0;
   }
+}
+
+/** What the FILE fields say about one upload; absent means no field holds it. */
+/**
+ * Where a client's next internal batch starts: after the last row the
+ * database selected for the previous one. Never taken from a request.
+ */
+/** A UUID as text, lower case. */
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+interface ClientPageKey {
+  afterId: string;
+}
+
+interface FileFieldReference {
+  /** True when at least one referencing field is visible to clients and not archived. */
+  visible: boolean;
+}
+
+/**
+ * CLIENT_USER read rule for an `asset` upload.
+ *   - held by a FILE field: readable only if at least one such field is
+ *     visible to clients and not archived;
+ *   - not held by any field, but a FILE field value at some time
+ *     (`fileFieldUpload`): not readable. A file cleared or replaced in a
+ *     hidden field (version history keeps it for a restore) is not a panel
+ *     attachment, and the field it came from is no longer known;
+ *   - not held by any field and linked to an asset: a panel attachment,
+ *     readable while that asset exists in the company. Deleting an asset for
+ *     good removes its field values but not its upload rows, so without this
+ *     a file from a hidden field would pass for a panel attachment;
+ *   - not held by any field and unlinked: readable only by its uploader
+ *     (the same "no parent to authorise against" denial as the other
+ *     parent types, with the uploader exception for a not-yet-saved form).
+ */
+function clientMayReadAssetUpload(
+  upload: { attachedToId: string | null; uploaderId?: string | null },
+  ref: FileFieldReference | undefined,
+  formerFieldFile: boolean,
+  existingAssetIds: ReadonlySet<string>,
+  actor: AuthedUser,
+): boolean {
+  if (ref) return ref.visible;
+  if (formerFieldFile) return false;
+  if (upload.attachedToId) return existingAssetIds.has(upload.attachedToId);
+  return upload.uploaderId != null && upload.uploaderId === actor.id;
 }

@@ -150,14 +150,55 @@ describe('AlertEmitterService — security matching', () => {
     expect(payload.text).toContain('Audit event id: evt-1');
   });
 
-  it('fires on the email counter crossing even when the IP counter is low', async () => {
+  it('fires on the (ip, email) pair counter crossing even when the IP counter is low', async () => {
     const { svc, queueAdd } = await primed([SIGNIN_CFG]);
     await svc.maybeFire(
       entryOf('auth.login.failure', {
-        after: { attemptedEmail: 'v@example.com', failureCounts: { ip: 1, email: 5 } },
+        after: {
+          attemptedEmail: 'v@example.com',
+          failureCounts: { ip: 1, pair: 5, email: 1 },
+        },
       }),
     );
     expect(queueAdd).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires on the email-wide counter only at its 10x ceiling, not at the plain threshold', async () => {
+    const { svc, queueAdd } = await primed([SIGNIN_CFG]);
+    // Threshold is 5: the email counter reaching 5 no longer locks anything.
+    await svc.maybeFire(
+      entryOf('auth.login.failure', {
+        after: {
+          attemptedEmail: 'v@example.com',
+          failureCounts: { ip: 1, pair: 1, email: 5 },
+        },
+      }),
+    );
+    expect(queueAdd).not.toHaveBeenCalled();
+    await svc.maybeFire(
+      entryOf('auth.login.failure', {
+        after: {
+          attemptedEmail: 'v@example.com',
+          failureCounts: { ip: 1, pair: 1, email: 50 },
+        },
+      }),
+    );
+    expect(queueAdd).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders the pair count in the alert text when present', async () => {
+    const { svc, queueAdd } = await primed([SIGNIN_CFG]);
+    await svc.maybeFire(
+      entryOf('auth.login.failure', {
+        after: {
+          attemptedEmail: 'v@example.com',
+          failureCounts: { ip: 1, pair: 5, email: 7 },
+        },
+      }),
+    );
+    const payload = queueAdd.mock.calls[0]?.[1] as { text: string };
+    expect(payload.text).toContain('Failures from this IP for this email: 5 within 15 min');
+    expect(payload.text).toContain('Failures for this email from all clients: 7 within 15 min');
   });
 
   it('stays silent below the threshold and when counts are absent (Redis degraded)', async () => {
@@ -193,6 +234,26 @@ describe('AlertEmitterService — security matching', () => {
     expect(configIds.sort()).toEqual([SIGNIN_ID, IPBLOCK_ID].sort());
   });
 
+  it('replayed-code audit rows never fire an alert, even carrying a threshold-sized count', async () => {
+    const { svc, queueAdd } = await primed([
+      SIGNIN_CFG,
+      IPBLOCK_CFG,
+      SUSPICIOUS_CFG,
+      CRUD_ALL_CFG,
+    ]);
+    for (const action of ['auth.mfa.verify.replayed', 'security.stepup.replayed']) {
+      await svc.maybeFire(
+        entryOf(action, { actorId: 'u-1', after: { failureCount: 5, sessionId: 's-1' } }),
+      );
+    }
+    expect(queueAdd).not.toHaveBeenCalled();
+    // Control: the same payload under the real failure action does fire.
+    await svc.maybeFire(
+      entryOf('auth.mfa.verify.failure', { actorId: 'u-1', after: { failureCount: 5 } }),
+    );
+    expect(queueAdd).toHaveBeenCalledTimes(1);
+  });
+
   it('fires ip-blocked immediately on ip_rule.blocked and ratelimit.blocked events', async () => {
     const { svc, queueAdd } = await primed([IPBLOCK_CFG]);
 
@@ -223,6 +284,24 @@ describe('AlertEmitterService — security matching', () => {
     const second = queueAdd.mock.calls[1]?.[1] as { text: string };
     expect(second.text).toContain('Limit:   5 requests per 60s');
     expect(second.text).toContain('Retry allowed in: 42s');
+  });
+
+  it('never puts an invite/setup token from a web-reported blocked path into the email', async () => {
+    const { svc, queueAdd } = await primed([IPBLOCK_CFG]);
+    await svc.maybeFire(
+      entryOf('security.ip_rule.blocked', {
+        after: {
+          cidr: '203.0.113.0/24',
+          priority: 3,
+          source: 'web',
+          // Fictional sentinel, deliberately not realistic. Do not "fix" it.
+          path: '/setup/SENTINEL-INVITE-TOKEN-NOT-REAL',
+        },
+      }),
+    );
+    const payload = queueAdd.mock.calls[0]?.[1] as { text: string };
+    expect(payload.text).not.toContain('SENTINEL-INVITE-TOKEN-NOT-REAL');
+    expect(payload.text).toContain('Path:    /setup/[redacted]');
   });
 
   it('partition: an "all record types" CRUD config never fires on security events', async () => {

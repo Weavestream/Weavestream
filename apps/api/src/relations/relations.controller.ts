@@ -90,10 +90,15 @@ export class RelationsController {
   @Get('labels')
   @RequirePermission('relation.read', { companyIdFrom: 'params.companyId' })
   async labels(
+    @CurrentUser() actor: AuthedUser,
     @Param('companyId', new ParseUUIDPipe()) companyId: string,
     @Query('q') q?: string,
   ): Promise<{ items: string[] }> {
-    const items = await this.relations.listRelationTypes(companyId, q);
+    const items = await this.relations.listRelationTypes(companyId, q, {
+      id: actor.id,
+      role: actor.role,
+      passwordAccess: actor.passwordAccess,
+    });
     return { items };
   }
 
@@ -112,6 +117,7 @@ export class RelationsController {
       sourceId: dto.sourceId,
       targetType: dto.targetType,
       targetId: dto.targetId,
+      actor: { id: actor.id, role: actor.role, passwordAccess: actor.passwordAccess },
     });
     const relationType = dto.relationType?.trim() || MANUAL_RELATION_TYPE;
     const sourceTypeDb = RELATION_ENTITY_TYPE[dto.sourceType];
@@ -171,7 +177,11 @@ export class RelationsController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Req() req: Request,
   ) {
-    const deleted = await this.relations.deleteById(companyId, id);
+    const deleted = await this.relations.deleteById(companyId, id, {
+      id: actor.id,
+      role: actor.role,
+      passwordAccess: actor.passwordAccess,
+    });
     if (!deleted) throw new NotFoundException();
 
     const m = meta(req);

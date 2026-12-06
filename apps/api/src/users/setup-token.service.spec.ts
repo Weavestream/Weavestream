@@ -9,6 +9,29 @@ describe('SetupTokenService', () => {
     expect(h1).toMatch(/^[a-f0-9]{64}$/);
   });
 
+  describe('issue inside a caller transaction', () => {
+    it('writes through the given client and opens no transaction of its own', async () => {
+      const userSetupToken = {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        create: jest.fn().mockResolvedValue({}),
+      };
+      const prisma = { $transaction: jest.fn() };
+      const env = { values: { APP_URL: 'https://weavestream.example' } };
+      const svc = new SetupTokenService(prisma as never, env as never);
+
+      const { token } = await svc.issue('user-1', 'actor-1', { userSetupToken } as never);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(userSetupToken.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'user-1', consumedAt: null },
+        data: { consumedAt: expect.any(Date) },
+      });
+      expect(userSetupToken.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ tokenHash: SetupTokenService.hash(token) }),
+      });
+    });
+  });
+
   describe('issue + lookup round-trip', () => {
     it('invalidates prior tokens, stores only the hash, and validates the new one', async () => {
       const transactions: Array<{

@@ -120,7 +120,7 @@ Asset layouts are global, so a copy keeps its layout and every field value you c
 
 | What | In the copy |
 |---|---|
-| **Files** (fields and the attachments panel) | Copied into the target company's storage as new files; a deleted file is skipped. A file whose stored content is missing is not copied: the copy is reported as incomplete, and a move keeps the original. A missing thumbnail does not block the copy |
+| **Files** (fields and the attachments panel) | Copied into the target company's storage as new files; a deleted file is skipped. A file whose stored content is missing is not copied: the copy is reported as incomplete, and a move keeps the original. An attachment that a hidden or archived file field of another asset holds is treated the same way. A missing thumbnail does not block the copy |
 | **Linked assets** | Dropped when the company changes; they point at the source company's records. Same-company copies keep links whose target still exists and omit dead ones. A *required* link field blocks a cross-company copy |
 | **Tags** | Copied. Old tag values the asset page does not show (from before tags became global) are left out |
 | **Linked passwords** | Not copied; they stay with the original |

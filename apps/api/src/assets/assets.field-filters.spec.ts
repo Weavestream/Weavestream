@@ -164,6 +164,24 @@ describe('AssetsService.list field filters', () => {
     ).toMatchObject({ message: 'No field "nope" exists on the selected layout.' });
   });
 
+  it('looks up only client-visible fields for a client user, so a hidden one is unknown', async () => {
+    const client = { id: 'c-1', role: 'CLIENT_USER' } as unknown as AuthedUser;
+    const { service, prisma } = makeService([]);
+    expect(
+      await badRequestBody(service.list(client, COMPANY, { fieldFilters: { ip_address: '10.0.0.5' } })),
+    ).toMatchObject({ error: 'UnknownFilterField' });
+    expect(prisma.assetField.findMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ slug: { in: ['ip_address'] }, visibleToClients: true }),
+    });
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+
+    const staff = makeService([]);
+    await badRequestBody(staff.service.list(OPERATOR, COMPANY, { fieldFilters: { ip_address: 'x' } }));
+    expect(staff.prisma.assetField.findMany).toHaveBeenCalledWith({
+      where: expect.not.objectContaining({ visibleToClients: true }),
+    });
+  });
+
   it('rejects a slug whose fields are all unfilterable', async () => {
     const { service, prisma } = makeService([field('f-tags', 'labels', 'TAGS')]);
     expect(

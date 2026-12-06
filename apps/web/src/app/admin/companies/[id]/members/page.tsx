@@ -22,9 +22,9 @@ import { MembersTable } from './members-table';
  * panel.
  *
  * Deliberately not redirect-gated. `GET /companies/:id/memberships`
- * needs only `membership.read` — anyone who can see the company may see
- * who else can. The write controls carry their own gates below, and the
- * API stays the authorization source of truth either way.
+ * needs only `membership.read`, and is refused to client users — staff who
+ * can see the company may see who else can. The write controls carry their
+ * own gates below, and the API stays the authorization source of truth either way.
  */
 export default async function CompanyMembersPage({
   params,

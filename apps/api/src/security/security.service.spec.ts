@@ -139,6 +139,15 @@ function makeService(args: {
         jest.fn().mockResolvedValue(null),
       update: args.sessionUpdate ?? jest.fn().mockResolvedValue(undefined),
     },
+    // The owner's authority, read after its row is locked.
+    user: {
+      findUnique: jest.fn().mockResolvedValue({
+        role: 'CLIENT_USER',
+        globalAccess: null,
+        platformCapabilities: [],
+      }),
+    },
+    $queryRaw: jest.fn().mockResolvedValue([]),
   };
   // Interactive transaction runs against the same mocks.
   prisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma));
@@ -325,6 +334,15 @@ describe('SecurityService.activeLockouts', () => {
       ttl: 300,
       pttl: 300_000,
     });
+    store.set('login:fail:email:bob@example.com', {
+      value: '50',
+      ttl: 200,
+      pttl: 200_000,
+    });
+    store.set(
+      `login:fail:pair:${encodeURIComponent('2001:db8:1:2::/64')}:${encodeURIComponent('carol@example.com')}`,
+      { value: '5', ttl: 100, pttl: 100_000 },
+    );
 
     const { service } = makeService({
       redisStore: store,
@@ -346,13 +364,49 @@ describe('SecurityService.activeLockouts', () => {
         locked: false,
       }),
     ]);
+    // Email-wide counters lock only at 10x the threshold (50); a
+    // (ip, email) pair counter locks at the threshold and is listed with
+    // its decoded identifiers.
     expect(out.email).toEqual([
       expect.objectContaining({
+        identifier: 'bob@example.com',
+        failures: 50,
+        locked: true,
+      }),
+      expect.objectContaining({
         identifier: 'alice@example.com',
+        failures: 5,
+        locked: false,
+      }),
+      expect.objectContaining({
+        identifier: 'carol@example.com from 2001:db8:1:2::/64',
         failures: 5,
         locked: true,
       }),
     ]);
+  });
+});
+
+describe('SecurityService.activeLockouts per-row threshold', () => {
+  it('gives each row the limit that actually locks it', async () => {
+    const store = new Map<string, { value: string; ttl: number; pttl: number }>();
+    store.set('login:fail:ip:1.2.3.4', { value: '3', ttl: 60, pttl: 60_000 });
+    store.set('login:fail:email:alice@example.com', { value: '12', ttl: 60, pttl: 60_000 });
+    store.set(
+      `login:fail:pair:${encodeURIComponent('1.2.3.4')}:${encodeURIComponent('carol@example.com')}`,
+      { value: '4', ttl: 60, pttl: 60_000 },
+    );
+    const { service } = makeService({
+      redisStore: store,
+      envValues: { LOCKOUT_MAX_FAILURES: 5, LOCKOUT_WINDOW_MIN: 15 },
+    });
+
+    const out = await service.activeLockouts();
+    expect(out.ip[0]).toMatchObject({ identifier: '1.2.3.4', threshold: 5, scope: 'ip' });
+    const alice = out.email.find((r) => r.identifier === 'alice@example.com');
+    expect(alice).toMatchObject({ threshold: 50, scope: 'email', locked: false });
+    const pair = out.email.find((r) => r.identifier.startsWith('carol@example.com'));
+    expect(pair).toMatchObject({ threshold: 5, scope: 'pair', locked: false });
   });
 });
 

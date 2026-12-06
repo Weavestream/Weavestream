@@ -33,7 +33,7 @@ function makeService(opts: {
   failHits?: string | null;
   verifiedValue?: string | null;
   ttl?: number;
-  mfaVerify?: boolean;
+  mfaVerify?: 'ok' | 'invalid' | 'replayed';
   backupConsume?: boolean;
   passwordVerify?: boolean;
 }) {
@@ -82,7 +82,7 @@ function makeService(opts: {
     verify: jest.fn().mockResolvedValue(opts.passwordVerify ?? false),
   };
   const mfa = {
-    verify: jest.fn().mockReturnValue(opts.mfaVerify ?? false),
+    verify: jest.fn().mockResolvedValue(opts.mfaVerify ?? 'invalid'),
     decryptSecret: jest.fn().mockReturnValue('secret'),
   };
   const backupCodes = {
@@ -191,6 +191,56 @@ describe('StepUpService single sign-on factor', () => {
   });
 });
 
+describe('StepUpService.verify TOTP single use', () => {
+  it('passes the user id to the single-use verify', async () => {
+    const { svc, mfa } = makeService({ mfaVerify: 'ok' });
+    await svc.verify(USER, '123456', META);
+    expect(mfa.verify).toHaveBeenCalledWith(USER.id, '123456', 'secret');
+  });
+
+  it('a TOTP that verify reports as invalid fails and counts a failure', async () => {
+    const { svc, audit } = makeService({ mfaVerify: 'invalid' });
+    await expect(svc.verify(USER, '123456', META)).rejects.toBeDefined();
+    expect(actions(audit)).toContain('security.stepup.failed');
+  });
+
+  describe('a replayed code', () => {
+    async function replay() {
+      // Backup consume would SUCCEED if reached: proves it is not.
+      const built = makeService({ mfaVerify: 'replayed', backupConsume: true });
+      const err = await built.svc.verify(USER, '123456', META).catch((e: unknown) => e);
+      return { ...built, err };
+    }
+
+    it('is refused with a distinct 401 message', async () => {
+      const { err } = await replay();
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect((err as UnauthorizedException).message).toBe(
+        'That code was already used. Wait for the next one.',
+      );
+    });
+
+    it('is not counted as a failure and clears nothing', async () => {
+      const { multi, redis } = await replay();
+      expect(multi.incr).not.toHaveBeenCalled();
+      expect(redis.client.del).not.toHaveBeenCalled();
+    });
+
+    it('never falls back to a backup code and never opens the step-up window', async () => {
+      const { backupCodes, redis, audit } = await replay();
+      expect(backupCodes.consume).not.toHaveBeenCalled();
+      expect(redis.client.set).not.toHaveBeenCalled();
+      expect(actions(audit)).not.toContain('security.stepup.verified');
+    });
+
+    it('audits as replayed, not as the failure the alert counts', async () => {
+      const { audit } = await replay();
+      expect(actions(audit)).toEqual(['security.stepup.replayed']);
+      expect(JSON.stringify(audit.log.mock.calls)).not.toContain('123456');
+    });
+  });
+});
+
 describe('StepUpService.verify', () => {
   it('rejects an MFA-pending session before touching credentials', async () => {
     const { svc, prisma } = makeService({});
@@ -210,7 +260,7 @@ describe('StepUpService.verify', () => {
   it('accepts a valid TOTP, opens the window, and audits method=totp', async () => {
     const { svc, redis, audit } = makeService({
       userRow: { passwordHash: 'h', mfaEnabled: true, mfaSecretEncrypted: 'enc' },
-      mfaVerify: true,
+      mfaVerify: 'ok',
     });
     await expect(svc.verify(USER, '123456', META)).resolves.toEqual({ ok: true });
     expect(redis.client.set).toHaveBeenCalledWith('stepup:s-1', 'mfa', 'EX', 900);
@@ -224,7 +274,7 @@ describe('StepUpService.verify', () => {
   it('accepts a backup code when TOTP fails and audits method=backup_code', async () => {
     const { svc, audit } = makeService({
       userRow: { passwordHash: 'h', mfaEnabled: true, mfaSecretEncrypted: 'enc' },
-      mfaVerify: false,
+      mfaVerify: 'invalid',
       backupConsume: true,
     });
     await expect(svc.verify(USER, 'ABCDE-FGHJ2', META)).resolves.toEqual({
@@ -239,7 +289,7 @@ describe('StepUpService.verify', () => {
   it('rejects a bad MFA code, records a failure, and audits the failure', async () => {
     const { svc, redis, audit, multi } = makeService({
       userRow: { passwordHash: 'h', mfaEnabled: true, mfaSecretEncrypted: 'enc' },
-      mfaVerify: false,
+      mfaVerify: 'invalid',
       backupConsume: false,
     });
     await expect(svc.verify(USER, '000000', META)).rejects.toBeInstanceOf(
@@ -253,7 +303,7 @@ describe('StepUpService.verify', () => {
   it('fails closed and deletes the counter key when its EXPIRE reply errored', async () => {
     const { svc, redis, multi } = makeService({
       userRow: { passwordHash: 'h', mfaEnabled: true, mfaSecretEncrypted: 'enc' },
-      mfaVerify: false,
+      mfaVerify: 'invalid',
       backupConsume: false,
     });
     // INCR fine, EXPIRE errored: without a TTL the counter would build up
@@ -296,7 +346,7 @@ describe('StepUpService.verify', () => {
   it('never echoes the submitted code in any audit payload', async () => {
     const { svc, audit } = makeService({
       userRow: { passwordHash: 'h', mfaEnabled: true, mfaSecretEncrypted: 'enc' },
-      mfaVerify: false,
+      mfaVerify: 'invalid',
       backupConsume: false,
     });
     await expect(svc.verify(USER, 'super-secret-code', META)).rejects.toThrow();

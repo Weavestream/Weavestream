@@ -44,7 +44,8 @@
     "cli": "node dist/cli.js",
     "lint": "eslint 'src/**/*.ts'",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "NODE_OPTIONS=--experimental-vm-modules jest --passWithNoTests"
+    "test": "NODE_OPTIONS=--experimental-vm-modules jest --passWithNoTests",
+    "test:serial-db": "NODE_OPTIONS=--experimental-vm-modules jest --testPathIgnorePatterns=/node_modules/ --testPathPatterns=users.super-admin-race"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",

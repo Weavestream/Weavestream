@@ -20,6 +20,11 @@ module.exports = {
   testEnvironment: 'node',
   rootDir: 'src',
   testRegex: '.*\\.spec\\.ts$',
+  // The super-admin race spec needs a database where no other spec creates a
+  // super admin while it runs ("the last two super admins"), so it is left out
+  // of the parallel run. CI runs it alone in its own step; run it locally with
+  // `pnpm test:serial-db` (with WEAVESTREAM_RUN_DB_INTEGRATION_TESTS=1).
+  testPathIgnorePatterns: ['/node_modules/', 'users\\.super-admin-race\\.db\\.spec\\.ts$'],
   moduleFileExtensions: ['ts', 'js', 'json'],
   // NodeNext TS imports end in .js; strip so Jest resolves the .ts source.
   moduleNameMapper: {

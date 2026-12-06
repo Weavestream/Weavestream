@@ -18,6 +18,7 @@ import { AUDIT_ACTIONS } from '../../audit/audit-actions.js';
 import { RedisService } from '../../redis/redis.service.js';
 import { claimOnce } from '../../common/claim-once.js';
 import { ipOf, userAgentOf } from '../../common/request-meta.js';
+import { redactSetupTokenPath } from '../../common/redact-setup-token.js';
 
 /**
  * `ThrottlerLimitDetail` does not carry the throttler's name, so
@@ -148,7 +149,9 @@ export class UserThrottlerGuard extends ThrottlerGuard {
       const remainingMs = detail.timeToBlockExpire || detail.timeToExpire;
       const retryAfterSec = Math.max(1, Math.ceil(remainingMs / 1000));
       const windowSec = Math.max(1, Math.ceil(detail.ttl / 1000));
-      const route = ((req.path ?? req.url ?? '').split('?')[0] ?? '').slice(0, 300);
+      const route = redactSetupTokenPath(
+        (req.path ?? req.url ?? '').split('?')[0] ?? '',
+      ).slice(0, 300);
       const method = req.method;
       const ip = ipOf(req);
       const userAgent = userAgentOf(req);

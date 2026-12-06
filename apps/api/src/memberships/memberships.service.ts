@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import {
   readMembershipPasswordAccess,
   type CreateMembershipInput,
@@ -119,69 +119,71 @@ export class MembershipsService {
     input: CreateMembershipInput,
     meta: { ip: string; userAgent: string },
   ) {
-    const [user, company] = await Promise.all([
-      this.prisma.user.findUnique({ where: { id: input.userId } }),
-      this.prisma.company.findUnique({ where: { id: companyId } }),
-    ]);
-    if (!user) throw new NotFoundException('User not found');
-    if (!company) throw new NotFoundException('Company not found');
-    if (!user.isActive) throw new BadRequestException('User is deactivated');
-
-    // CLIENT_USER memberships are always read-only — the role only
-    // grants the per-row `visibleToClients` view of company data and
-    // never CRUD. Catch the misconfiguration here rather than letting
-    // a stray `FULL` row drift past the schema and into production.
-    if (user.role === 'CLIENT_USER' && input.role === 'FULL') {
-      throw new BadRequestException(
-        'CLIENT_USER memberships must be READONLY',
-      );
-    }
-
     const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
     // A reactivated row starts from `inherit` unless the request says
     // otherwise: an old override must never come back by itself.
     const passwordAccess: MembershipPasswordAccess = input.passwordAccess ?? 'inherit';
-    assertPasswordAccessAllowed(user.role, passwordAccess);
 
-    // If a revoked row exists for (user, company) reactivate it; the partial
-    // unique index permits this because the existing row's revokedAt is not
-    // null. If an active row exists already, 409.
-    const existing = await this.prisma.membership.findFirst({
-      where: { userId: input.userId, companyId, revokedAt: null },
-    });
-    if (existing) throw new ConflictException('Membership already exists');
+    const { membership, revoked } = await this.prisma.$transaction(async (tx) => {
+      // The user's role decides what may be granted, so it is read under a
+      // lock a role change waits for (and waits on): see `lockUserForGrant`.
+      await lockUserForGrant(tx, Prisma.sql`${input.userId}::uuid`);
+      const user = await tx.user.findUnique({ where: { id: input.userId } });
+      const company = await tx.company.findUnique({ where: { id: companyId } });
+      if (!user) throw new NotFoundException('User not found');
+      if (!company) throw new NotFoundException('Company not found');
+      if (!user.isActive) throw new BadRequestException('User is deactivated');
 
-    const revoked = await this.prisma.membership.findFirst({
-      where: { userId: input.userId, companyId, revokedAt: { not: null } },
-      orderBy: { createdAt: 'desc' },
-    });
+      // CLIENT_USER memberships are always read-only — the role only
+      // grants the per-row `visibleToClients` view of company data and
+      // never CRUD. Catch the misconfiguration here rather than letting
+      // a stray `FULL` row drift past the schema and into production.
+      if (user.role === 'CLIENT_USER' && input.role === 'FULL') {
+        throw new BadRequestException('CLIENT_USER memberships must be READONLY');
+      }
+      assertPasswordAccessAllowed(user.role, passwordAccess);
 
-    const membership = revoked
-      ? await this.reactivate(revoked.id, {
-          role: input.role,
-          expiresAt,
-          passwordAccess,
-          createdBy: actor.id,
-        })
-      : await this.prisma.membership
-          .create({
-            data: {
-              userId: input.userId,
-              companyId,
-              role: input.role,
-              expiresAt,
-              passwordAccess,
-              createdBy: actor.id,
-            },
+      // If a revoked row exists for (user, company) reactivate it; the partial
+      // unique index permits this because the existing row's revokedAt is not
+      // null. If an active row exists already, 409.
+      const existing = await tx.membership.findFirst({
+        where: { userId: input.userId, companyId, revokedAt: null },
+      });
+      if (existing) throw new ConflictException('Membership already exists');
+
+      const revoked = await tx.membership.findFirst({
+        where: { userId: input.userId, companyId, revokedAt: { not: null } },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const membership = revoked
+        ? await this.reactivate(tx, revoked.id, {
+            role: input.role,
+            expiresAt,
+            passwordAccess,
+            createdBy: actor.id,
           })
-          .catch((error: unknown) => {
-            // A concurrent create won: the partial unique index allows 1
-            // active row per (user, company).
-            if (isUniqueConstraintError(error)) {
-              throw new ConflictException('Membership already exists');
-            }
-            throw error;
-          });
+        : await tx.membership
+            .create({
+              data: {
+                userId: input.userId,
+                companyId,
+                role: input.role,
+                expiresAt,
+                passwordAccess,
+                createdBy: actor.id,
+              },
+            })
+            .catch((error: unknown) => {
+              // A concurrent create won: the partial unique index allows 1
+              // active row per (user, company).
+              if (isUniqueConstraintError(error)) {
+                throw new ConflictException('Membership already exists');
+              }
+              throw error;
+            });
+      return { membership, revoked };
+    });
 
     await this.cache.invalidate(input.userId);
     await this.audit.log({
@@ -216,10 +218,11 @@ export class MembershipsService {
    * (for example with a `deny` override, after step-up) would be
    * overwritten by this request's values without step-up. The partial
    * unique index cannot catch this: both requests update the same row.
-   * `updateMany` + the read run in 1 transaction, so the row returned is
-   * the row this request wrote.
+   * `updateMany` + the read run in the caller's transaction, so the row
+   * returned is the row this request wrote.
    */
   private async reactivate(
+    tx: Prisma.TransactionClient,
     membershipId: string,
     data: {
       role: MembershipRole;
@@ -228,14 +231,12 @@ export class MembershipsService {
       createdBy: string;
     },
   ) {
-    return this.prisma.$transaction(async (tx) => {
-      const { count } = await tx.membership.updateMany({
-        where: { id: membershipId, revokedAt: { not: null } },
-        data: { ...data, revokedAt: null },
-      });
-      if (count === 0) throw new ConflictException('Membership already exists');
-      return tx.membership.findUniqueOrThrow({ where: { id: membershipId } });
+    const { count } = await tx.membership.updateMany({
+      where: { id: membershipId, revokedAt: { not: null } },
+      data: { ...data, revokedAt: null },
     });
+    if (count === 0) throw new ConflictException('Membership already exists');
+    return tx.membership.findUniqueOrThrow({ where: { id: membershipId } });
   }
 
   async bulkCreate(
@@ -279,6 +280,10 @@ export class MembershipsService {
     // Lock, read, gate, and write in 1 transaction, so the step-up
     // decision (`gate`) sees the row that the write changes.
     const { before, updated } = await this.prisma.$transaction(async (tx) => {
+      await lockUserForGrant(
+        tx,
+        Prisma.sql`(SELECT user_id FROM memberships WHERE id = ${membershipId}::uuid)`,
+      );
       await lockMembership(tx, membershipId);
       const before = await tx.membership.findUnique({
         where: { id: membershipId },
@@ -400,6 +405,22 @@ function assertPasswordAccessAllowed(
       'Password access overrides do not apply to client users',
     );
   }
+}
+
+/**
+ * Share-lock the member's user row before granting. `UsersService.update`
+ * locks that row and, when the role becomes CLIENT_USER, downgrades FULL
+ * memberships; without this a FULL grant judged on the old role could be
+ * written just after the downgrade. Lock order: user row, then membership,
+ * the same as there.
+ *
+ * `userId` is a SQL expression of type uuid; the owner of a membership never
+ * changes.
+ */
+async function lockUserForGrant(tx: Prisma.TransactionClient, userId: Prisma.Sql): Promise<void> {
+  await tx.$queryRaw(Prisma.sql`
+    SELECT id FROM users WHERE id = ${userId} FOR SHARE
+  `);
 }
 
 /**

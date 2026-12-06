@@ -543,3 +543,67 @@ describe('CompaniesService website normalisation', () => {
     expect(out.website).toBe('https://example.com/path');
   });
 });
+
+describe('CompaniesService staff-only fields', () => {
+  const CLIENT: AuthedUser = { ...ACTOR, id: 'client-1', role: 'CLIENT_USER' };
+  const STAFF_ONLY = {
+    notes: 'Internal: owes us money',
+    quickNotes: 'Call before visiting',
+    stickyNoteText: 'Do not discuss the renewal',
+    stickyNoteSeverity: 'WARN',
+    createdBy: 'staff-user-1',
+  };
+
+  function setup(extra: Record<string, unknown> = {}) {
+    const row = makeCompany({
+      id: 'c-1',
+      contactName: 'Pat Contact',
+      contactEmail: 'pat@client.example',
+      addressLine1: '1 High Street',
+      city: 'Leeds',
+      ...STAFF_ONLY,
+      ...extra,
+    });
+    const prisma = makePrisma({ 'c-1': row });
+    prisma.company.findMany.mockResolvedValue([{ ...row, _count: { memberships: 1 }, logoUpload: null }]);
+    prisma.membership.findMany.mockResolvedValue([{ companyId: 'c-1' }]);
+    (prisma as unknown as Record<string, unknown>).starredCompany = {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+    };
+    (prisma.company.findUnique as jest.Mock).mockImplementation(() =>
+      Promise.resolve({ ...row, _count: { memberships: 1 }, logoUpload: null, parent: null }),
+    );
+    const svc = new CompaniesService(prisma as never, makeAudit() as never, makeCache() as never);
+    return { svc };
+  }
+
+  it('get: a client reader gets null staff fields and keeps contact and address', async () => {
+    const { svc } = setup();
+    const out = await svc.get(CLIENT, 'c-1');
+    expect(out).toMatchObject({
+      notes: null,
+      quickNotes: null,
+      stickyNoteText: null,
+      stickyNoteSeverity: null,
+      createdBy: null,
+      contactName: 'Pat Contact',
+      contactEmail: 'pat@client.example',
+      addressLine1: '1 High Street',
+      city: 'Leeds',
+    });
+  });
+
+  it('list: a client reader gets null notes', async () => {
+    const { svc } = setup();
+    const { items } = await svc.list(CLIENT);
+    expect(items[0]).toMatchObject({ name: 'Acme', city: 'Leeds', notes: null });
+  });
+
+  it('staff responses are unchanged', async () => {
+    const { svc } = setup();
+    expect(await svc.get(ACTOR, 'c-1')).toMatchObject(STAFF_ONLY);
+    const { items } = await svc.list(ACTOR);
+    expect(items[0]).toMatchObject({ notes: STAFF_ONLY.notes });
+  });
+});

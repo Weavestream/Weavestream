@@ -3,7 +3,6 @@ import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 import { randomUUID } from 'node:crypto';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ConfigModule } from './config/config.module.js';
 import { EnvService } from './config/env.service.js';
 import { PrismaModule } from './prisma/prisma.module.js';
@@ -79,17 +78,7 @@ import { TenantContextInterceptor } from './auth/interceptors/tenant-context.int
 import { AuditInterceptor } from './audit/audit.interceptor.js';
 import { ProblemExceptionFilter } from './common/problem-exception.filter.js';
 import { RedisThrottlerStorage } from './redis/redis-throttler.storage.js';
-import { pathOnly } from './common/redact-url.js';
-
-/** Compact access logs: avoid logging full req/res headers on every line. */
-const httpSerializers = {
-  req: (req: IncomingMessage) => {
-    const id = (req as IncomingMessage & { id?: string }).id;
-    // Never the query string: /oauth/callback carries the code and state in it.
-    return { id, method: req.method, url: pathOnly(req.url) };
-  },
-  res: (res: ServerResponse) => ({ statusCode: res.statusCode }),
-};
+import { httpSerializers } from './common/http-log-serializers.js';
 
 @Module({
   imports: [

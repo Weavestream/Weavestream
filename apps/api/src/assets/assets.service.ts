@@ -39,6 +39,7 @@ import { escapeLikePattern } from '../common/like-pattern.js';
 import { RelationsService } from '../relations/relations.service.js';
 import { getTenantContext } from '@weavestream/shared/server';
 import { UploadContentMissingException, UploadsService } from '../uploads/uploads.service.js';
+import { lockFileFieldUploads } from '../uploads/client-upload-visibility.js';
 import { describeError } from '../common/describe-error.js';
 import { SearchIndexService, assetSearchWords } from '../search/search-index.service.js';
 import { PasswordsService } from '../passwords/passwords.service.js';
@@ -48,8 +49,10 @@ import { buildAssetZodSchema } from './build-asset-schema.js';
 import {
   buildAssetSnapshot,
   lockAndSnapshotAsset,
+  fileUploadIdsIn,
   projectVersionDetail,
   projectVersionSummary,
+  withoutUnreadableFiles,
   readableFieldsFor,
   restoreChangeReason,
   recordAssetVersion,
@@ -797,7 +800,9 @@ export class AssetsService {
     await this.hydrateAssetReferences(companyId, serialized);
     await this.hydrateTagFields(serialized);
     await this.hydrateActors(serialized);
-    await this.hydrateSyncMetadata(companyId, serialized);
+    // Integration metadata is staff-only: a client reader's rows keep the
+    // empty defaults and no sync lookup is made.
+    if (actor.role !== 'CLIENT_USER') await this.hydrateSyncMetadata(companyId, serialized);
     return {
       items: serialized,
       nextCursor: hasMore ? slice[slice.length - 1]!.id : null,
@@ -840,7 +845,12 @@ export class AssetsService {
 
     const filterClauses = [
       ...searchClauses,
-      ...(await this.resolveFieldFilters(companyId, options.layoutId, options.fieldFilters ?? {})),
+      ...(await this.resolveFieldFilters(
+        companyId,
+        options.layoutId,
+        options.fieldFilters ?? {},
+        actor.role === 'CLIENT_USER',
+      )),
     ];
 
     if (filterClauses.length > 0) {
@@ -1031,16 +1041,19 @@ export class AssetsService {
     await this.hydrateAssetReferences(companyId, [serialized]);
     await this.hydrateTagFields([serialized]);
     await this.hydrateActors([serialized]);
-    await this.hydrateSyncMetadata(companyId, [serialized]);
-    serialized.provenance = await readTargetProvenance(this.prisma, {
-      companyId,
-      targetKind: 'asset',
-      targetId: id,
-    });
+    // Sync sources, synced field ids (hidden fields included) and
+    // provenance name integrations and their ids: staff-only. A client
+    // reader keeps the empty defaults and no lookup is made.
     // Sections carry MSP-internal posture (admin roles, 2SV, alerts,
     // licences) with no per-row client visibility, so client users never
     // receive them, even on an asset they can read.
     if (actor.role !== 'CLIENT_USER') {
+      await this.hydrateSyncMetadata(companyId, [serialized]);
+      serialized.provenance = await readTargetProvenance(this.prisma, {
+        companyId,
+        targetKind: 'asset',
+        targetId: id,
+      });
       serialized.integrationSections = await this.readIntegrationSections(companyId, id);
     }
     return serialized;
@@ -1540,13 +1553,25 @@ export class AssetsService {
       actor.role === 'CLIENT_USER'
         ? new Map<string, string>()
         : await this.versionAuthorNames([row.changedBy]);
-    return projectVersionDetail(
+    const detail = projectVersionDetail(
       row as StoredAssetVersion,
       previous as StoredAssetVersion | null,
       layoutFields,
       actor.role,
       nameById,
     );
+    if (actor.role !== 'CLIENT_USER') return detail;
+    // A client sees a file in history only if it may read the file now, by
+    // the rule every upload read applies.
+    const readable = await this.uploads.clientReadableFileUploadIds(
+      companyId,
+      fileUploadIdsIn([detail, detail.previous], layoutFields),
+      actor,
+    );
+    return {
+      ...withoutUnreadableFiles(detail, layoutFields, readable),
+      previous: detail.previous ? withoutUnreadableFiles(detail.previous, layoutFields, readable) : null,
+    };
   }
 
   /**
@@ -2845,7 +2870,7 @@ export class AssetsService {
       if (!fileFieldIds.has(v.assetFieldId) || !Array.isArray(v.value)) continue;
       for (const e of v.value as unknown[]) {
         const uploadId = (e as { uploadId?: unknown } | null)?.uploadId;
-        if (typeof uploadId === 'string') fieldUploadIds.add(uploadId);
+        if (typeof uploadId === 'string') fieldUploadIds.add(uploadId.toLowerCase());
       }
     }
     // A file whose row is live but whose bytes are gone cannot be copied:
@@ -2912,7 +2937,16 @@ export class AssetsService {
         },
         select: { id: true },
       });
+      // Another asset's hidden field can name a file of this one.
+      const hidden = await this.uploads.heldOnlyByHiddenFields(
+        sourceCompanyId,
+        panel.map((u) => u.id),
+      );
       for (const u of panel) {
+        if (hidden.has(u.id)) {
+          attachmentsIncomplete = true;
+          continue;
+        }
         let newId: string | null = null;
         try {
           const copied = await this.copyUploadOrSkip(actor, sourceCompanyId, id, u.id, targetCompanyId, meta);
@@ -3896,6 +3930,9 @@ export class AssetsService {
       }
     }
     if (ids.size === 0) return;
+    // Before the flag write below: an upload confirmed while this save runs
+    // then either is seen by it or sees this save's values (see the helper).
+    await lockFileFieldUploads(tx, Array.from(ids), 'save');
     await tx.upload.updateMany({
       where: {
         id: { in: Array.from(ids) },
@@ -3905,6 +3942,18 @@ export class AssetsService {
         deletedAt: null,
       },
       data: { attachedToId: assetId },
+    });
+    // Remember that each of these was a FILE field value, whichever asset it
+    // is linked to. Once no field holds it, it must not pass for a panel
+    // attachment: CLIENT_USER cannot read it (`clientMayReadAssetUpload`).
+    await tx.upload.updateMany({
+      where: {
+        id: { in: Array.from(ids) },
+        companyId,
+        attachedToType: 'asset',
+        fileFieldUpload: false,
+      },
+      data: { fileFieldUpload: true },
     });
   }
 
@@ -3923,11 +3972,15 @@ export class AssetsService {
    * The match runs as raw SQL because Prisma's JSON filters have no
    * case-insensitive mode. It is scoped to `companyId` in the WHERE
    * clause and every value is a bound parameter.
+   *
+   * For a client user, a field hidden from clients is treated as unknown, so
+   * the rows a filter returns cannot confirm a guessed hidden value.
    */
   private async resolveFieldFilters(
     companyId: string,
     layoutId: string | undefined,
     fieldFilters: Record<string, string>,
+    clientVisibleOnly: boolean,
   ): Promise<Prisma.AssetWhereInput[]> {
     const slugs = Object.keys(fieldFilters);
     if (slugs.length === 0) return [];
@@ -3937,6 +3990,7 @@ export class AssetsService {
         ...(layoutId ? { assetLayoutId: layoutId } : {}),
         slug: { in: slugs },
         archivedAt: null,
+        ...(clientVisibleOnly ? { visibleToClients: true } : {}),
       },
     });
 
@@ -4276,6 +4330,9 @@ export class AssetsService {
     rows: AssetFieldValue[],
     role: UserRole,
   ): SerializedAsset {
+    // Integration identity and staff ids are staff-only; the keys stay
+    // present as null so client types hold.
+    const staff = role !== 'CLIENT_USER';
     const visibleFields = fieldsVisibleTo(layout.fields, role);
     const fieldById = new Map(visibleFields.map((f) => [f.id, f]));
     const fieldValues: Record<string, unknown> = {};
@@ -4293,11 +4350,11 @@ export class AssetsService {
       layoutIcon: layout.icon,
       layoutColor: layout.color,
       name: asset.name,
-      externalId: asset.externalId,
-      externalSource: asset.externalSource,
+      externalId: staff ? asset.externalId : null,
+      externalSource: staff ? asset.externalSource : null,
       archivedAt: asset.archivedAt,
-      createdBy: asset.createdBy,
-      updatedBy: asset.updatedBy,
+      createdBy: staff ? asset.createdBy : null,
+      updatedBy: staff ? asset.updatedBy : null,
       createdByUser: null,
       updatedByUser: null,
       createdAt: asset.createdAt,

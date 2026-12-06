@@ -118,6 +118,9 @@ jobs:
       # apps/worker specs load API code from apps/api/dist.
       - run: pnpm --filter @weavestream/api build
       - run: pnpm -r test
+      # Left out of the parallel run above: it needs a database where no
+      # other spec creates a super admin while it runs (apps/api/jest.config.js).
+      - run: pnpm --filter @weavestream/api test:serial-db
       # The Mermaid corpus fixtures are what the diagram sanitizer's
       # allowlist is derived from, and `packages/shared` deliberately has
       # no Mermaid dependency — so a Mermaid upgrade cannot invalidate

@@ -9,10 +9,11 @@ import {
 } from '@nestjs/common';
 import { SsoConfigService } from '../sso/sso-config.service.js';
 import type { UiTheme, UiAccent } from '@weavestream/shared';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PasswordService } from './password.service.js';
 import { TokenService } from './token.service.js';
-import { MfaService } from './mfa.service.js';
+import { MfaService, TOTP_ALREADY_USED_MESSAGE } from './mfa.service.js';
 import { MfaBackupCodeService } from './mfa-backup-code.service.js';
 import { LockoutService } from './lockout.service.js';
 import { StepUpService } from './step-up/step-up.service.js';
@@ -22,7 +23,8 @@ import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import { SetupTokenService } from '../users/setup-token.service.js';
 import { themeFromDb, accentFromDb } from './ui-preferences.mapping.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
-import { revokeDelegatedAccessForUser } from './revoke-api-keys.js';
+import { lockUserForAuthorityChange, revokeDelegatedAccessForUser } from './revoke-api-keys.js';
+import { assertActorMayManageTarget, type TargetAuthority } from '../rbac/actor-authority.js';
 import { effectiveSession } from './session-policy.js';
 
 /**
@@ -388,7 +390,27 @@ export class AuthService {
 
     const firstTime = row.mfaEnforcementCompletedAt === null;
     const secret = this.mfa.decryptSecret(row.mfaSecretEncrypted);
-    const totpOk = this.mfa.verify(token, secret);
+    const totp = await this.mfa.verify(user.id, token, secret);
+    if (totp === 'replayed') {
+      // A valid code presented a second time is not a guess: refuse it with
+      // its own message, do NOT count it (the user did nothing wrong, and a
+      // lockout here would punish a double-submit), do NOT try it as a
+      // backup code, and clear/unlock nothing. The audit row uses its own
+      // action so the repeated-failure alert, which counts
+      // `auth.mfa.verify.failure`, never sees it.
+      await this.audit.log({
+        actorId: user.id,
+        action: 'auth.mfa.verify.replayed',
+        entityType: 'User',
+        entityId: user.id,
+        ip,
+        userAgent,
+        before: null,
+        after: { sessionId: user.sessionId },
+      });
+      throw new UnauthorizedException(TOTP_ALREADY_USED_MESSAGE);
+    }
+    const totpOk = totp === 'ok';
     const backupOk = !totpOk && !firstTime
       ? await this.backupCodes.consume(user.id, token)
       : false;
@@ -514,7 +536,37 @@ export class AuthService {
 
     const passwordHash = await this.passwords.hash(newPassword);
 
-    await this.prisma.$transaction(async (tx) => {
+    const refresh = this.tokens.mintRefreshToken();
+    const { sessionsRevoked, session } = await this.prisma.$transaction(async (tx) => {
+      // Lock the user row FIRST, then touch the token row. Re-issue and
+      // promotion take the user row and then write tokens; consuming the
+      // token before locking the user would be the opposite order and
+      // could deadlock with them (Postgres 40P01). Existence and activity
+      // are re-judged on the locked row: the read above may be stale by now.
+      // Same generic error as every other invalid-link outcome.
+      // The issuer's row is share-locked too (see setupLinkIssuerMayStillIssue).
+      // Both rows are locked in id order, so two admins redeeming links they
+      // issued to each other cannot deadlock.
+      const issuerId = lookup.row.createdBy;
+      if (issuerId && issuerId < user.id) await shareLockUser(tx, issuerId);
+      if (!(await lockUserForAuthorityChange(tx, user.id))) {
+        throw new BadRequestException('Setup link is invalid or expired');
+      }
+      const locked = await tx.user.findUnique({
+        where: { id: user.id },
+        select: { isActive: true, role: true, globalAccess: true, platformCapabilities: true },
+      });
+      if (!locked || !locked.isActive) {
+        throw new BadRequestException('Setup link is invalid or expired');
+      }
+      // The link resets the password and clears MFA, so it is only as good as
+      // its issuer's authority over the account now: a link issued before
+      // that authority was limited, or before the issuer lost it, must not
+      // redeem.
+      if (!(await setupLinkIssuerMayStillIssue(tx, lookup.row.createdBy, locked))) {
+        throw new BadRequestException('Setup link is invalid or expired');
+      }
+
       // Consume the token atomically: re-assert the validity conditions
       // (unconsumed AND unexpired) in the WHERE clause so the single-use
       // invariant holds under concurrency and a token that expired between
@@ -548,21 +600,33 @@ export class AuthService {
       // password. reissueInvite already revoked keys when the link was issued;
       // this catches any minted between issue and acceptance.
       await revokeDelegatedAccessForUser(tx, user.id);
-    });
-
-    // Mint session immediately so the user bounces into /mfa/setup.
-    const refresh = this.tokens.mintRefreshToken();
-    const session = await this.prisma.session.create({
-      data: {
-        userId: user.id,
-        refreshTokenHash: refresh.hash,
-        mfaPending: false,
-        ip,
-        userAgent,
-        expiresAt: new Date(
-          Date.now() + this.env.values.SESSION_MAX_AGE_DAYS * 24 * 60 * 60 * 1000,
-        ),
-      },
+      // And every session: a setup link answers a lost password or a
+      // suspected compromise, and a session opened with the old password
+      // (or by whoever held it) must not outlive the new one. Same pattern
+      // as changePassword / resetMfa. The session minted below is created
+      // after the revocation, so it survives. A session of a login that
+      // verified the old password just before this commits and creates its
+      // row after can survive too: login takes no lock on the user row.
+      const revokedSessions = await tx.session.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      // Mint the session here, under the user lock, so the user bounces into
+      // /mfa/setup: a re-issue that revokes sessions takes the same lock, so
+      // it cannot commit between this revocation and this session.
+      const created = await tx.session.create({
+        data: {
+          userId: user.id,
+          refreshTokenHash: refresh.hash,
+          mfaPending: false,
+          ip,
+          userAgent,
+          expiresAt: new Date(
+            Date.now() + this.env.values.SESSION_MAX_AGE_DAYS * 24 * 60 * 60 * 1000,
+          ),
+        },
+      });
+      return { sessionsRevoked: revokedSessions.count, session: created };
     });
     const accessToken = await this.tokens.issueAccessToken({
       sub: user.id,
@@ -583,7 +647,7 @@ export class AuthService {
       ip,
       userAgent,
       before: null,
-      after: { sessionId: session.id },
+      after: { sessionId: session.id, sessionsRevoked },
     });
 
     return {
@@ -771,4 +835,43 @@ export class AuthService {
     }
     return null;
   }
+}
+
+/**
+ * Whether the user who issued a setup link may still issue it for this
+ * account: an active super admin, or an active holder of `USER_MANAGE` who
+ * may manage the account (`assertActorMayManageTarget`), judged now. A link
+ * with no issuer (the issuer's row was deleted) does not redeem.
+ */
+async function setupLinkIssuerMayStillIssue(
+  tx: Prisma.TransactionClient,
+  createdBy: string | null | undefined,
+  target: TargetAuthority,
+): Promise<boolean> {
+  if (!createdBy) return false;
+  // Hold the issuer's row still until the redemption commits, so a
+  // deactivation or a capability change cannot land between this check and
+  // the password reset. `acceptInvite` already took this lock when the
+  // issuer's id sorts before the target's; taking it again is a no-op.
+  await shareLockUser(tx, createdBy);
+  const issuer = await tx.user.findUnique({
+    where: { id: createdBy },
+    select: { isActive: true, role: true, globalAccess: true, platformCapabilities: true },
+  });
+  if (!issuer || !issuer.isActive) return false;
+  if (issuer.role !== 'SUPER_ADMIN' && !issuer.platformCapabilities.includes('USER_MANAGE')) {
+    return false;
+  }
+  try {
+    assertActorMayManageTarget(issuer, target);
+  } catch (err) {
+    // The check reports "not allowed" by throwing; here that means "no".
+    if (err instanceof ForbiddenException) return false;
+    throw err;
+  }
+  return true;
+}
+
+async function shareLockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+  await tx.$queryRaw(Prisma.sql`SELECT id FROM users WHERE id = ${userId}::uuid FOR SHARE`);
 }

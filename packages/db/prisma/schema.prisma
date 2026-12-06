@@ -1017,22 +1017,26 @@ model ArticleVersion {
 // `attachedToId` are denormalised so the photos gallery can filter
 // without scanning JSON.
 model Upload {
-  id             String    @id @default(uuid()) @db.Uuid
-  companyId      String    @map("company_id") @db.Uuid
-  uploaderId     String?   @map("uploader_id") @db.Uuid
-  filename       String
-  mimeType       String    @map("mime_type")
-  sizeBytes      Int       @map("size_bytes")
-  storageKey     String    @unique @map("storage_key")
-  sha256         String
-  isImage        Boolean   @default(false) @map("is_image")
-  width          Int?
-  height         Int?
-  thumbnailKey   String?   @map("thumbnail_key")
-  attachedToType String?   @map("attached_to_type")
-  attachedToId   String?   @map("attached_to_id") @db.Uuid
-  deletedAt      DateTime? @map("deleted_at")
-  createdAt      DateTime  @default(now()) @map("created_at")
+  id              String    @id @default(uuid()) @db.Uuid
+  companyId       String    @map("company_id") @db.Uuid
+  uploaderId      String?   @map("uploader_id") @db.Uuid
+  filename        String
+  mimeType        String    @map("mime_type")
+  sizeBytes       Int       @map("size_bytes")
+  storageKey      String    @unique @map("storage_key")
+  sha256          String
+  isImage         Boolean   @default(false) @map("is_image")
+  width           Int?
+  height          Int?
+  thumbnailKey    String?   @map("thumbnail_key")
+  attachedToType  String?   @map("attached_to_type")
+  attachedToId    String?   @map("attached_to_id") @db.Uuid
+  // True once an asset save put this upload in a FILE field; never cleared.
+  // A flagged `asset` upload that no FILE field holds is not readable by
+  // CLIENT_USER (it is not a panel attachment). See migration 0100.
+  fileFieldUpload Boolean   @default(false) @map("file_field_upload")
+  deletedAt       DateTime? @map("deleted_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
 
   // Phase 9a back-reference. Populated only when an operator sets this
   // upload as a company logo; otherwise null.

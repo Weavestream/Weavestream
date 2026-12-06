@@ -151,7 +151,8 @@ export const articleVersionSummarySchema = z.object({
   slug: z.string(),
   editorMode: articleEditorModeSchema,
   changedFields: z.array(z.string()),
-  changedBy: z.guid(),
+  /** Null for a CLIENT_USER reader: staff user ids are not served to portal users. */
+  changedBy: z.guid().nullable(),
   changedByName: z.string().nullable(),
   changeReason: z.string().nullable(),
   createdAt: z.string(),

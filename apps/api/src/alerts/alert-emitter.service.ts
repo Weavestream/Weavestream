@@ -20,7 +20,9 @@ import {
   type PersistedAuditEntry,
 } from '../audit/audit.service.js';
 import { EnvService } from '../config/env.service.js';
+import { EMAIL_FAILURE_CEILING_MULTIPLIER } from '../auth/lockout.service.js';
 import { QueuesService } from '../queues/queues.service.js';
+import { redactSetupTokenPath } from '../common/redact-setup-token.js';
 
 /**
  * Real-time alert dispatcher for `RECORD_EVENT` and `PASSWORD_EVENT`
@@ -169,8 +171,11 @@ export class AlertEmitterService
    *
    *  - `immediate` — every (already emission-coalesced or upstream-
    *    guarded) event fires.
-   *  - `login-threshold` — fires exactly when either login counter
-   *    REACHES `LOCKOUT_MAX_FAILURES`. Strict equality is deliberate:
+   *  - `login-threshold` — fires exactly when the per-IP or the per-
+   *    (IP, email) counter REACHES `LOCKOUT_MAX_FAILURES`, or the
+   *    email-wide counter REACHES its ceiling
+   *    (`LOCKOUT_MAX_FAILURES * EMAIL_FAILURE_CEILING_MULTIPLIER`).
+   *    Strict equality is deliberate:
    *    once locked, the 429 precedes `recordFailure`, so a counter
    *    passes the threshold value at most once per window — and under
    *    the isLocked race two concurrent failures get DISTINCT counts
@@ -193,7 +198,11 @@ export class AlertEmitterService
         return true;
       case 'login-threshold': {
         const counts = loginFailureCounts(entry.after);
-        return counts.ip === threshold || counts.email === threshold;
+        return (
+          counts.ip === threshold ||
+          counts.pair === threshold ||
+          counts.email === threshold * EMAIL_FAILURE_CEILING_MULTIPLIER
+        );
       }
       case 'count-threshold':
         return readNumberField(entry.after, 'failureCount') === threshold;
@@ -713,12 +722,15 @@ function readNumberField(payload: unknown, key: string): number | null {
 
 function loginFailureCounts(after: unknown): {
   ip: number | null;
+  pair: number | null;
   email: number | null;
 } {
-  if (!after || typeof after !== 'object') return { ip: null, email: null };
+  if (!after || typeof after !== 'object') return { ip: null, pair: null, email: null };
   const counts = (after as Record<string, unknown>).failureCounts;
   return {
     ip: readNumberField(counts, 'ip'),
+    // Absent on audit rows written before the pair counter existed.
+    pair: readNumberField(counts, 'pair'),
     email: readNumberField(counts, 'email'),
   };
 }
@@ -814,8 +826,15 @@ function securityDetailLines(
       if (counts.ip !== null) {
         lines.push(`Failures from this IP: ${counts.ip} within ${windowMinutes} min`);
       }
+      if (counts.pair !== null) {
+        lines.push(
+          `Failures from this IP for this email: ${counts.pair} within ${windowMinutes} min`,
+        );
+      }
       if (counts.email !== null) {
-        lines.push(`Failures for this email: ${counts.email} within ${windowMinutes} min`);
+        lines.push(
+          `Failures for this email from all clients: ${counts.email} within ${windowMinutes} min`,
+        );
       }
       break;
     }
@@ -826,7 +845,10 @@ function securityDetailLines(
       if (priority !== null) lines.push(`Rule priority: ${priority}`);
       const source = readStringField(after, 'source');
       lines.push(`Blocked at: ${source === 'web' ? 'web page layer' : 'API'}`);
-      const path = cleanLine(readStringField(after, 'path'), 300);
+      const path = cleanLine(
+        redactSetupTokenPath(readStringField(after, 'path') ?? undefined) ?? null,
+        300,
+      );
       if (path) lines.push(`Path:    ${path}`);
       break;
     }

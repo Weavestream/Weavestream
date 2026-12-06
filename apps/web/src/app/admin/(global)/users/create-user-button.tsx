@@ -18,6 +18,7 @@ import {
   Btn,
   CompanyPicker,
   Dialog,
+  ErrorBanner,
   Field,
   Icon,
   Input,
@@ -86,6 +87,11 @@ type CreateResponse = {
 
 export interface CreateUserButtonProps {
   /**
+   * Whether the viewer holds `MEMBERSHIP_MANAGE`. The API refuses a
+   * membership without it, so the attach panel is not offered.
+   */
+  canAttach: boolean;
+  /**
    * When provided the dialog opens in "invite into this company" mode:
    * the attach panel is expanded by default, the company field is
    * pre-filled, and the default global role flips to CLIENT_USER.
@@ -109,12 +115,13 @@ export interface CreateUserButtonProps {
 }
 
 export function CreateUserButton({
+  canAttach,
   defaultCompany,
   triggerLabel,
   triggerKind = 'primary',
   triggerSize = 'md',
   onCreated,
-}: CreateUserButtonProps = {}) {
+}: CreateUserButtonProps) {
   const router = useRouter();
   const toast = useToast();
   const term = useTerm();
@@ -147,7 +154,7 @@ export function CreateUserButton({
   const canSubmit =
     email.trim().length > 0 &&
     name.trim().length > 0 &&
-    (!attachOpen || !!attachCompany);
+    (!canAttach || !attachOpen || !!attachCompany);
 
   // When the caller changes the default company (e.g. navigating
   // between company pages with the dialog still mounted) reset local
@@ -183,7 +190,7 @@ export function CreateUserButton({
       body.globalAccess = globalAccess;
       body.platformCapabilities = capabilities;
     }
-    if (attachOpen && attachCompany) {
+    if (canAttach && attachOpen && attachCompany) {
       body.membership = {
         companyId: attachCompany.id,
         role: attachRole,
@@ -198,6 +205,8 @@ export function CreateUserButton({
     });
     setPending(false);
     if (!res.ok || !res.data) {
+      // A dismissed step-up prompt is the user's choice, not an error.
+      if (res.stepUpCancelled) return;
       setError(problemMessage(res.problem) ?? 'Could not create user.');
       return;
     }
@@ -373,7 +382,6 @@ export function CreateUserButton({
               label="Global role"
               htmlFor="u-role"
               help={`${capitalize(term.one)}-specific access is granted separately via memberships.`}
-              error={error ?? undefined}
             >
               <Select
                 id="u-role"
@@ -408,19 +416,24 @@ export function CreateUserButton({
               />
             )}
 
-            <AttachPanel
-              open={attachOpen}
-              onToggle={() => !lockedCompany && setAttachOpen((v) => !v)}
-              locked={lockedCompany}
-              company={attachCompany}
-              onCompany={setAttachCompany}
-              role={attachRole}
-              onRole={setAttachRole}
-              expiresAt={attachExpiresAt}
-              onExpiresAt={setAttachExpiresAt}
-              term={term.one}
-              userRole={role}
-            />
+            {canAttach ? (
+              <AttachPanel
+                open={attachOpen}
+                onToggle={() => !lockedCompany && setAttachOpen((v) => !v)}
+                locked={lockedCompany}
+                company={attachCompany}
+                onCompany={setAttachCompany}
+                role={attachRole}
+                onRole={setAttachRole}
+                expiresAt={attachExpiresAt}
+                onExpiresAt={setAttachExpiresAt}
+                term={term.one}
+                userRole={role}
+              />
+            ) : null}
+
+            {/* About the request as a whole, not any one field. */}
+            {error ? <ErrorBanner title="Couldn't create the user." detail={error} /> : null}
           </div>
         )}
       </Dialog>
