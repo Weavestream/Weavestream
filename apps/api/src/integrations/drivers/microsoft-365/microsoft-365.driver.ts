@@ -105,7 +105,7 @@ const RESOURCES: Readonly<Record<ResourceKey, StandardResourceSpec>> = {
     match: MATCH_KEYS.email,
     layoutHints: LAYOUT_HINTS.people,
     layout: STANDARD_LAYOUTS.people,
-    standardFields: [STANDARD_FIELDS.job_title, STANDARD_FIELDS.department, STANDARD_FIELDS.phone],
+    standardFields: [STANDARD_FIELDS.job_title, STANDARD_FIELDS.department, STANDARD_FIELDS.phone, STANDARD_FIELDS.entra_object_id],
   },
   groups: {
     label: 'Groups',
@@ -394,7 +394,10 @@ export class Microsoft365Driver implements IntegrationDriver {
     secretFields: [],
     oauth: MICROSOFT_365_OAUTH,
     setupGuide: MICROSOFT_365_SETUP_GUIDE,
-    resources: standardResources(RESOURCES),
+    // Users carry the Entra object id: a match by email onto a person whose
+    // stored object id differs is a conflict, never a merge.
+    resources: standardResources(RESOURCES).map((r) =>
+      r.key === 'users' ? { ...r, identityGuardField: STANDARD_FIELDS.entra_object_id.sourceField } : r),
     capabilities: {
       kind: 'pull',
       listSourceOrgs: true,

@@ -12,7 +12,7 @@ import { markdownComponents } from './markdown-components';
  * Tiptap via shared `.sd-editor` rules.
  *
  * **Never add `rehype-raw`.** react-markdown drops raw-HTML nodes by
- * default, which is the neutralization CLAUDE.md §3 requires of stored
+ * default, which is the neutralization root AGENTS.md §3 requires of stored
  * article content; enabling passthrough turns every runbook into an XSS
  * vector across the tenant boundary the client portal sits on.
  * `markdown-view.test.tsx` locks this in.

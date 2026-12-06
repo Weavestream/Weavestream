@@ -22,6 +22,8 @@ import { McpConnectionsService } from '../../mcp-oauth/mcp-connections.service.j
 import { connectionAllowed } from '../../mcp-oauth/mcp-oauth.constants.js';
 import { resolvePasswordAccessScope } from '../../passwords/password-access-policy.js';
 import { PermissionService } from '../../rbac/permission.service.js';
+import { SsoConfigService } from '../../sso/sso-config.service.js';
+import { effectiveSession } from '../session-policy.js';
 
 @Injectable()
 export class AuthGuard implements CanActivate {
@@ -36,6 +38,7 @@ export class AuthGuard implements CanActivate {
     private readonly delegations: McpDelegationService,
     private readonly mcpConnections: McpConnectionsService,
     private readonly permissions: PermissionService,
+    private readonly ssoConfig: SsoConfigService,
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -89,6 +92,12 @@ export class AuthGuard implements CanActivate {
     }
     if (!user || !user.isActive) throw new UnauthorizedException();
 
+    // SSO policy (local login off, trust in the provider's MFA), applied
+    // live so a settings change reaches sessions that already exist.
+    const state = effectiveSession(session, user, await this.ssoConfig.get());
+    // Same bare 401 as any dead session.
+    if (!state.allowed) throw new UnauthorizedException();
+
     req.user = {
       id: user.id,
       email: user.email,
@@ -96,9 +105,14 @@ export class AuthGuard implements CanActivate {
       globalAccess: user.globalAccess ?? null,
       platformCapabilities: user.platformCapabilities ?? [],
       sessionId: session.id,
+      // The real enrolment date, never a stand-in: `idpMfa` alone tells
+      // MfaEnrollmentGuard the session needs no TOTP, and the true value
+      // keeps TOTP enrolment and the delegated-credential rule working.
       mfaEnforcementCompletedAt: user.mfaEnforcementCompletedAt,
       passwordAccess: await this.passwordAccessFor(user, { fresh: false }),
-      mfaPending: session.mfaPending,
+      mfaPending: state.mfaPending,
+      authMethod: state.authMethod,
+      idpMfa: state.idpMfa,
     };
     return true;
   }
@@ -157,7 +171,7 @@ export class AuthGuard implements CanActivate {
       role: user.role,
       globalAccess: user.globalAccess ?? null,
       platformCapabilities: user.platformCapabilities ?? [],
-      // An opaque correlation handle, never a credential (CLAUDE.md §2).
+      // An opaque correlation handle, never a credential (AGENTS.md §2).
       // Nothing writes a step-up marker under it, so step-up routes refuse.
       sessionId: connection.id,
       mfaEnforcementCompletedAt: user.mfaEnforcementCompletedAt,
@@ -183,7 +197,7 @@ export class AuthGuard implements CanActivate {
    *    uses it to keep tokens out of session/MFA/password surfaces, and
    *    `CsrfGuard` uses it to skip a check that only defends cookie auth.
    *  - `sessionId` is set to the key's id. It is an opaque correlation handle
-   *    (see the CLAUDE.md §2 clarification — a Session row id is not a
+   *    (see the AGENTS.md §2 clarification — a Session row id is not a
    *    credential), so audit rows stay attributable. Nothing ever writes a
    *    step-up marker under it, so `StepUpGuard` refuses every
    *    `@RequireStepUp()` route to a token. Password reveal is NOT one of
@@ -227,7 +241,7 @@ export class AuthGuard implements CanActivate {
 
     // Bookkeeping only — a failed write must not fail an authenticated
     // request, so this is intentionally not awaited and swallows its own
-    // rejection (CLAUDE.md §6: the empty catch is explained, not silent).
+    // rejection (AGENTS.md §6: the empty catch is explained, not silent).
     void this.apiKeys.touch(key).catch(() => {
       /* lastUsedAt is advisory; losing one update is not worth a 500. */
     });

@@ -271,6 +271,47 @@ describe('SecurityService.loginActivity', () => {
     expect(out.recent[0]?.id).toBe('a1');
   });
 
+  it('counts SSO sign-ins and asks only for sign-in-purpose SSO failures', async () => {
+    const now = new Date('2026-04-29T12:00:00Z');
+    const { service, prisma } = makeService({
+      auditRows: [
+        {
+          id: 's1',
+          action: 'auth.sso.login.success',
+          ip: '5.6.7.8',
+          userAgent: 'Edge',
+          createdAt: now,
+          actorId: 'u1',
+          actor: { id: 'u1', name: 'Alice', email: 'alice@example.com' },
+          after: { issuerHost: 'login.microsoftonline.com' },
+        },
+        {
+          id: 's2',
+          action: 'auth.sso.login.failure',
+          ip: '5.6.7.8',
+          userAgent: 'Edge',
+          createdAt: now,
+          actorId: null,
+          actor: null,
+          after: { reason: 'no_account', purpose: 'login' },
+        },
+      ],
+    });
+
+    const out = await service.loginActivity(24);
+
+    expect(out.counts).toEqual({ success: 1, failure: 1, mfaFailure: 0 });
+    expect(out.byEmail).toEqual([
+      expect.objectContaining({ identifier: 'alice@example.com', success: 1, failure: 0 }),
+    ]);
+    const where = (prisma.auditLog as { findMany: jest.Mock }).findMany.mock.calls[0][0].where;
+    expect(where.OR).toContainEqual({
+      action: 'auth.sso.login.failure',
+      after: { path: ['purpose'], equals: 'login' },
+    });
+    expect(where.OR[0].action.in).toContain('auth.sso.login.success');
+  });
+
   it('clamps the window to the [1, 168] hour range', async () => {
     const { service } = makeService({});
     const out = await service.loginActivity(99999);

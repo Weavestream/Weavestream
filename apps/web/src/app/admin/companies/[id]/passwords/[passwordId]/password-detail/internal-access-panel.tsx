@@ -8,7 +8,7 @@ import type {
   PasswordDetail,
 } from '@weavestream/shared';
 import { apiFetch } from '../../../../../../../lib/api';
-import { Btn, Dialog, Icon, Panel, Tag } from '../../../../../../../components/ui';
+import { Btn, Dialog, Icon, Panel, RadioOption, Tag } from '../../../../../../../components/ui';
 import {
   accessSourceLabel,
   accessUserIds,
@@ -200,14 +200,25 @@ export function InternalAccessDialog({
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <label style={checkboxLabel}>
-          <input type="radio" checked={!restricted} onChange={() => setRestricted(false)} />
-          {UNRESTRICTED_COPY[passwordAccessMode].option}
-        </label>
-        <label style={checkboxLabel}>
-          <input type="radio" checked={restricted} onChange={() => setRestricted(true)} />
-          Restrict to selected internal users
-        </label>
+        <fieldset
+          aria-label="Who can access this password"
+          style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: 0, padding: 0, border: 0 }}
+        >
+          <RadioOption
+            dense
+            name="internal-access-mode"
+            checked={!restricted}
+            onChange={() => setRestricted(false)}
+            label={UNRESTRICTED_COPY[passwordAccessMode].option}
+          />
+          <RadioOption
+            dense
+            name="internal-access-mode"
+            checked={restricted}
+            onChange={() => setRestricted(true)}
+            label="Restrict to selected internal users"
+          />
+        </fieldset>
 
         {restricted && (
           <InternalUserChecklist
@@ -254,11 +265,3 @@ export function InternalAccessDialog({
     </Dialog>
   );
 }
-
-const checkboxLabel = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 6,
-  fontSize: 13,
-  color: 'var(--text)',
-} as const;

@@ -161,7 +161,7 @@
  * react-markdown's default elements carry no classNames, and mirroring
  * the desktop's editor.css approach keeps this one block instead of a
  * components map that re-styles every tag.
- * Tokens only — no literal hexes (CLAUDE.md). */
+ * Tokens only — no literal hexes (AGENTS.md). */
 @layer components {
   .m-prose {
     font-size: var(--fs-body);

@@ -33,7 +33,7 @@ import { VAULT_REVEAL_KEY } from '../vault-reveal.decorator.js';
  * only ever says no to account-management paths.
  *
  * Runs after `AuthGuard` (which establishes `req.user`) and keys solely off the
- * server-derived principal, never off a client-supplied header (CLAUDE.md §1).
+ * server-derived principal, never off a client-supplied header (AGENTS.md §1).
  */
 const DENIED_PREFIXES = [
   // No trailing slash: `normalizePath` strips one, so '/auth/' would miss a

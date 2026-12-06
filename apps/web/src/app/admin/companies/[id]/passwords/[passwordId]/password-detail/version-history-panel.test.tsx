@@ -31,6 +31,9 @@ jest.mock('../../../../../../../components/ui', () => ({
       {children}
     </section>
   ),
+  TextAction: jest.requireActual<typeof import('../../../../../../../components/ui/text-action')>(
+    '../../../../../../../components/ui/text-action',
+  ).TextAction,
   useToast: () => toast,
 }));
 

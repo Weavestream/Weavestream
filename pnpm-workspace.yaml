@@ -116,6 +116,42 @@ overrides:
   # (pinojs/thread-stream#213). Drop once pino's lockfile entry resolves
   # >=4.1.0 on its own. Pinned exactly, for the same reason as postcss.
   thread-stream: 4.2.0
+  # 2026-12-02 transitive advisories. Both are scope limiters like nanoid
+  # above: every parent's range admits the fix, and the override moves
+  # that one package and nothing else. Pinned exactly, for the same
+  # reason as postcss above.
+  # GHSA-ghv9-86vm-4v8m (critical): command injection when spawning batch
+  # files on Windows. Via the MCP SDK (^7.0.5) in the api and mcp apps,
+  # and argon2's cross-env (^7.0.6). The 7.1 behaviour changes are
+  # Windows-only. Drop once the lockfile resolves >=7.1.0 on its own.
+  cross-spawn: 7.1.2
+  # GHSA-37g9-w4hg-h9qr (high): memory exhaustion via unbounded automatic
+  # pong replies. Via happy-dom (^8.21.0) under @tiptap/html in apps/web,
+  # and jsdom in tests. Drop once the lockfile resolves >=8.23.0 on its
+  # own.
+  ws: 8.23.1
+  # 2026-12-02 moderate and low advisories. All four are scope limiters
+  # like nanoid above, each set to the newest patch of the minor line we
+  # already resolve. Drop each one once its parent's lockfile entry
+  # resolves the patched version on its own.
+  # GHSA-4m76-xfj5-7975, GHSA-h7mg-cq63-vhpq, GHSA-46wx-v44x-9hh2,
+  # GHSA-4h7h-rv7c-7m2v (moderate) and GHSA-3gg2-335m-rxc6 (low): mount,
+  # router, csrf, form validator and css helper bypasses (fixed in
+  # 4.13.16). Via the MCP SDK (^4.11.4) and @hono/node-server (peer ^4).
+  hono: 4.13.23
+  # GHSA-jpvv-r467-5p4w (backslash read as a path separator) and
+  # GHSA-qv5m-9pm6-hqp3 (ECONNRESET during a WebSocket upgrade crashes the
+  # process), both moderate, fixed in 2.1.6. Via the MCP SDK (^2.0.5).
+  "@hono/node-server": 2.1.11
+  # GHSA-f86p-h4j2-7qgj and GHSA-9wx9-5pv9-3349 (moderate): code and
+  # script injection in serialized output, fixed in 1.6.11. Via
+  # @tanstack/router-core (^1.6.7) in apps/mobile, which renders on the
+  # client only.
+  seroval: 1.6.12
+  # GHSA-6pq8-jhm2-2vcw (moderate): `stringify` with arrayFormat 'comma'
+  # throws on hostile array elements, fixed in 6.16.1. Via express 5
+  # (^6.14.0) under Nest and the MCP SDK.
+  qs: 6.16.2
 
 supportedArchitectures:
   os:

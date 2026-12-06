@@ -35,6 +35,9 @@ export const STANDARD_FIELDS = {
   phone: { sourceField: 'phone', label: 'Phone', fieldType: 'PHONE', fieldHints: ['phone', 'phone_number', 'work_phone'] },
   description: { sourceField: 'description', label: 'Description', fieldType: 'TEXTAREA', fieldHints: ['description'] },
   primary_domain: { sourceField: 'primary_domain', label: 'Primary domain', fieldType: 'TEXT', fieldHints: ['primary_domain', 'domain'] },
+  /** The person's Microsoft Entra object id: one directory account, whichever source reports it. */
+  entra_object_id: { sourceField: 'entra_object_id', label: 'Entra object ID', fieldType: 'TEXT', fieldHints: ['entra_object_id', 'object_id', 'azure_object_id', 'entra_id'] },
+  timezone: { sourceField: 'timezone', label: 'Time zone', fieldType: 'TEXT', fieldHints: ['timezone', 'time_zone'] },
 } as const satisfies Record<string, StandardField>;
 
 /** The key records are matched on; `fieldHints` pre-select the layout field. */
@@ -50,6 +53,7 @@ export const MATCH_KEYS = {
   serialNumber: { field: 'serialNumber', label: 'Serial number', type: 'TEXT', fieldHints: ['serial_number', 'serial', 'serialnumber', 'serial_no', 'service_tag'] },
   email: { field: 'email', label: 'Email', type: 'EMAIL', fieldHints: ['email', 'primary_email', 'e_mail', 'mail', 'upn'] },
   groupEmail: { field: 'email', label: 'Email', type: 'EMAIL', fieldHints: ['email', 'group_email', 'address'] },
+  haloSiteId: { field: 'halo_site_id', label: 'Halo site ID', type: 'TEXT', fieldHints: ['halo_site_id', 'site_id'] },
 } as const satisfies Record<string, StandardMatchKey>;
 
 /** Layout hints per kind of record; hint order wins, so keep shared kinds identical. */
@@ -58,6 +62,7 @@ export const LAYOUT_HINTS = {
   phones: ['phones', 'mobile', 'mobile_devices', 'tablets'],
   people: ['people', 'contacts', 'users', 'staff', 'employees'],
   distributionLists: ['distribution_lists', 'distribution', 'groups', 'mailing_lists'],
+  sites: ['sites', 'locations', 'offices'],
 } as const satisfies Record<string, readonly string[]>;
 
 /** "Create a new layout" defaults for the shared kinds. */
@@ -65,6 +70,7 @@ export const STANDARD_LAYOUTS = {
   people: { name: 'People', slug: 'people', icon: 'person', color: 'blue' },
   distributionLists: { name: 'Distribution Lists', slug: 'distribution_lists', icon: 'users', color: 'teal' },
   phones: { name: 'Phones', slug: 'phones', icon: 'box', color: 'violet' },
+  sites: { name: 'Sites', slug: 'sites', icon: 'building', color: 'amber' },
 } as const satisfies Record<string, RecommendedDestination['layout']>;
 
 export interface StandardResourceSpec {

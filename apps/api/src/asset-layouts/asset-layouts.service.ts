@@ -98,7 +98,7 @@ export class AssetLayoutsService {
    * `AssetsService` already role-filters field *values*; without the
    * matching filter here the layout endpoints leak internal field
    * metadata (names/slugs of operator-only fields) to client users.
-   * The filter is applied in the Prisma relation `WHERE` (CLAUDE.md §1 —
+   * The filter is applied in the Prisma relation `WHERE` (AGENTS.md §1 —
    * authorization at the query layer); `serialize` repeats it as
    * defense-in-depth only.
    */

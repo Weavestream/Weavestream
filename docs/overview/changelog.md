@@ -15,16 +15,79 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Added
 
+- **Integrations can sync once a day at a set time.** The sync schedule picker has a new **Daily at a set time (UTC)** option, so you can spread integrations across the night.
+
+### Fixed
+
+- **Concurrent integration syncs no longer exhaust the worker's database connections.** On small hosts, syncs that started together failed with "The native target write failed."
+- **Integration sync schedules now run in UTC on every host,** as the schedule picker shows.
+
+### Security
+
+- **User managers can no longer act on accounts with more authority than their own.** Without super admin rights, they can no longer re-issue an invite, reset MFA, edit, deactivate, or revoke sessions or keys for an account with a higher role, more capabilities or more global access, and they can grant only what they hold. Re-issuing an invite asks for step-up, accepting an invite signs out the user's other sessions, and the last active super admin cannot be demoted or deactivated. Adding company members in bulk needs the same permission as adding one. Client users can no longer read a company's member list, and their memberships are always read-only: an upgrade migration sets old full-access client memberships to read-only. Setup links are redacted from logs and error responses.
+- **The boot error no longer prints generated encryption keys.** When a required key such as `JWT_SIGNING_KEY` is missing, the API and worker now name the missing keys and say how to generate them with `openssl rand -base64 32` or `scripts/keygen.sh`. Before, the error held freshly generated keys, which container platforms copy to shared log stores, and a crash loop wrote a new key on every restart. Generate keys on the host and add them to `.env`.
+
+## [1.15.0] - 2026-12-02
+
+### Added
+
+- **HaloPSA integration.** A one-way sync from HaloPSA brings in clients as companies, their sites, and their users as people. Users join the shared People layout by email, so one person stays a single record across Microsoft 365, HaloPSA and your other integrations. It adds company match suggestions you confirm before a company is created, an opt-in company profile fill that never overwrites a hand-edited field, and an "Open in Weavestream" link from a Halo record that is checked against the signed-in user's access. See [HaloPSA](/integrations/halopsa/).
+- **Google Workspace single sign-on guide.** [Set up Google Workspace single sign-on](/guides/sso-google-workspace/) walks through the Google Cloud and Weavestream settings step by step.
+- **The audit log says why a single sign-on token was refused.** An `auth.sso.login.failure` entry with the reason `invalid_token` now also has a `detail` code, such as `issuer`, `audience` or `signature`. It never holds values from the token.
+
+### Changed
+
+- **Organization mappings follow company access.** An operator with **Configure integrations** but access to only some companies now sees only the mappings of those companies, and changes or deletes only those of companies where they have full access. Listing a source's organizations needs access to every company, and adding a mapping needs full access to every company (no read-only membership).
+- **The New integration dialog lists drivers by name.** The first available driver by name is selected when the dialog opens.
+- **Microsoft 365 users can carry the Entra object ID.** Map it in the People layout to guard matches by email: a person whose stored Entra object ID differs is reported as an identity conflict and is not written.
+
+### Fixed
+
+- **The single sign-on setup checklist no longer asks every provider for `auth_time`.** It is needed only when you trust the provider's multi-factor sign-in, and Google does not send it. The checklist also says to limit the application to your own organization.
+
+### Security
+
+- **cross-spawn is updated to 7.1.2 and ws to 8.23.1.** This fixes GHSA-ghv9-86vm-4v8m (command injection when spawning batch files) and GHSA-37g9-w4hg-h9qr (memory exhaustion through automatic pong replies). The cross-spawn advisory applies only on Windows, and Weavestream runs on Linux. ws comes in through the article HTML renderer, which opens no WebSocket connections.
+- **hono, @hono/node-server, seroval and qs are updated to their latest patch releases.** This clears the remaining moderate and low audit advisories: path, middleware and validation bypasses in hono 4.13.23 and @hono/node-server 2.1.11 (both used by the MCP SDK), serialization injection in seroval 1.6.12 (used by the mobile app's router), and a `stringify` crash in qs 6.16.2 (used by Express). `pnpm audit --prod` now reports no known vulnerabilities.
+
+### Upgrade notes
+
+- Migration `0099_integration_mapping_profile_fill` applies automatically. It only adds two columns with defaults to integration company mappings, so nothing changes at deploy: company profile fill stays off for every mapping until you turn it on.
+- An operator with **Configure integrations** who can reach only some companies now sees and changes fewer organization mappings than before. Give that operator access to every company if they need to manage all mappings.
+
+## [1.14.0] - 2026-11-29
+
+### Added
+
 - **Restore a single field from password history.** Next to the captured name, username and URL, **Restore this username** (or URL or name) brings back one field without touching the password. Restoring adds a new version and keeps the current one in history.
+- **Asset version history.** Every change to an asset is now kept as a version, with who changed it, when, and what the changed fields were before. Open an asset and use the **Version history** panel to compare versions and restore a single field or a whole version. Restoring never overwrites history: it adds a new version. Assets that already existed start their history the first time they are edited. At most 500 versions are kept per asset, an operator can prune older ones with the `prune-asset-versions` CLI command, and users with the asset purge permission can erase a value from history. See [Asset Management](/features/assets/#version-history).
+- **Single sign-on with OpenID Connect (Microsoft Entra ID first).** Set `SSO_OIDC_ISSUER`, `SSO_OIDC_CLIENT_ID` and `SSO_OIDC_CLIENT_SECRET` to let people sign in with your identity provider. It is off unless configured, password and TOTP sign-in keep working, and `SSO_LOCAL_LOGIN=false` limits password sign-in to super admins. First sign-ins can link to an existing user by email or create an Operator with no access. See [Single sign-on (OIDC)](/security/authentication/#single-sign-on-oidc). Under **My account → Security → Single sign-on** a signed-in user can link or unlink their own provider account (a fresh confirmation is required); this is how super admins link, since they are never matched by email. An operator can remove a user's links and revoke their access with the `sso-unlink` CLI command, and SSO sign-ins count in the **Security Center**.
+- **Set up single sign-on from the settings page.** **Admin → Settings → Single sign-on** configures sign-in with Microsoft Entra ID (or another OpenID Connect provider) with no environment variables: issuer, client ID, a write-only client secret, account rules, a **Test connection** button and the callback URL to register. Pick **Microsoft Entra ID** and enter only the tenant ID, or **Other OpenID Connect provider** and enter its issuer URL. The fields show only while **Enable single sign-on** is ticked. If `SSO_OIDC_ISSUER` is set in the environment, the environment still wins and the tab is read-only. Turning off password sign-in is refused until a super admin has linked their account. See [Workspace Settings](/configuration/workspace-settings/#single-sign-on) and [Set up Microsoft Entra single sign-on](/guides/sso-microsoft-entra/).
 
 ### Changed
 
 - **Password history shows the name, username and URL of every version.** Earlier usernames can be read straight from the list, and the fields that changed are highlighted. Notes, passwords and TOTP secrets stay encrypted and are only shown through **Reveal**. Client-portal users still see only the history metadata (who changed which fields, and when), never these captured values.
+- **Option cards look the same everywhere.** The platform capabilities picker in the create and edit user dialogs, **Include passwords (plaintext)** in the export wizard, and the internal access choice on a password use the shared option cards. The export option no longer turns the card red; its warning text turns red while it is selected. Arrow keys now move between the two internal access choices.
 
 ### Fixed
 
+- **A user can be moved off the Operator role again.** Changing an Operator to Super admin or any other role failed with "globalAccess and platformCapabilities are only valid for OPERATOR users", and the role stayed Operator. ([#131](https://github.com/Weavestream/Weavestream/issues/131))
+- **Integration assets now take their title from the layout's primary field.** A sync named the asset with the integration's own label (for NinjaOne the device's system name, which Windows cuts to 15 characters) and set it back on every run, even when the primary field held a different value. The title now follows the primary field, as it does when you edit an asset, and the integration's label is used only while the primary field is empty, holds no plain text or number, or is hidden from clients (so a sync never copies a private value into the name client users see). Assets adopted from an existing asset keep their name. On the first sync after upgrading, assets whose title differs from their primary field are renamed once and get a version entry. ([#132](https://github.com/Weavestream/Weavestream/issues/132))
 - **Saving a password no longer lists notes as changed every time.** A field is flagged as changed only when its value differs, so unchanged notes, password or TOTP no longer create a change entry. So that saving can never confirm a guessed secret, a re-sent password or TOTP secret still counts as changed on credentials that require a reason to view, and for API keys and MCP connections without reveal access. Versions saved before this release keep the change markers they were recorded with.
 - **Changing a password's name, username or URL now updates its strength score.** The score checks whether the password contains those values, so it went stale when only they changed.
+- **Single sign-on Test connection no longer reports Connected when the provider's token address redirects.** Sign-in does not follow that redirect, so it failed after the test had passed. The test now fails and says why. When the issuer name does not resolve, the test now says the issuer could not be reached, not that the address is not allowed.
+- **Outbound requests time out while the server name is still being looked up.** The time limit on requests to integrations, AI providers and single sign-on providers now starts before the DNS lookup, so a slow DNS server can no longer keep a sync, a sign-in or a connection test waiting past the limit.
+
+### Security
+
+- **New sign-in password hashes use the standard Argon2 parameter order.** The `argon2` library is updated from 0.45.1 to 0.45.2, which npm marks as the fix for a hash-encoding bug. Version 0.45.1 wrote the cost settings as `m=…,p=…,t=…` instead of the order the Argon2 hash format requires (`m=…,t=…,p=…`). The hash itself was never wrong, so every existing password keeps working and nobody needs to reset or sign in again.
+- **Next.js is updated to 16.4.6.** This fixes seven advisories published for 16.4.3: GHSA-pc58-hwjq-p385, GHSA-7qx7-33qx-rqx2, GHSA-f3mh-rxg3-f5g2, GHSA-rhh4-g77r-r9qj, GHSA-vvgp-ww4w-46vf, GHSA-vc7v-qv4w-wrv8 and GHSA-mfr8-8qww-v76h. Two can apply to a self-hosted install: the `/api` proxy forwards upstream responses (GHSA-pc58, response desync behind some HTTP/1.1 proxies), and the image optimizer is used (GHSA-7qx7, SVG accepted while disabled). The other five cover Edge runtime route handlers and `use cache`, which Weavestream does not use.
+- **Error responses and their log lines no longer include the query string.** When a check such as the rate limit or CSRF protection refused a request before it reached its handler, the error body's `instance` field and the log line held the full URL. For a single sign-on callback, that URL carries the authorization code and state. Both now hold only the path, as the access log already did.
+
+### Upgrade notes
+
+- Migrations `0096_sso_identities`, `0097_sso_settings` and `0098_asset_versions` apply automatically. They only add tables and columns, and nothing changes at deploy: single sign-on stays off until you configure it, and asset history starts on each asset's next edit.
+- On the first integration sync after upgrading, assets whose title differs from their layout's primary field are renamed once, and each rename adds a version entry.
 
 ## [1.13.2] - 2026-11-16
 

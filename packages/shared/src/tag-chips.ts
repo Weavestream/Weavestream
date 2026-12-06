@@ -3,7 +3,7 @@
  * the wire-format serializers both apps use on save.
  *
  * Promoted out of `apps/web/src/components/tags/tags-input.tsx` in
- * Phase 2c so the mobile TAGS field editor can share them (CLAUDE.md:
+ * Phase 2c so the mobile TAGS field editor can share them (AGENTS.md:
  * shared logic lives here, never copied across app boundaries). The
  * React input components stay per-app; only the pure shapes/mappers
  * are shared.

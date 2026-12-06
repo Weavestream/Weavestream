@@ -1,4 +1,4 @@
-import { NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { HttpException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import {
   CURRENT_PASSWORD_INVALID_CODE,
   isCurrentPasswordInvalidProblem,
@@ -23,7 +23,11 @@ import { ProblemExceptionFilter } from './problem-exception.filter.js';
  * branch on — rather than by reading `body.code` directly.
  */
 
-function captureBody(exception: unknown): Record<string, unknown> {
+function captureBody(
+  exception: unknown,
+  originalUrl = '/api/v1/me/change-password',
+  logger: { error: jest.Mock; warn: jest.Mock } = { error: jest.fn(), warn: jest.fn() },
+): Record<string, unknown> {
   let body: Record<string, unknown> | undefined;
   const res = {
     status: jest.fn(),
@@ -32,13 +36,11 @@ function captureBody(exception: unknown): Record<string, unknown> {
       body = payload;
     },
   };
-  const req = { originalUrl: '/api/v1/me/change-password', method: 'POST', id: 'req-1' };
+  const req = { originalUrl, method: 'POST', id: 'req-1' };
   const host = {
     switchToHttp: () => ({ getResponse: () => res, getRequest: () => req }),
   } as never;
-  const logger = { error: jest.fn(), warn: jest.fn() } as never;
-
-  new ProblemExceptionFilter(logger).catch(exception, host);
+  new ProblemExceptionFilter(logger as never).catch(exception, host);
   if (!body) throw new Error('filter did not write a body');
   return body;
 }
@@ -133,6 +135,37 @@ describe('ProblemExceptionFilter: a setup token never reaches a log or the body'
       '/api/v1/companies/abc?limit=5',
     );
     expect(body.detail).toBe('Cannot GET /api/v1/companies/abc');
-    expect(body.instance).toBe('/api/v1/companies/abc?limit=5');
+    // The query string is dropped for every path (see the suite below).
+    expect(body.instance).toBe('/api/v1/companies/abc');
+  });
+});
+
+describe('ProblemExceptionFilter — query strings', () => {
+  it('keeps the query string (an SSO code and state) out of the body and the log', () => {
+    const logger = { error: jest.fn(), warn: jest.fn() };
+    const body = captureBody(
+      new HttpException('Too Many Requests', 429),
+      '/api/v1/auth/sso/callback?code=secret-code&state=secret-state',
+      logger,
+    );
+    expect(body.instance).toBe('/api/v1/auth/sso/callback');
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret-');
+  });
+
+  it("keeps it out of Nest's unmatched-route 404, which quotes the whole URL", () => {
+    const logger = { error: jest.fn(), warn: jest.fn() };
+    const url = '/api/v1/auth/sso/callbak?code=secret-code&state=secret-state';
+    // What Nest throws for a route nothing matches (RoutesResolver).
+    const body = captureBody(new NotFoundException(`Cannot POST ${url}`), url, logger);
+    expect(body.detail).toBe('Cannot POST /api/v1/auth/sso/callbak');
+    expect(body.instance).toBe('/api/v1/auth/sso/callbak');
+    expect(JSON.stringify(body)).not.toContain('secret-');
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret-');
+  });
+
+  it('keeps it out of string extension members too', () => {
+    const url = '/api/v1/x?token=secret-value';
+    const body = captureBody(new NotFoundException({ message: 'nope', hint: `see ${url}` }), url);
+    expect(body.hint).toBe('see /api/v1/x');
   });
 });

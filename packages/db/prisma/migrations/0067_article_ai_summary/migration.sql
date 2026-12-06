@@ -40,7 +40,7 @@
 -- ai_settings gains `auto_summaries`, DEFAULT FALSE deliberately:
 -- auto-summarization is a new data-class egress (article content to the
 -- configured endpoint, proactively) and must be an explicit opt-in even
--- on installs that already enabled AI chat (CLAUDE.md §7).
+-- on installs that already enabled AI chat (AGENTS.md §7).
 
 ALTER TABLE "articles"
   ADD COLUMN "derived_excerpt" TEXT,

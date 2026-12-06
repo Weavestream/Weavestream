@@ -25,7 +25,7 @@ The Weavestream Level driver is **read-only**. One integration is one Level acco
 |---|---|---|
 | **Devices** | Workstations, Computers, Servers, Devices, Configurations or Laptops (or a new **Devices** layout) | Serial number |
 
-The asset name is the Level nickname, or the hostname when there is none. These **layout fields** are filled when you map them in **Map layouts**:
+The asset name follows the layout's primary field (see [Asset names](/integrations/#core-sync-behaviours)). While the primary field is empty, not plain text or a number, or hidden from clients, the name is the Level nickname, or the hostname when there is none. These **layout fields** are filled when you map them in **Map layouts**:
 
 | Layout field | Value | Example |
 |---|---|---|
@@ -113,7 +113,7 @@ On sync, a device whose serial number equals **exactly one** unlinked asset you 
 
 When none of your own assets match, a device also links to **exactly one** asset another integration already syncs with the same serial number (for example the laptop from Microsoft Intune). Level RMM is first in the default priority order, so its values fill that asset's standard fields; the other integration lists any value that differs under **Differences**. See [Several integrations on one asset](/integrations/#several-integrations-on-one-asset).
 
-An adopted asset keeps the name you gave it. Assets that Level created follow the Level name.
+An adopted asset keeps the name you gave it. Assets that Level created follow the layout's primary field, and the Level name only while that field is empty, not plain text or a number, or hidden from clients.
 
 ## Troubleshooting
 

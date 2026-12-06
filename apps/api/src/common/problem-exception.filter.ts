@@ -8,6 +8,7 @@ import {
 import type { Request, Response } from 'express';
 import { Logger } from 'nestjs-pino';
 import { redactSetupTokenPath, redactSetupTokenText } from './redact-setup-token.js';
+import { pathOnly } from './redact-url.js';
 
 /**
  * RFC 7807 Problem Details body.
@@ -42,11 +43,29 @@ const STATUS_TITLES: Record<number, string> = {
   500: 'Internal Server Error',
 };
 
+/**
+ * `text` with every copy of the request target replaced by its redacted
+ * path. Nest's own 404 for an unmatched route reads "Cannot GET <target>"
+ * with the query string, which can carry an OAuth or single sign-on code.
+ * Runs after the setup-token redaction, which is not idempotent.
+ */
+function withRequestPath(
+  text: string,
+  target: string | undefined,
+  path: string | undefined,
+): string {
+  return target && path !== undefined && target !== path ? text.split(target).join(path) : text;
+}
+
 /** String members (`title`, `hint`, ...) of the extension payload, redacted. */
-function redactExtensions(ext: Record<string, unknown>): Record<string, unknown> {
+function redactExtensions(
+  ext: Record<string, unknown>,
+  target: string | undefined,
+  path: string | undefined,
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(ext)) {
-    out[k] = typeof v === 'string' ? redactSetupTokenText(v) : v;
+    out[k] = typeof v === 'string' ? withRequestPath(redactSetupTokenText(v), target, path) : v;
   }
   return out;
 }
@@ -59,8 +78,11 @@ export class ProblemExceptionFilter implements ExceptionFilter {
     const ctx = host.switchToHttp();
     const res = ctx.getResponse<Response>();
     const req = ctx.getRequest<Request>();
-    // Never log or echo a setup token that travelled in the path.
-    const safePath = redactSetupTokenPath(req.originalUrl);
+    // Never the query string, in the log or the body: an OAuth or single
+    // sign-on callback carries the authorization code and state there, and
+    // a guard (throttle, CSRF) can reject it before its handler runs. And
+    // never a setup token that travelled in the path.
+    const path = redactSetupTokenPath(pathOnly(req.originalUrl));
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let detail: string | undefined;
@@ -92,26 +114,29 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       }
     }
 
-    // Nest's own 404 for an unmatched route reads "Cannot GET <path>", and a
-    // service may quote a path in a message: run every free-text member
-    // through the same redaction as `instance`, so a setup token in a path
-    // cannot come back in the body or the log.
-    detail = redactSetupTokenText(detail);
-    extensions = redactExtensions(extensions);
+    // Nest's own 404 for an unmatched route reads "Cannot GET <target>", and
+    // a service may quote a path in a message: run every free-text member
+    // through the same redaction as `instance`, so neither the query string
+    // nor a setup token in a path can come back in the body or the log.
+    detail =
+      detail === undefined
+        ? undefined
+        : withRequestPath(redactSetupTokenText(detail), req.originalUrl, path);
+    extensions = redactExtensions(extensions, req.originalUrl, path);
 
     // For client-sensitive statuses, avoid leaking server internals.
     if (status === 500) {
       detail = undefined;
       extensions = {};
       this.logger.error(
-        { err: exception, path: safePath, method: req.method, requestId: req.id },
+        { err: exception, path, method: req.method, requestId: req.id },
         'Unhandled exception',
       );
     } else if (status >= 400) {
       this.logger.warn(
         {
           status,
-          path: safePath,
+          path,
           method: req.method,
           requestId: req.id,
           detail,
@@ -126,7 +151,7 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       title: STATUS_TITLES[status] ?? 'Error',
       status,
       ...(detail ? { detail } : {}),
-      instance: safePath,
+      instance: path,
       ...extensions,
     };
 

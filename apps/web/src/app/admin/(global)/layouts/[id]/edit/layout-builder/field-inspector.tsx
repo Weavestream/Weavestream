@@ -169,7 +169,21 @@ export function FieldInspector({
         <ToggleRow
           label="Visible to clients"
           value={field.visibleToClients}
-          onChange={(v) => onChange({ visibleToClients: v })}
+          onChange={(v) => {
+            // Visibility applies to a field's whole version history, so
+            // showing a saved field also publishes the values it held
+            // while hidden, for every company that uses this layout.
+            if (
+              v &&
+              isPersisted &&
+              !window.confirm(
+                `Show "${field.name || 'this field'}" to clients?\n\nClient users will also see every earlier value of this field in asset history, including values saved while it was hidden, for every company that uses this layout. Redact that history first if those values must stay private.`,
+              )
+            ) {
+              return;
+            }
+            onChange({ visibleToClients: v });
+          }}
           disabled={readOnly}
         />
         <ToggleRow

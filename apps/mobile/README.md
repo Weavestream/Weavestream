@@ -3,7 +3,7 @@
 The dedicated field-technician PWA, served same-origin at `/m` by the
 Next.js container. Vite + React 19 + TanStack Router/Query, static
 bundle by construction (a future Capacitor build is a packaging step,
-not a port). Product rules live in the repo-root `CLAUDE.md`; the build
+not a port). Product rules live in the repo-root `AGENTS.md`; the build
 history in `Build_Plan/Mobile/mobile-pwa-build-plan.md`.
 
 ## Persistence doctrine (read this before caching anything)

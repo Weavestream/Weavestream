@@ -8,7 +8,7 @@
 
   This is codegen from compile-time enums, NOT per-request string
   substitution into HTML — that would be constructing server-rendered
-  HTML from request-derived data, which CLAUDE.md §3 prohibits. It also
+  HTML from request-derived data, which AGENTS.md §3 prohibits. It also
   can't be done with an inline script: the `/m` CSP is `script-src 'self'`
   with no 'unsafe-inline'. And it can't be done from the app bundle,
   because module scripts are deferred and first paint would flash the

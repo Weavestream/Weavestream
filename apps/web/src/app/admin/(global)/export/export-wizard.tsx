@@ -12,6 +12,7 @@ import { FormattedRelative } from '../../../../lib/timezone-context';
 import { ensureStepUp } from '../../../../lib/step-up';
 import {
   Btn,
+  CheckboxOption,
   Field,
   Icon,
   Input,
@@ -334,35 +335,17 @@ function VaultArchiveWizard() {
           />
         </Field>
 
-        <label
-          style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 10,
-            cursor: 'pointer',
-            fontSize: 13,
-            padding: '10px 12px',
-            border: '1px solid var(--line)',
-            borderRadius: 6,
-            background: includePasswords ? 'var(--danger-soft)' : 'var(--panel-2)',
-            transition: 'background 120ms',
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={includePasswords}
-            onChange={(e) => setIncludePasswords(e.target.checked)}
-            style={{ marginTop: 2 }}
-          />
-          <span>
-            <strong>Include passwords (plaintext)</strong>
-            <br />
-            <span style={{ color: 'var(--text-2)' }}>
+        <CheckboxOption
+          checked={includePasswords}
+          onChange={setIncludePasswords}
+          label="Include passwords (plaintext)"
+          hint={
+            <span style={{ color: includePasswords ? 'var(--danger)' : undefined }}>
               Password values, notes, and TOTP secrets will appear in clear text.
               Handle the PDF with extreme care.
             </span>
-          </span>
-        </label>
+          }
+        />
 
         <Field
           label="PDF password (optional)"

@@ -11,6 +11,7 @@ const push = jest.fn();
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push, refresh: jest.fn() }) }));
 jest.mock('../../../lib/api', () => ({ apiFetch: (...a: unknown[]) => apiFetch(...a) }));
 jest.mock('@weavestream/shared/browser', () => ({
+  ...jest.requireActual('@weavestream/shared/browser'),
   copyToClipboard: (...a: unknown[]) => copyToClipboard(...a),
 }));
 jest.mock('../../../components/ui', () => ({
@@ -189,6 +190,17 @@ describe('MfaSetupClient', () => {
       'Clipboard unavailable — copy it manually.',
       'warn',
     );
+  });
+
+  it('shows the server\'s reason when enrolment cannot start', async () => {
+    apiFetch.mockImplementation(async () => ({
+      ok: false,
+      status: 403,
+      data: null,
+      problem: { title: 'Forbidden', detail: 'Sign in again to set up two-factor authentication.' },
+    }));
+    render(<MfaSetupClient />);
+    expect(await screen.findByText(/Sign in again to set up two-factor authentication/)).toBeInTheDocument();
   });
 
   it('goes straight home when no codes are returned', async () => {

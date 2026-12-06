@@ -15,6 +15,7 @@ import {
   Btn,
   DataTable,
   Dialog,
+  ErrorBanner,
   Icon,
   MobileCardRow,
   Tag,
@@ -346,6 +347,8 @@ function RunDetailDialog({
             )}
           </section>
 
+          <IdentityConflictBanner results={companyResults} />
+
           {variant === 'records' && (
             <section>
               <h4 style={subHeader}>Per-company results</h4>
@@ -417,6 +420,26 @@ function RunDetailDialog({
   );
 }
 
+/** Two directory accounts behind one email need a person to look: said first, not only in the list. */
+function IdentityConflictBanner({ results }: { results: IntegrationSyncRunCompanyResultDto[] }) {
+  const hit = results
+    .map((r) => ({
+      company: r.companyName ?? r.companyId.slice(0, 8),
+      count: Array.isArray(r.conflicts)
+        ? (r.conflicts as SyncRunConflict[]).filter((c) => c.kind === 'identity_conflict').length
+        : 0,
+    }))
+    .filter((r) => r.count > 0);
+  const total = hit.reduce((sum, r) => sum + r.count, 0);
+  if (total === 0) return null;
+  return (
+    <ErrorBanner title={`${total} identity ${total === 1 ? 'conflict' : 'conflicts'}`}>
+      The email is the same but the Entra object id differs, so nothing was written for{' '}
+      {total === 1 ? 'this record' : 'these records'}. Review {[...new Set(hit.map((r) => r.company))].join(', ')}.
+    </ErrorBanner>
+  );
+}
+
 function ConflictList({ conflicts }: { conflicts: SyncRunConflict[] }) {
   return (
     <div style={{ marginTop: 8 }}>
@@ -440,7 +463,7 @@ function ConflictList({ conflicts }: { conflicts: SyncRunConflict[] }) {
           color: 'var(--text-2)',
         }}
       >
-        {conflicts.map((c, i) => (
+        {[...conflicts].sort((a, b) => Number(b.kind === 'identity_conflict') - Number(a.kind === 'identity_conflict')).map((c, i) => (
           <li key={i} style={{ marginBottom: 2 }}>
             <Tag tone={conflictTone(c.kind)}>{c.kind.replace('_', ' ')}</Tag>{' '}
             {c.message}
@@ -458,6 +481,7 @@ function conflictTone(
     case 'ambiguous_match':
       return 'warn';
     case 'manual_skip':
+    case 'note':
       return 'info';
     case 'secret_blocked':
     case 'secret_redacted':

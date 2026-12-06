@@ -299,6 +299,46 @@ describe('safeFetch — egress guard', () => {
     });
   });
 
+  describe('deadline covers DNS resolution', () => {
+    const stalledResolve = () => new Promise<readonly string[]>(() => {});
+
+    it('rejects when the lookup outlasts timeoutMs, and never fetches', async () => {
+      const fetchImpl = jest.fn(okFetch);
+      await expect(
+        safeFetch('https://api.example.com/x', {
+          timeoutMs: 20,
+          fetchImpl: fetchImpl as unknown as typeof fetch,
+          resolve: stalledResolve,
+        }),
+      ).rejects.toThrow(/timeout after 20ms/);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('rejects with the caller reason when its signal aborts during the lookup', async () => {
+      const ctl = new AbortController();
+      const pending = safeFetch('https://api.example.com/x', {
+        timeoutMs: 10_000,
+        fetchImpl: okFetch,
+        resolve: stalledResolve,
+        signal: ctl.signal,
+      });
+      ctl.abort(new Error('caller gave up'));
+      await expect(pending).rejects.toThrow('caller gave up');
+    });
+
+    it('rejects at once for a signal that is already aborted', async () => {
+      const resolve = jest.fn(resolveTo(['8.8.8.8']));
+      await expect(
+        safeFetch('https://api.example.com/x', {
+          timeoutMs: 10_000,
+          fetchImpl: okFetch,
+          resolve,
+          signal: AbortSignal.abort(new Error('already aborted')),
+        }),
+      ).rejects.toThrow('already aborted');
+    });
+  });
+
   describe('response size cap', () => {
     it('aborts the body stream when maxResponseBytes is exceeded', async () => {
       const oversized = (() =>

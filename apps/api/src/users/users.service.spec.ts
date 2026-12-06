@@ -397,6 +397,44 @@ describe('UsersService.update authority change revokes delegated access', () => 
     expect(prisma.session.updateMany).not.toHaveBeenCalled();
   });
 
+  it('promotes an OPERATOR to SUPER_ADMIN with an empty capability list (#131)', async () => {
+    const { prisma } = await runUpdate(
+      { role: 'SUPER_ADMIN', platformCapabilities: [] },
+      { role: 'SUPER_ADMIN', globalAccess: null, platformCapabilities: [] },
+    );
+    expect(prisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          role: 'SUPER_ADMIN',
+          globalAccess: null,
+          platformCapabilities: [],
+        }),
+      }),
+    );
+    expect(prisma.apiKey.updateMany).toHaveBeenCalled();
+  });
+
+  it('still rejects capabilities or globalAccess on a non-OPERATOR role', async () => {
+    for (const input of [
+      { role: 'SUPER_ADMIN', platformCapabilities: ['AUDIT_READ'] },
+      { role: 'SUPER_ADMIN', globalAccess: 'FULL' },
+    ]) {
+      const prisma = makePrisma();
+      prisma.user.findUnique.mockResolvedValue(BEFORE);
+      const svc = new UsersService(
+        prisma as never,
+        makeAudit() as never,
+        makeCache() as never,
+        makeSetupTokens() as never,
+        permissions,
+      );
+      await expect(svc.update(ACTOR, 'u-1', input as never, META)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    }
+  });
+
   it('locks the user row, then reads it, inside the transaction', async () => {
     const { prisma } = await runUpdate({ globalAccess: 'FULL' }, { globalAccess: 'FULL' });
     const sql = prisma.$queryRaw.mock.calls[0][0] as { strings: string[]; values: unknown[] };
@@ -449,15 +487,40 @@ describe('UsersService.update authority change revokes delegated access', () => 
     expect(cache.invalidate).toHaveBeenCalledWith('u-1');
   });
 
-  it('keeps keys when the capability set is only reordered', async () => {
+  it('writes nothing when the capability set is only reordered', async () => {
     const { prisma, cache, updateAudit } = await runUpdate(
       { platformCapabilities: ['TAG_MANAGE', 'AUDIT_READ'] },
-      { platformCapabilities: ['TAG_MANAGE', 'AUDIT_READ'] },
+      {},
     );
+    expect(prisma.user.update).not.toHaveBeenCalled();
     expect(prisma.apiKey.updateMany).not.toHaveBeenCalled();
     expect(prisma.mcpConnection.updateMany).not.toHaveBeenCalled();
     expect(cache.invalidate).not.toHaveBeenCalled();
-    expect(updateAudit.after).not.toHaveProperty('apiKeysRevoked');
+    expect(updateAudit).toBeUndefined();
+  });
+
+  it('writes nothing for a non-OPERATOR resent with its empty capability list', async () => {
+    const prisma = makePrisma();
+    const audit = makeAudit();
+    const row = { ...BEFORE, role: 'CONTRACTOR', globalAccess: null, platformCapabilities: [] };
+    prisma.user.findUnique.mockResolvedValue(row);
+    const svc = new UsersService(
+      prisma as never,
+      audit as never,
+      makeCache() as never,
+      makeSetupTokens() as never,
+      permissions,
+    );
+    const result = await svc.update(
+      ACTOR,
+      'u-1',
+      { role: 'CONTRACTOR', name: 'X', platformCapabilities: [] },
+      META,
+    );
+    expect(result).toEqual(row);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.apiKey.updateMany).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
   });
 
   it('keeps keys on a profile-only edit', async () => {

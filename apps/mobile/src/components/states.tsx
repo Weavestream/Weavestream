@@ -116,7 +116,7 @@ export function ErrorBanner({
  * v1 shows an honest "no connection" state rather than stale data —
  * nothing is cached to disk, because whether *metadata* may be persisted
  * is still an open decision and TanStack Query's persister cannot tell a
- * list query from a reveal query (CLAUDE.md).
+ * list query from a reveal query (AGENTS.md).
  */
 export function OfflineBanner() {
   return (

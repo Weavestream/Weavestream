@@ -236,7 +236,11 @@ export function resolveEffectiveAccess(
   const membership = memberships.find(
     (m) => m.companyId === companyId && isActiveMembership(m, now),
   );
-  if (membership) return membership.role;
+  // A CLIENT_USER membership is READONLY by product rule (MembershipsService
+  // and UsersService refuse FULL for a client user, and a role change to
+  // CLIENT_USER downgrades FULL). A FULL row from before those rules still
+  // grants no write: FULL satisfies every write permission.
+  if (membership) return user.role === 'CLIENT_USER' ? 'READONLY' : membership.role;
 
   if (user.role === 'OPERATOR') {
     return user.globalAccess ?? 'NONE';

@@ -5,6 +5,7 @@ import {
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
+import { fakeSsoConfig } from '../sso/sso-config.fake.js';
 import { AuthService } from './auth.service.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { FULL_PASSWORD_ACCESS } from '../passwords/password-access-policy.js';
@@ -21,17 +22,35 @@ const USER: AuthedUser = {
   passwordAccess: FULL_PASSWORD_ACCESS,
 };
 
-function makeService(backupOk: boolean) {
+function makeService(
+  backupOk: boolean,
+  opts: { session?: Record<string, unknown> | null; sso?: Record<string, unknown> } = {},
+) {
   const prisma = {
     user: {
       findUnique: jest.fn().mockResolvedValue({
         id: USER.id,
+        role: USER.role,
         mfaSecretEncrypted: 'encrypted',
         mfaEnforcementCompletedAt: new Date(),
       }),
       update: jest.fn().mockResolvedValue({ id: USER.id }),
     },
-    session: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    session: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue(
+        opts.session === undefined
+          ? {
+              userId: USER.id,
+              authMethod: 'password',
+              idpMfa: false,
+              mfaPending: true,
+              revokedAt: null,
+              expiresAt: new Date(Date.now() + 3_600_000),
+            }
+          : opts.session,
+      ),
+    },
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const backupCodes = {
@@ -57,6 +76,7 @@ function makeService(backupOk: boolean) {
     { values: { SESSION_MAX_AGE_DAYS: 30 } } as never,
     audit as never,
     {} as never,
+    fakeSsoConfig(opts.sso),
   );
   return { svc, prisma, audit, backupCodes, lockout };
 }
@@ -70,7 +90,7 @@ describe('AuthService.verifyMfa backup codes', () => {
     expect(backupCodes.consume).toHaveBeenCalledWith(USER.id, 'ABCDE-FGHJ2');
     expect(prisma.session.updateMany).toHaveBeenCalledWith({
       where: { id: USER.sessionId, revokedAt: null },
-      data: { mfaPending: false },
+      data: { mfaPending: false, idpMfa: false },
     });
     expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -86,6 +106,98 @@ describe('AuthService.verifyMfa backup codes', () => {
     await expect(
       svc.verifyMfa(USER, 'ABCDE-FGHJ2', '127.0.0.1', 'jest'),
     ).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+});
+
+describe('AuthService.enrollMfa', () => {
+  function make(storedIdpMfa = false) {
+    const prisma = {
+      user: {
+        findUnique: jest.fn().mockResolvedValue({ mfaSecretEncrypted: null }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      session: { findUnique: jest.fn().mockResolvedValue({ idpMfa: storedIdpMfa }) },
+    };
+    const stepUp = { assertVerified: jest.fn().mockRejectedValue(new Error('step-up required')) };
+    const mfa = {
+      generateSecret: jest.fn().mockReturnValue('secret'),
+      encryptSecret: jest.fn().mockReturnValue('enc'),
+      buildOtpauthUrl: jest.fn().mockReturnValue('otpauth://x'),
+      otpauthUrl: jest.fn().mockReturnValue('otpauth://x'),
+    };
+    const svc = new AuthService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      mfa as never,
+      {} as never,
+      {} as never,
+      stepUp as never,
+      { values: {} } as never,
+      { log: jest.fn().mockResolvedValue(undefined) } as never,
+      {} as never,
+      fakeSsoConfig(),
+    );
+    return { svc, prisma, stepUp };
+  }
+  const NOT_ENROLLED = { ...USER, mfaEnforcementCompletedAt: null, mfaPending: false };
+
+  it('makes a session on trusted provider MFA re-authenticate at the provider first', async () => {
+    const { svc, prisma, stepUp } = make();
+    const user = { ...NOT_ENROLLED, authMethod: 'sso', idpMfa: true } as never;
+    await expect(svc.enrollMfa(user, '203.0.113.7', 'jest')).rejects.toThrow('step-up required');
+    expect(stepUp.assertVerified).toHaveBeenCalledWith(user);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('sends a session whose provider-MFA trust was withdrawn to sign in again', async () => {
+    const { svc, prisma, stepUp } = make(true);
+    const user = { ...NOT_ENROLLED, authMethod: 'sso', idpMfa: false } as never;
+    await expect(svc.enrollMfa(user, '203.0.113.7', 'jest')).rejects.toThrow(/Sign in again/);
+    expect(stepUp.assertVerified).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('lets a fresh SSO session without provider MFA enrol (first enrolment after sign-in)', async () => {
+    const { svc, prisma } = make(false);
+    await svc
+      .enrollMfa({ ...NOT_ENROLLED, authMethod: 'sso', idpMfa: false } as never, '203.0.113.7', 'jest')
+      .catch(() => undefined);
+    expect(prisma.user.update).toHaveBeenCalled();
+  });
+
+  it('asks a session that did not skip TOTP for no step-up (first enrolment after sign-in)', async () => {
+    const { svc, stepUp } = make();
+    await svc
+      .enrollMfa({ ...NOT_ENROLLED, idpMfa: false } as never, '203.0.113.7', 'jest')
+      .catch(() => undefined);
+    expect(stepUp.assertVerified).not.toHaveBeenCalled();
+  });
+});
+
+describe('AuthService.verifyMfa session binding', () => {
+  const live = {
+    userId: USER.id,
+    authMethod: 'password',
+    idpMfa: false,
+    mfaPending: true,
+    revokedAt: null,
+    expiresAt: new Date(Date.now() + 3_600_000),
+  };
+
+  it.each([
+    ['a missing session', null, {}],
+    ['a revoked session', { ...live, revokedAt: new Date() }, {}],
+    ['another user\'s session', { ...live, userId: 'u-2' }, {}],
+    ['a password session after SSO-only mode was switched on', live, { SSO_LOCAL_LOGIN: false }],
+  ])('refuses %s before touching MFA state', async (_n, session, sso) => {
+    const { svc, prisma, backupCodes } = makeService(true, { session, sso });
+    await expect(svc.verifyMfa(USER, 'backup', '127.0.0.1', 'jest')).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+    expect(backupCodes.consume).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.session.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -138,6 +250,7 @@ function makeRotateService(
     prior?: ReturnType<typeof sessionRow> | null;
     rotateCount?: number;
     revokeCount?: number;
+    sso?: Record<string, unknown>;
   } = {},
 ) {
   const updateMany = jest.fn().mockImplementation(({ data }) => {
@@ -176,11 +289,58 @@ function makeRotateService(
     { values: { SESSION_MAX_AGE_DAYS: 30 } } as never, // env
     audit as never, // audit
     {} as never, // setupTokens
+    fakeSsoConfig(opts.sso), // ssoConfig
   );
   return { svc, prisma, tokens, stepUp, audit };
 }
 
+describe('AuthService.sessionIdForRefreshToken', () => {
+  it('resolves a live session by its current token, or the previous one within the grace window', async () => {
+    const { svc, prisma } = makeRotateService();
+    (prisma.session as Record<string, unknown>)['findFirst'] = jest.fn().mockResolvedValue({ id: 's-1' });
+    expect(await svc.sessionIdForRefreshToken('rt')).toBe('s-1');
+    expect((prisma.session as unknown as { findFirst: jest.Mock }).findFirst).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          { refreshTokenHash: PRESENTED_HASH },
+          // A retired token counts only inside the refresh path's grace window.
+          { previousRefreshTokenHash: PRESENTED_HASH, rotatedAt: { gte: expect.any(Date) } },
+        ],
+        revokedAt: null,
+        expiresAt: { gt: expect.any(Date) },
+      },
+      select: { id: true },
+    });
+  });
+
+  it('is null for an empty or oversized token without a lookup', async () => {
+    const { svc } = makeRotateService();
+    expect(await svc.sessionIdForRefreshToken('')).toBeNull();
+    expect(await svc.sessionIdForRefreshToken('x'.repeat(513))).toBeNull();
+  });
+});
+
 describe('AuthService.rotateRefresh', () => {
+  it('gives a password session that SSO-only mode retired no fresh tokens (SUPER_ADMIN keeps break-glass)', async () => {
+    const off = { SSO_LOCAL_LOGIN: false };
+    const retired = makeRotateService({ active: sessionRow({ authMethod: 'password' }), sso: off });
+    expect(await retired.svc.rotateRefresh('rt', '1.2.3.4', 'jest', { audit: true })).toBeNull();
+    expect(retired.tokens.issueAccessToken).not.toHaveBeenCalled();
+
+    const racer = makeRotateService({
+      prior: sessionRow({ authMethod: 'password', rotatedAt: new Date() }),
+      sso: off,
+    });
+    expect(await racer.svc.rotateRefresh('rt', '1.2.3.4', 'jest', { audit: true })).toBeNull();
+    expect(racer.tokens.issueAccessToken).not.toHaveBeenCalled();
+
+    const admin = makeRotateService({
+      active: sessionRow({ authMethod: 'password', user: { role: 'SUPER_ADMIN', isActive: true } }),
+      sso: off,
+    });
+    expect(await admin.svc.rotateRefresh('rt', '1.2.3.4', 'jest', { audit: true })).not.toBeNull();
+  });
+
   it('rotates the active token: new refresh token, prior hash recorded, access issued, audited', async () => {
     const { svc, prisma, tokens, audit } = makeRotateService({ active: sessionRow() });
 
@@ -369,7 +529,10 @@ describe('AuthService.rotateRefresh', () => {
 
 const DUMMY_HASH = '$argon2id$dummy';
 
-function makeLoginService(userRow: Record<string, unknown> | null) {
+function makeLoginService(
+  userRow: Record<string, unknown> | null,
+  envValues: Record<string, unknown> = {},
+) {
   const prisma = {
     user: {
       findUnique: jest.fn().mockResolvedValue(userRow),
@@ -402,11 +565,12 @@ function makeLoginService(userRow: Record<string, unknown> | null) {
     {} as never,
     lockout as never,
     {} as never,
-    { values: { SESSION_MAX_AGE_DAYS: 30 } } as never,
+    { values: { SESSION_MAX_AGE_DAYS: 30, ...envValues } } as never,
     audit as never,
     {} as never,
+    fakeSsoConfig(envValues),
   );
-  return { svc, prisma, passwords, lockout, audit };
+  return { svc, prisma, passwords, lockout, audit, tokens };
 }
 
 // WS-025: every login attempt must spend one Argon2 verification so latency
@@ -486,6 +650,165 @@ describe('AuthService.login timing equalization', () => {
     expect(passwords.dummyHash).not.toHaveBeenCalled();
     expect(out.user.id).toBe('u-1');
     expect(lockout.clear).toHaveBeenCalled();
+  });
+});
+
+const LOGIN_ROW = {
+  id: 'u-1',
+  email: 'u@example.com',
+  name: 'U',
+  role: 'OPERATOR',
+  isActive: true,
+  passwordHash: 'real-hash',
+  mfaEnforcementCompletedAt: new Date(),
+  mfaEnabled: false,
+  uiTheme: 'SYSTEM',
+  uiAccent: 'BLUE',
+  showItemCounts: true,
+};
+
+// SSO_LOCAL_LOGIN=false: password login is refused for everyone except
+// SUPER_ADMIN, indistinguishably from a wrong password.
+describe('AuthService.login with SSO_LOCAL_LOGIN=false', () => {
+  it('refuses an OPERATOR with the correct password: same 401, Argon2 still spent', async () => {
+    const { svc, passwords, prisma, lockout, audit } = makeLoginService(LOGIN_ROW, {
+      SSO_LOCAL_LOGIN: false,
+    });
+    passwords.verify.mockResolvedValue(true);
+
+    const err = await svc
+      .login('u@example.com', 'correct', '127.0.0.1', 'jest')
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect((err as UnauthorizedException).message).toBe('Invalid credentials');
+    expect(passwords.verify).toHaveBeenCalledWith('real-hash', 'correct');
+    expect(prisma.session.create).not.toHaveBeenCalled();
+    expect(lockout.recordFailure).toHaveBeenCalled();
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'auth.login.failure',
+        after: expect.objectContaining({ reason: 'local_login_disabled' }),
+      }),
+    );
+  });
+
+  it('gives a wrong password the identical response', async () => {
+    const { svc, passwords } = makeLoginService(LOGIN_ROW, { SSO_LOCAL_LOGIN: false });
+    passwords.verify.mockResolvedValue(false);
+    const wrong = await svc.login('u@example.com', 'wrong', '127.0.0.1', 'jest').catch((e: unknown) => e);
+    passwords.verify.mockResolvedValue(true);
+    const refused = await svc.login('u@example.com', 'right', '127.0.0.1', 'jest').catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(UnauthorizedException);
+    expect((refused as UnauthorizedException).getResponse()).toEqual(
+      (wrong as UnauthorizedException).getResponse(),
+    );
+  });
+
+  it('still lets a SUPER_ADMIN sign in with a password (break-glass)', async () => {
+    const { svc, passwords, prisma } = makeLoginService(
+      { ...LOGIN_ROW, role: 'SUPER_ADMIN' },
+      { SSO_LOCAL_LOGIN: false },
+    );
+    passwords.verify.mockResolvedValue(true);
+    const out = await svc.login('u@example.com', 'correct', '127.0.0.1', 'jest');
+    expect(out.user.role).toBe('SUPER_ADMIN');
+    expect(prisma.session.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not change anything when SSO_LOCAL_LOGIN is true (the default)', async () => {
+    const { svc, passwords } = makeLoginService(LOGIN_ROW, { SSO_LOCAL_LOGIN: true });
+    passwords.verify.mockResolvedValue(true);
+    await expect(svc.login('u@example.com', 'correct', '127.0.0.1', 'jest')).resolves.toBeDefined();
+  });
+
+  it('records a password session as authMethod password, idpMfa false', async () => {
+    const { svc, passwords, prisma } = makeLoginService(LOGIN_ROW);
+    passwords.verify.mockResolvedValue(true);
+    await svc.login('u@example.com', 'correct', '127.0.0.1', 'jest');
+    expect(prisma.session.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ authMethod: 'password', idpMfa: false }),
+    });
+  });
+});
+
+describe('AuthService.issueSession (shared by password and SSO sign-in)', () => {
+  const META = { ip: '127.0.0.1', userAgent: 'jest' };
+
+  it('an SSO session with idpMfa is MFA-complete even for a user who never enrolled', async () => {
+    const { svc, prisma } = makeLoginService(null);
+    const out = await svc.issueSession(
+      { ...LOGIN_ROW, mfaEnforcementCompletedAt: null, mfaEnabled: false } as never,
+      { ...META, authMethod: 'sso', idpMfa: true },
+    );
+    expect(out.mfaSetupRequired).toBe(false);
+    expect(out.mfaChallengeRequired).toBe(false);
+    expect(out.result.mfaSetupRequired).toBe(false);
+    expect(prisma.session.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        authMethod: 'sso',
+        idpMfa: true,
+        mfaPending: false,
+      }),
+    });
+  });
+
+  it('an SSO session with idpMfa skips the TOTP challenge for an enrolled user', async () => {
+    const { svc, prisma } = makeLoginService(null);
+    const out = await svc.issueSession(
+      { ...LOGIN_ROW, mfaEnabled: true } as never,
+      { ...META, authMethod: 'sso', idpMfa: true },
+    );
+    expect(out.mfaChallengeRequired).toBe(false);
+    expect(prisma.session.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ mfaPending: false }),
+    });
+  });
+
+  it('an SSO session without idpMfa keeps the normal TOTP rules (enrolled: challenge)', async () => {
+    const { svc, prisma } = makeLoginService(null);
+    const out = await svc.issueSession(
+      { ...LOGIN_ROW, mfaEnabled: true } as never,
+      { ...META, authMethod: 'sso', idpMfa: false },
+    );
+    expect(out.mfaChallengeRequired).toBe(true);
+    expect(prisma.session.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ authMethod: 'sso', idpMfa: false, mfaPending: true }),
+    });
+  });
+
+  it('an SSO session without idpMfa keeps the normal TOTP rules (not enrolled: setup)', async () => {
+    const { svc } = makeLoginService(null);
+    const out = await svc.issueSession(
+      { ...LOGIN_ROW, mfaEnforcementCompletedAt: null } as never,
+      { ...META, authMethod: 'sso', idpMfa: false },
+    );
+    expect(out.mfaSetupRequired).toBe(true);
+  });
+
+  it('mints tokens, stamps lastLoginAt, and returns the same result shape as login', async () => {
+    const { svc, prisma, tokens } = makeLoginService(null);
+    const out = await svc.issueSession(LOGIN_ROW as never, {
+      ...META,
+      authMethod: 'sso',
+      idpMfa: false,
+    });
+    expect(tokens.issueAccessToken).toHaveBeenCalledWith({
+      sub: 'u-1',
+      sid: 's-new',
+      role: 'OPERATOR',
+    });
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 'u-1' },
+      data: { lastLoginAt: expect.any(Date) },
+    });
+    expect(out.sessionId).toBe('s-new');
+    expect(out.result).toMatchObject({
+      accessToken: 'access',
+      refreshToken: 'refresh',
+      user: { id: 'u-1', email: 'u@example.com', name: 'U', role: 'OPERATOR' },
+      preferences: { uiTheme: 'system', uiAccent: 'blue', showItemCounts: true },
+    });
   });
 });
 
@@ -571,6 +894,7 @@ function makeInviteService(
     { values: { SESSION_MAX_AGE_DAYS: 30 } } as never,
     audit as never,
     setupTokens as never,
+    fakeSsoConfig(),
   );
   return { svc, prisma, passwords, tokens, audit, setupTokens };
 }

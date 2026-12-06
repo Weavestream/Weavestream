@@ -43,6 +43,7 @@ describe('IntegrationSyncMappingWorker DAG execution', () => {
       {} as never, {} as never, prisma as never, sync as never, runner as never,
       { log: jest.fn() } as never,
       { syncMapping: jest.fn() } as never,
+      NO_PROFILE_FILL,
     );
     const handle = (worker as unknown as { handle(job: {
       data: unknown;
@@ -92,6 +93,7 @@ describe('IntegrationSyncMappingWorker DAG execution', () => {
       runner as never,
       { log: jest.fn() } as never,
       { syncMapping: jest.fn() } as never,
+      NO_PROFILE_FILL,
     );
     const handle = (worker as unknown as { handle(job: { data: unknown }): Promise<unknown> }).handle.bind(worker);
     await handle({ data: {
@@ -133,6 +135,7 @@ describe('IntegrationSyncMappingWorker DAG execution', () => {
       {} as never, {} as never, prisma as never, sync as never, runner as never,
       { log: jest.fn() } as never,
       { syncMapping: jest.fn() } as never,
+      NO_PROFILE_FILL,
     );
     const handle = (worker as unknown as { handle(job: {
       data: unknown;
@@ -185,6 +188,7 @@ describe('IntegrationSyncMappingWorker DAG execution', () => {
       {} as never, {} as never, prisma as never, sync as never, runner as never,
       { log: jest.fn() } as never,
       { syncMapping: jest.fn() } as never,
+      NO_PROFILE_FILL,
     );
     const handle = (worker as unknown as { handle(job: {
       data: unknown; attemptsMade?: number; opts?: { attempts?: number };
@@ -235,6 +239,7 @@ describe('IntegrationSyncMappingWorker DAG execution', () => {
       {} as never, {} as never, prisma as never, sync as never, runner as never,
       { log: jest.fn() } as never,
       { syncMapping: jest.fn() } as never,
+      NO_PROFILE_FILL,
     );
     const handle = (worker as unknown as { handle(job: {
       data: unknown; attemptsMade?: number; opts?: { attempts?: number };
@@ -280,6 +285,7 @@ describe('IntegrationSyncMappingWorker DAG execution', () => {
       {} as never, {} as never, prisma as never, sync as never, runner as never,
       { log: jest.fn() } as never,
       { syncMapping: jest.fn() } as never,
+      NO_PROFILE_FILL,
     );
     const handle = (worker as unknown as { handle(job: {
       data: unknown;
@@ -357,6 +363,7 @@ describe('IntegrationSyncMappingWorker legacy per-resource jobs', () => {
       {} as never, {} as never, prisma as never, sync as never, runner as never,
       { log: jest.fn() } as never,
       { syncMapping: jest.fn() } as never,
+      NO_PROFILE_FILL,
     );
     const handle = (worker as unknown as { handle(job: {
       data: unknown; attemptsMade?: number; opts?: { attempts?: number };
@@ -422,6 +429,9 @@ function totalsForWorker() {
   };
 }
 
+/** A worker whose drivers report no company profile (the default for every test above). */
+const NO_PROFILE_FILL = { supports: () => false, syncMapping: jest.fn() } as never;
+
 describe('IntegrationSyncMappingWorker provider domains', () => {
   const runId = '00000000-0000-0000-0000-000000000041';
   const mappingId = '00000000-0000-0000-0000-000000000042';
@@ -452,6 +462,7 @@ describe('IntegrationSyncMappingWorker provider domains', () => {
       {} as never, {} as never, prisma as never, sync as never, runner as never,
       { log: jest.fn() } as never,
       { syncMapping } as never,
+      NO_PROFILE_FILL,
     );
     const handle = (worker as unknown as { handle(job: { data: unknown }): Promise<unknown> }).handle.bind(worker);
     return { handle, sync };
@@ -504,6 +515,72 @@ describe('IntegrationSyncMappingWorker provider domains', () => {
     expect(merged.status).toBe('succeeded');
     expect(merged.conflicts).toEqual([expect.objectContaining({ kind: 'validation_error' })]);
     expect(merged.conflicts[0]!.message).toContain('Google Workspace domains were not synced');
+    expect(merged.conflicts[0]!.message).not.toContain('db detail');
+  });
+});
+
+describe('IntegrationSyncMappingWorker company profile fill', () => {
+  const runId = '00000000-0000-0000-0000-000000000051';
+  const mappingId = '00000000-0000-0000-0000-000000000052';
+  const resourceId = '00000000-0000-0000-0000-000000000053';
+
+  function arrange(profile: { supports: jest.Mock; syncMapping: jest.Mock }) {
+    const runner = { runMapping: jest.fn().mockResolvedValue({
+      status: 'succeeded', resourceKey: 'users', companyId: 'company',
+      totals: { ...totalsForWorker(), errors: 0 }, conflicts: [], error: null,
+    }) };
+    const prisma = {
+      integrationSyncRun: { findUnique: jest.fn().mockResolvedValue({
+        id: runId, triggeredBy: 'actor', integrationId: 'integration',
+        integration: { createdBy: null, driver: 'halopsa' },
+      }) },
+      integrationCompanyMapping: { findUnique: jest.fn().mockResolvedValue({
+        id: mappingId, companyId: 'company', integrationId: 'integration',
+      }) },
+      integrationResource: {
+        findMany: jest.fn().mockResolvedValue([{ id: resourceId, resourceKey: 'users', dependsOnResourceKeys: [] }]),
+        count: jest.fn().mockResolvedValue(1),
+      },
+    };
+    const sync = { markMappingRunning: jest.fn(), mergeResourceResult: jest.fn(), closeRun: jest.fn() };
+    const worker = new IntegrationSyncMappingWorker(
+      {} as never, {} as never, prisma as never, sync as never, runner as never,
+      { log: jest.fn() } as never,
+      { syncMapping: jest.fn() } as never,
+      profile as never,
+    );
+    const handle = (worker as unknown as { handle(job: { data: unknown }): Promise<unknown> }).handle.bind(worker);
+    return { handle, sync };
+  }
+
+  const job = (extra: Record<string, unknown> = {}) => ({ data: {
+    syncRunId: runId, integrationCompanyMappingId: mappingId, resourceId,
+    resourceIds: [resourceId], ...extra,
+  } });
+
+  it('fills the company profile once after the resources for a driver that supports it', async () => {
+    const profile = { supports: jest.fn().mockReturnValue(true), syncMapping: jest.fn().mockResolvedValue({ written: [], keptManual: [] }) };
+    await arrange(profile).handle(job());
+    expect(profile.syncMapping).toHaveBeenCalledTimes(1);
+    expect(profile.syncMapping).toHaveBeenCalledWith(mappingId, 'actor');
+  });
+
+  it('never fills on a dry run or for drivers without a profile', async () => {
+    const dry = { supports: jest.fn().mockReturnValue(true), syncMapping: jest.fn() };
+    await arrange(dry).handle(job({ dryRun: true }));
+    expect(dry.syncMapping).not.toHaveBeenCalled();
+    const none = { supports: jest.fn().mockReturnValue(false), syncMapping: jest.fn() };
+    await arrange(none).handle(job());
+    expect(none.syncMapping).not.toHaveBeenCalled();
+  });
+
+  it('turns a failed fill into a run warning without internal detail', async () => {
+    const profile = { supports: jest.fn().mockReturnValue(true), syncMapping: jest.fn().mockRejectedValue(new Error('db detail')) };
+    const { handle, sync } = arrange(profile);
+    await expect(handle(job())).resolves.toBeDefined();
+    const merged = sync.mergeResourceResult.mock.calls[0]![0] as { status: string; conflicts: Array<{ message: string }> };
+    expect(merged.status).toBe('succeeded');
+    expect(merged.conflicts[0]!.message).toContain('Company details were not filled');
     expect(merged.conflicts[0]!.message).not.toContain('db detail');
   });
 });

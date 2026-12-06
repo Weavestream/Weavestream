@@ -43,15 +43,16 @@ describe('IntegrationSyncSchedulerService', () => {
       get: jest.fn((name: string) =>
         name === QueueNames.integrationSyncOrchestrator ? orchestrator : cloudflare),
     };
+    const drivers = { has: jest.fn().mockReturnValue(true), kindOf: jest.fn().mockReturnValue('pull') };
     const service = new IntegrationSyncSchedulerService(
       prisma as never,
       queues as never,
       { values: { INTEGRATION_SYNC_DEFAULT_CRON: '*/15 * * * *' } } as never,
-      { has: jest.fn().mockReturnValue(true), kindOf: jest.fn().mockReturnValue('pull') } as never,
+      drivers as never,
     );
     const logger = (service as unknown as { logger: { warn: (...a: unknown[]) => void } }).logger;
     const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
-    return { service, orchestrator, cloudflare, prisma, warnSpy };
+    return { service, orchestrator, cloudflare, prisma, drivers, warnSpy };
   }
 
   it('registers an ACTIVE pull integration with the 15-minute default and existing payload', async () => {
@@ -61,7 +62,7 @@ describe('IntegrationSyncSchedulerService', () => {
 
     expect(orchestrator.upsertJobScheduler).toHaveBeenCalledWith(
       'scheduled-integration-1',
-      { pattern: '*/15 * * * *' },
+      { pattern: '*/15 * * * *', tz: 'Etc/UTC' },
       {
         name: IntegrationSyncOrchestratorJobNames.scheduled,
         data: { kind: 'scheduled', integrationId: 'integration-1' },
@@ -69,11 +70,22 @@ describe('IntegrationSyncSchedulerService', () => {
     );
   });
 
+  it('reads every schedule as UTC, for security integrations too', async () => {
+    // Without tz, BullMQ reads the cron in the process time zone, so a
+    // host with TZ set would shift every "00:00 UTC" schedule.
+    const { service, cloudflare, drivers } = setup({ status: 'ACTIVE', syncCron: '5 0 * * *' });
+    drivers.kindOf.mockReturnValue('security');
+    await service.refreshFor('integration-1');
+    expect(cloudflare.upsertJobScheduler).toHaveBeenCalledWith(
+      'scheduled-integration-1', { pattern: '5 0 * * *', tz: 'Etc/UTC' }, expect.any(Object),
+    );
+  });
+
   it('preserves an explicit per-integration cron override', async () => {
     const { service, orchestrator } = setup({ status: 'ACTIVE', syncCron: '0 2 * * *' });
     await service.refreshFor('integration-1');
     expect(orchestrator.upsertJobScheduler).toHaveBeenCalledWith(
-      expect.any(String), { pattern: '0 2 * * *' }, expect.any(Object),
+      expect.any(String), { pattern: '0 2 * * *', tz: 'Etc/UTC' }, expect.any(Object),
     );
   });
 
@@ -110,7 +122,7 @@ describe('IntegrationSyncSchedulerService', () => {
 
     expect(orchestrator.upsertJobScheduler).toHaveBeenCalledWith(
       'scheduled-integration-1',
-      { pattern: '30 4 * * *' },
+      { pattern: '30 4 * * *', tz: 'Etc/UTC' },
       {
         name: IntegrationSyncOrchestratorJobNames.scheduled,
         data: { kind: 'scheduled', integrationId: 'integration-1' },
@@ -177,7 +189,7 @@ describe('IntegrationSyncSchedulerService', () => {
         expect.stringContaining('failed to remove a stale scheduler'),
       );
       expect(orchestrator.upsertJobScheduler).toHaveBeenCalledWith(
-        'scheduled-integration-1', { pattern: '*/15 * * * *' }, expect.any(Object),
+        'scheduled-integration-1', { pattern: '*/15 * * * *', tz: 'Etc/UTC' }, expect.any(Object),
       );
     });
   });

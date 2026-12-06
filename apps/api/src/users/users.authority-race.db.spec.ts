@@ -34,7 +34,8 @@ const ACTOR: AuthedUser = {
   globalAccess: null,
   platformCapabilities: [],
   sessionId: '5bc00000-0000-4000-8000-0000000ab0f1',
-  mfaEnforcementCompletedAt: null,
+  // Enrolled: API keys and MCP connections need TOTP enrolment (assertDelegationAllowed).
+  mfaEnforcementCompletedAt: new Date('2026-01-01T00:00:00.000Z'),
   mfaPending: false,
   passwordAccess: FULL_PASSWORD_ACCESS,
 };

@@ -120,6 +120,7 @@ describeIfDb('super-admin roster and setup-link races (DB)', () => {
     { values: { SESSION_MAX_AGE_DAYS: 30 } } as never,
     audit as never,
     setupTokens,
+    {} as never, // SsoConfigService: not used by acceptInvite
   );
 
   /** Resolves once some backend is waiting on a lock held by `holderPid`. */

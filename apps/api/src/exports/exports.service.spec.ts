@@ -6,7 +6,7 @@ import { NO_PASSWORD_ACCESS } from '../passwords/password-access-policy.js';
 
 /**
  * An export job and its PDF belong to the user who started it. Job ids are
- * sequential, so "knowing the id" must never be enough (CLAUDE.md §1).
+ * sequential, so "knowing the id" must never be enough (AGENTS.md §1).
  */
 
 const USER_A = '00000000-0000-4000-8000-0000000000a1';

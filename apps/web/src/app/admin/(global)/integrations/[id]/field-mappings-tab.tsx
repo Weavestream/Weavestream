@@ -333,6 +333,13 @@ function ResourceEditor({
     };
   }, [integration.id, resourceKey]);
 
+  // Nothing can be verified without the identity fact; not an error, so it
+  // is said here and never on a run.
+  const identityUnmapped =
+    resource.unverifiedFillsBlanksOnly === true &&
+    !!resource.identityGuardField &&
+    !fieldMappings.some((m) => m.sourceField === resource.identityGuardField && m.targetFieldId);
+
   // -----------------------------------------------------------------
   // Source fields from the driver, scoped to the chosen resource.
   // -----------------------------------------------------------------
@@ -619,6 +626,13 @@ function ResourceEditor({
               <Tag tone="warn" style={{ marginBottom: 8 }}>
                 {sourceFieldsError}
               </Tag>
+            )}
+            {!loadingMappings && identityUnmapped && (
+              <p role="note" style={{ ...sectionHelp, marginBottom: 8 }}>
+                <Tag tone="info">Entra object ID is not mapped</Tag> Records that match by email cannot be
+                verified without it. They still join one asset, but only fill its empty fields.
+                Map Entra object ID to let verified records follow the usual priority.
+              </p>
             )}
             {loadingMappings ? (
               <Tag tone="default">Loading…</Tag>
