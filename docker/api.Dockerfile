@@ -3,7 +3,7 @@
 # Multi-stage: deps → build → runner. Runner is distroless-style minimal
 # Node 24 Alpine (pinned by digest) with a non-root user.
 # ───────────────────────────────────────────────────────────────────────
-FROM node:24.22.1-alpine3.24@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS base
+FROM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS base
 # Only runtime packages here. Sharp ships prebuilt musl binaries that
 # pnpm hydrates from its store (@img/sharp-linuxmusl-*). Intentionally
 # NOT installing vips-dev / build-base / python3: their presence makes
@@ -44,7 +44,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
     CI=true pnpm install --frozen-lockfile --prod
 
 # ───── runner ─────
-FROM node:24.22.1-alpine3.24@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS runner
+FROM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS runner
 # Sharp's prebuilt binary bundles its own libvips, so no system `vips`
 # package is needed at runtime — just libc6-compat + openssl + tini.
 RUN apk add --no-cache libc6-compat openssl tini su-exec curl \
