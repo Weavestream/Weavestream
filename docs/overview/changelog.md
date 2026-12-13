@@ -13,6 +13,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- **Breeze syncs no longer add asset versions when nothing changed.** The site inventory, device inventory and installed software resources each wrote their own revision into the **Source Revision** and **Source Fingerprint** fields of the site or device asset, so every run added 2 or 3 versions and filled the 500-version history in a few days. Only the sites and devices resources write these fields now. On existing installs, the **Field mappings** tab shows these 2 mappings as "Not sent in the last sync" for those 3 resources: you can remove them.
+
 ## [1.16.0] - 2026-12-06
 
 ### Added

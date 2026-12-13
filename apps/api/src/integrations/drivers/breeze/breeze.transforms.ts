@@ -167,6 +167,11 @@ export function transformBreezeRecord(
           sourceFingerprint: record.revision,
         }),
       ];
+    // device-inventory, site-inventory, and device-software bind to the asset
+    // that devices or sites owns, so they leave out sourceRevision and
+    // sourceFingerprint: each run would overwrite the owner's revision with
+    // their own and add asset versions that change nothing. Their revision is
+    // still kept per resource in the sync provenance.
     case 'device-inventory': {
       if (record.subjectType !== 'device') return [];
       const diskProjection = formatDiskProjection(record.disks);
@@ -224,8 +229,6 @@ export function transformBreezeRecord(
             ]
               .filter(Boolean)
               .join('\n'),
-            sourceRevision: record.revision,
-            sourceFingerprint: record.revision,
           },
           record.deviceId,
         ),
@@ -247,8 +250,6 @@ export function transformBreezeRecord(
               networkEquipment: equipmentProjection,
               networkSegments: segmentProjection,
             }),
-            sourceRevision: record.revision,
-            sourceFingerprint: record.revision,
           },
           record.siteSubjectId,
         ),
@@ -268,8 +269,6 @@ export function transformBreezeRecord(
               record.collection,
               softwareProjection,
             ),
-            sourceRevision: record.revision,
-            sourceFingerprint: record.revision,
           },
           record.deviceId,
         ),

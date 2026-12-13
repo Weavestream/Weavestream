@@ -119,16 +119,12 @@ const inventoryFields = [
   field('warrantySubscription', 'Warranty Subscription', 'warranty_subscription', 'BOOLEAN'),
   field('virtualMachines', 'Virtual Machines', 'virtual_machines', 'TEXTAREA'),
   field('inventoryCompleteness', 'Inventory Completeness', 'inventory_completeness', 'TEXTAREA'),
-  field('sourceRevision', 'Source Revision', 'source_revision', 'TEXT'),
-  field('sourceFingerprint', 'Source Fingerprint', 'source_fingerprint', 'TEXT'),
 ] as const;
 
 const softwareFields = [
   field('breezeId', 'Breeze ID', 'breeze_id', 'TEXT', 'source_wins'),
   field('installedSoftware', 'Installed Software', 'installed_software', 'TEXTAREA'),
   field('softwareCompleteness', 'Software Completeness', 'software_completeness', 'TEXT'),
-  field('sourceRevision', 'Source Revision', 'source_revision', 'TEXT'),
-  field('sourceFingerprint', 'Source Fingerprint', 'source_fingerprint', 'TEXT'),
 ] as const;
 
 const siteInventoryFields = [
@@ -136,8 +132,6 @@ const siteInventoryFields = [
   field('networkEquipment', 'Network Equipment', 'network_equipment', 'TEXTAREA'),
   field('networkSegments', 'Network Segments', 'network_segments', 'TEXTAREA'),
   field('inventoryCompleteness', 'Inventory Completeness', 'inventory_completeness', 'TEXTAREA'),
-  field('sourceRevision', 'Source Revision', 'source_revision', 'TEXT'),
-  field('sourceFingerprint', 'Source Fingerprint', 'source_fingerprint', 'TEXT'),
 ] as const;
 
 const equipmentFields = [

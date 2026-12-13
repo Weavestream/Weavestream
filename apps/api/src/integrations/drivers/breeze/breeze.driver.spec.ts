@@ -1058,6 +1058,43 @@ describe('Breeze transforms', () => {
     expect(JSON.stringify(renamed[0])).toContain('Renamed Agent 2.4.0');
   });
 
+  it('writes the revision fields only from devices and sites, not from resources bound to their assets', () => {
+    const fieldsOf = (record: unknown) => (record as { fields: Record<string, unknown> }).fields;
+    const [owner] = transformBreezeRecord('devices', device);
+    expect(fieldsOf(owner)).toMatchObject({ sourceRevision: REVISION, sourceFingerprint: REVISION });
+
+    // Each of these overwrote the owner's revision on the same asset, so
+    // every run added asset versions that changed nothing.
+    const bound = [
+      ...transformBreezeRecord('device-inventory', deviceInventory),
+      ...transformBreezeRecord('site-inventory', siteInventory),
+      ...transformBreezeRecord('device-software', {
+        ...base,
+        subjectType: 'device' as const,
+        deviceId: DEVICE,
+        software: [],
+        collection: completeCollection,
+      }),
+    ];
+    expect(bound).toHaveLength(3);
+    for (const record of bound) {
+      expect(fieldsOf(record)).not.toHaveProperty('sourceRevision');
+      expect(fieldsOf(record)).not.toHaveProperty('sourceFingerprint');
+    }
+
+    const recommendations = new BreezeDriver().recommendedDestinations!;
+    for (const key of ['device-inventory', 'site-inventory', 'device-software']) {
+      const sourceFields = recommendations[key]!.fields.map((field) => field.sourceField);
+      expect(sourceFields).not.toContain('sourceRevision');
+      expect(sourceFields).not.toContain('sourceFingerprint');
+    }
+    for (const key of ['devices', 'sites']) {
+      expect(recommendations[key]!.fields.map((field) => field.slug)).toEqual(
+        expect.arrayContaining(['source_revision', 'source_fingerprint']),
+      );
+    }
+  });
+
   it('maps site inventory, canonical subnets, and only eligible current static reservations', () => {
     const [site] = transformBreezeRecord('site-inventory', siteInventory);
     expect(site).toMatchObject({
