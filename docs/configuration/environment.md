@@ -208,7 +208,7 @@ Integration credential bundles (API tokens, secrets) are encrypted with the same
 
 | Variable | Notes |
 |---|---|
-| `INTEGRATION_SECRET_KEY` | AES-256-GCM key for integration credentials. 32 bytes, base64-encoded. |
+| `INTEGRATION_SECRET_KEY` | AES-256-GCM key for integration credentials, the single sign-on client secret and the single sign-on flow cookie. 32 bytes, base64-encoded. |
 | `INTEGRATION_SECRET_KEY_KID` | Key ID stamped on each ciphertext blob. Optional; default `1`. Bump on rotation. |
 | `INTEGRATION_PREVIOUS_KEYS` | Comma-separated `kid:key` pairs from previous rotations. Old blobs decrypt seamlessly and re-encrypt on next mutation. |
 

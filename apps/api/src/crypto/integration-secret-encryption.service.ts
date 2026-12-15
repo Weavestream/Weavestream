@@ -54,6 +54,14 @@ export const AI_SETTINGS_API_KEY_AAD = 'ai-settings:singleton:api-key';
 /** AAD for the single sign-on client secret (`SsoSetting` singleton row). */
 export const SSO_SETTINGS_CLIENT_SECRET_AAD = 'sso-settings:singleton:client-secret';
 
+/**
+ * AAD for the single sign-on flow cookie (state, nonce, PKCE verifier and
+ * the user and session a link or step-up is bound to). The blob lives in
+ * the browser for ten minutes; this context keeps it and every stored blob
+ * under this key mutually non-interchangeable.
+ */
+export const SSO_FLOW_COOKIE_AAD = 'sso-flow:cookie:v1';
+
 @Injectable()
 export class IntegrationSecretEncryptionService {
   private readonly envelope: AesGcmEnvelope;
@@ -77,6 +85,11 @@ export class IntegrationSecretEncryptionService {
   /** Decrypt base64 blob produced by `encrypt`. Throws on tamper / AAD mismatch / unknown kid. */
   decrypt(blob: string, aad: string): string {
     return this.envelope.decrypt(blob, aad);
+  }
+
+  /** `decrypt` that also refuses a pre-AAD blob: for values never written in that format. */
+  decryptBound(blob: string, aad: string): string {
+    return this.envelope.decryptBound(blob, aad);
   }
 
   /** Re-encrypts under the active kid if the blob was written under an old one or pre-AAD. */

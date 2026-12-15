@@ -130,7 +130,7 @@ export function setUiCookie(
 /**
  * Single sign-on flow cookie: one signed, httpOnly, SameSite=Lax cookie that
  * carries `state`, `nonce` and the PKCE verifier from `GET /auth/sso/login`
- * to the callback. Lax (not Strict) is required: the identity provider
+ * to the callback. `SsoService` encrypts the value before it gets here. Lax (not Strict) is required: the identity provider
  * returns the browser by a cross-site top-level GET, which Lax sends and
  * Strict would drop. It lives ten minutes and is cleared on the callback.
  */

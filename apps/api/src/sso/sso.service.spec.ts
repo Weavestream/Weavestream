@@ -1,6 +1,10 @@
-import { createHash } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import type { EnvService } from '../config/env.service.js';
+import {
+  IntegrationSecretEncryptionService,
+  SSO_FLOW_COOKIE_AAD,
+} from '../crypto/integration-secret-encryption.service.js';
 import { IdTokenError, type VerifiedIdToken } from './id-token.js';
 import { fakeSsoConfig } from './sso-config.fake.js';
 import { SsoProviderError } from './sso-oidc.service.js';
@@ -18,6 +22,20 @@ const CODE = 'authorization-code-should-not-be-audited';
 const ID_TOKEN = 'header.payload.signature-should-not-be-audited';
 
 type Row = Record<string, unknown>;
+
+/** A real envelope under a throwaway key: the flow cookie is sealed as in production. */
+const cryptoUnder = (key: Buffer) =>
+  new IntegrationSecretEncryptionService({
+    integrationActiveKey: key,
+    integrationActiveKid: 'k1',
+    integrationPreviousKeys: [],
+  } as unknown as EnvService);
+const FLOW_KEY = randomBytes(32);
+const flowCrypto = cryptoUnder(FLOW_KEY);
+/** Read a flow cookie the service issued. */
+const openFlow = (cookie: string) => JSON.parse(flowCrypto.decrypt(cookie, SSO_FLOW_COOKIE_AAD)) as Row;
+/** Build a flow cookie as the service would, from a test-chosen payload. */
+const sealFlow = (payload: unknown) => flowCrypto.encrypt(JSON.stringify(payload), SSO_FLOW_COOKIE_AAD);
 
 const USER: Row = {
   id: 'u-1',
@@ -204,6 +222,7 @@ function make(opts: Opts = {}) {
     auth as never,
     stepUp as never,
     audit as never,
+    flowCrypto,
   );
   // Every callback comes from a signed-in browser unless a test says
   // otherwise (`browserSession: undefined`).
@@ -219,7 +238,7 @@ async function start(m: Made, stepUp?: { userId: string; sessionId: string }, re
   const { flowCookie } = await m.svc.begin(stepUp, returnTo);
   return {
     flowCookie,
-    flow: JSON.parse(flowCookie) as { s: string; n: string; v: string; t: number },
+    flow: openFlow(flowCookie) as { s: string; n: string; v: string; t: number },
   };
 }
 
@@ -278,7 +297,7 @@ describe('SsoService', () => {
     it('binds a step-up flow to the user and session and forces re-authentication', async () => {
       const m = make();
       const { flowCookie } = await start(m, { userId: 'u-1', sessionId: 's-1' });
-      expect(JSON.parse(flowCookie)).toMatchObject({ p: 'stepup', u: 'u-1', sid: 's-1' });
+      expect(openFlow(flowCookie)).toMatchObject({ p: 'stepup', u: 'u-1', sid: 's-1' });
       expect(m.oidc.authorizationUrl.mock.calls[0]![0]).toMatchObject({ reauthenticate: true });
     });
   });
@@ -654,10 +673,10 @@ describe('SsoService', () => {
       expect(failureAudit(m)).toMatchObject({ after: { reason: 'flow_cookie_missing' } });
     });
 
-    it('an unparseable flow cookie gives expired', async () => {
+    it('a flow cookie with an unknown payload gives expired', async () => {
       const m = make();
       const out = await m.svc.complete({
-        flowCookie: '{"nope":true}',
+        flowCookie: sealFlow({ nope: true }),
         code: CODE,
         state: 'x',
         idpError: undefined,
@@ -669,7 +688,7 @@ describe('SsoService', () => {
     it('a flow older than ten minutes gives expired', async () => {
       const m = make();
       const { flow } = await start(m);
-      const stale = JSON.stringify({ ...flow, p: 'login', t: Date.now() - 11 * 60 * 1000 });
+      const stale = sealFlow({ ...flow, p: 'login', t: Date.now() - 11 * 60 * 1000 });
       const out = await m.svc.complete({
         flowCookie: stale,
         code: CODE,
@@ -1027,7 +1046,7 @@ describe('SsoService', () => {
     it('rejects a login flow whose purpose string was swapped for the step-up one', async () => {
       const m = make({ linked: { id: 'i-1', user: USER } });
       const { flow } = await start(m);
-      const forged = JSON.stringify({ ...flow, p: 'login', k: 'weavestream.sso.stepup.v1' });
+      const forged = sealFlow({ ...flow, p: 'login', k: 'weavestream.sso.stepup.v1' });
       const out = await m.svc.complete({
         flowCookie: forged,
         code: CODE,
@@ -1046,7 +1065,7 @@ describe('SsoService', () => {
         const body = { ...flow, p: 'login', ...(k ? { k } : {}) } as Record<string, unknown>;
         if (!k) delete body['k'];
         const out = await m.svc.complete({
-          flowCookie: JSON.stringify(body),
+          flowCookie: sealFlow(body),
           code: CODE,
           state: flow.s,
           idpError: undefined,
@@ -1065,6 +1084,124 @@ describe('SsoService', () => {
       expect(login.k).not.toBe(stepUp.k);
       expect(login.k).toBe('weavestream.sso.login.v1');
       expect(stepUp.k).toBe('weavestream.sso.stepup.v1');
+    });
+  });
+
+  describe('flow cookie encryption', () => {
+    const who = { userId: 'user-readable-check', sessionId: 'session-readable-check' };
+    const complete = (m: Made, flowCookie: string, state: string) =>
+      m.svc.complete({ flowCookie, code: CODE, state, idpError: undefined, meta: META });
+
+    it.each([
+      ['login', (m: Made) => m.svc.begin()],
+      ['step-up', (m: Made) => m.svc.begin(who)],
+      ['link', (m: Made) => m.svc.beginLink(who)],
+    ])('a %s cookie holds no readable state, nonce, verifier, user or session', async (_k, begin) => {
+      const m = make();
+      const { flowCookie } = await begin(m);
+      const flow = openFlow(flowCookie);
+      expect(() => JSON.parse(flowCookie) as unknown).toThrow();
+      const decoded = Buffer.from(flowCookie, 'base64').toString('latin1');
+      for (const v of [flow['s'], flow['n'], flow['v'], who.userId, who.sessionId, flow['k']]) {
+        expect(flowCookie).not.toContain(v);
+        expect(decoded).not.toContain(v);
+      }
+    });
+
+    it('seals every flow under a fresh nonce', async () => {
+      const m = make();
+      const a = (await start(m)).flowCookie;
+      const b = sealFlow(openFlow(a));
+      expect(b).not.toBe(a);
+      expect(openFlow(b)).toEqual(openFlow(a));
+    });
+
+    it('refuses a clear-text cookie from before the upgrade, before any token exchange', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      const { flow } = await start(m);
+      const out = await complete(m, JSON.stringify(flow), flow.s);
+      // Not kept: the person starts again with a new, encrypted cookie.
+      expect(out).toEqual({ ok: false, code: 'expired' });
+      expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
+      expect(failureAudit(m)).toMatchObject({ after: { reason: 'flow_cookie_missing' } });
+    });
+
+    // Blob layout: version (1), kid length (1), kid 'k1' (2), IV (12), tag (16), ciphertext.
+    it.each([
+      ['the format version byte', 0],
+      ['an IV byte', 4],
+      ['an authentication tag byte', 16],
+      ['a ciphertext byte', -1],
+    ])('refuses a cookie with %s changed', async (_where, at) => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      const { flowCookie, flow } = await start(m);
+      const bytes = Buffer.from(flowCookie, 'base64');
+      const i = at < 0 ? bytes.length + at : at;
+      bytes[i] = bytes[i]! ^ 0x01;
+      expect(await complete(m, bytes.toString('base64'), flow.s)).toEqual({ ok: false, code: 'expired' });
+      expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
+    });
+
+    it('refuses a truncated cookie', async () => {
+      const m = make();
+      const { flowCookie, flow } = await start(m);
+      expect(await complete(m, flowCookie.slice(0, 20), flow.s)).toEqual({ ok: false, code: 'expired' });
+    });
+
+    it('refuses a cookie sealed under another key', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      const { flow } = await start(m);
+      const other = cryptoUnder(randomBytes(32)).encrypt(JSON.stringify(flow), SSO_FLOW_COOKIE_AAD);
+      expect(await complete(m, other, flow.s)).toEqual({ ok: false, code: 'expired' });
+      expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
+    });
+
+    it('refuses a pre-AAD (0x01) blob of a valid flow under the same key', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      const { flow } = await start(m);
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', FLOW_KEY, iv);
+      const enc = Buffer.concat([cipher.update(JSON.stringify(flow), 'utf8'), cipher.final()]);
+      const legacy = Buffer.concat([
+        Buffer.from([0x01, 2]),
+        Buffer.from('k1', 'utf8'),
+        iv,
+        cipher.getAuthTag(),
+        enc,
+      ]).toString('base64');
+      expect(await complete(m, legacy, flow.s)).toEqual({ ok: false, code: 'expired' });
+      expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
+    });
+
+    it('refuses a blob sealed under the same key for another purpose', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      const { flow } = await start(m);
+      const elsewhere = flowCrypto.encrypt(JSON.stringify(flow), 'sso-settings:singleton:client-secret');
+      expect(await complete(m, elsewhere, flow.s)).toEqual({ ok: false, code: 'expired' });
+      expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when the payload cannot be encrypted: no cookie, no flow', async () => {
+      const m = make();
+      jest.spyOn(flowCrypto, 'encrypt').mockImplementationOnce(() => {
+        throw new Error('key unavailable');
+      });
+      await expect(m.svc.begin()).rejects.toThrow('key unavailable');
+    });
+
+    it('lets two tabs run: the older tab is refused and the newer tab still signs in', async () => {
+      const m = make({ linked: { id: 'i-1', user: USER } });
+      const older = await start(m);
+      // The browser now holds only the newer tab's cookie.
+      const newer = await start(m);
+      expect(await complete(m, newer.flowCookie, older.flow.s)).toEqual({
+        ok: false,
+        code: 'failed',
+        keepFlow: true,
+      });
+      expect(m.oidc.exchangeCode).not.toHaveBeenCalled();
+      expect(await complete(m, newer.flowCookie, newer.flow.s)).toMatchObject({ ok: true, kind: 'login' });
+      expect(m.oidc.exchangeCode).toHaveBeenCalledWith(CODE, newer.flow.v, expect.anything());
     });
   });
 
@@ -1137,7 +1274,7 @@ describe('SsoService', () => {
   describe('browser session binding (link and step-up)', () => {
     const linkFlow = async (m: Made, over: Partial<Parameters<SsoService['complete']>[0]> = {}) => {
       const { flowCookie } = await m.svc.beginLink({ userId: 'u-1', sessionId: 's-1' });
-      const flow = JSON.parse(flowCookie) as { s: string };
+      const flow = openFlow(flowCookie) as { s: string };
       return m.svc.complete({
         flowCookie,
         code: CODE,
@@ -1217,14 +1354,14 @@ describe('SsoService', () => {
 
     async function startLink(m: Made, bind: { userId: string; sessionId: string }) {
       const { flowCookie } = await m.svc.beginLink(bind);
-      return { flowCookie, flow: JSON.parse(flowCookie) as { s: string; k: string; p: string } };
+      return { flowCookie, flow: openFlow(flowCookie) as { s: string; k: string; p: string } };
     }
 
     it('starts a link flow with its own purpose string, the user and session, and select_account', async () => {
       const m = make();
       const { flow, flowCookie } = await startLink(m, who);
       expect(flow).toMatchObject({ p: 'link', k: 'weavestream.sso.link.v1' });
-      expect(JSON.parse(flowCookie)).toMatchObject({ u: 'u-1', sid: 's-1' });
+      expect(openFlow(flowCookie)).toMatchObject({ u: 'u-1', sid: 's-1' });
       expect(m.oidc.authorizationUrl.mock.calls[0]![0]).toMatchObject({
         selectAccount: true,
         reauthenticate: false,
@@ -1400,7 +1537,7 @@ describe('SsoService', () => {
     it('a login flow cookie cannot complete a link, nor a link cookie a login', async () => {
       const m = make();
       const { flow } = await startLink(m, who);
-      const asLogin = JSON.stringify({ ...flow, p: 'login', n: 'n', v: 'v', t: Date.now() });
+      const asLogin = sealFlow({ ...flow, p: 'login', n: 'n', v: 'v', t: Date.now() });
       const out = await m.svc.complete({
         flowCookie: asLogin,
         code: CODE,

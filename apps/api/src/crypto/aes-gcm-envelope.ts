@@ -73,6 +73,18 @@ export class AesGcmEnvelope {
   }
 
   /**
+   * `decrypt` for a context that never wrote pre-AAD blobs, so has none to
+   * migrate: a legacy 0x01 blob, which skips the AAD check, is refused.
+   */
+  decryptBound(blob: string, aad: string): string {
+    const parsed = this.parseBlob(blob);
+    if (parsed.version !== FORMAT_VERSION) {
+      throw new Error(`${this.opts.blobLabel} blob is not AAD-bound`);
+    }
+    return this.decryptParsed(parsed, aad).toString('utf8');
+  }
+
+  /**
    * Rewraps when the blob is on a stale kid OR still in the legacy
    * pre-AAD format, so one re-encrypt pass both rotates keys and binds
    * every blob to its record identity.

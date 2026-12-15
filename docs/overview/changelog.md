@@ -21,6 +21,14 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 - **Password TOTP codes now match other authenticator apps.** Entries with a period other than 30 seconds showed the 30-second code, and SHA-1, SHA-256 and SHA-512 entries with a short secret showed a code no other app shows. Affected entries now show the correct code, with no action needed. ([#130](https://github.com/Weavestream/Weavestream/issues/130))
 
+### Security
+
+- **The single sign-on flow cookie is now encrypted.** It carries the `state`, `nonce` and PKCE verifier from the start of a sign-in, step-up or account link to the provider's return, and for step-up and linking the user and session the flow is bound to. It was signed, so nobody could change it, but anyone who obtained the cookie could read it. It is now also encrypted with AES-256-GCM under `INTEGRATION_SECRET_KEY`. All other cookie protections and checks stay the same.
+
+### Upgrade notes
+
+- A single sign-on sign-in, step-up or link that is in progress during the upgrade fails with "expired". Start it again. If you run more than one API replica, a retry can fail the same way until every replica runs the new version.
+
 ## [1.16.1] - 2026-12-13
 
 ### Fixed

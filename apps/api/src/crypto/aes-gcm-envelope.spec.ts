@@ -58,6 +58,18 @@ describe('AesGcmEnvelope', () => {
     );
   });
 
+  it('decryptBound refuses legacy 0x01 blobs and still checks the AAD of current ones', () => {
+    const key = randomBytes(32);
+    const envelope = makeEnvelope({ activeKey: key, activeKid: 'current' });
+
+    expect(() => envelope.decryptBound(legacyBlob('current', key, 'legacy'), AAD)).toThrow(
+      /not AAD-bound/,
+    );
+    const bound = envelope.encrypt('bound secret', AAD);
+    expect(envelope.decryptBound(bound, AAD)).toBe('bound secret');
+    expect(() => envelope.decryptBound(bound, 'other-identity')).toThrow();
+  });
+
   it('reencryptIfStale upgrades legacy 0x01 blobs to the AAD-bound format', () => {
     const key = randomBytes(32);
     const envelope = makeEnvelope({ activeKey: key, activeKid: 'current' });

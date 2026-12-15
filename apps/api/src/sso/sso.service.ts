@@ -19,6 +19,10 @@ import {
   type SsoFlowPolicy,
 } from './sso-oidc.service.js';
 import { SsoConfigService } from './sso-config.service.js';
+import {
+  IntegrationSecretEncryptionService,
+  SSO_FLOW_COOKIE_AAD,
+} from '../crypto/integration-secret-encryption.service.js';
 import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
 import { effectiveSession } from '../auth/session-policy.js';
 import { lockUserForDelegatedMint } from '../auth/revoke-api-keys.js';
@@ -32,9 +36,8 @@ const AUTH_TIME_SKEW_SEC = 60;
 export const STEP_UP_START_SKEW_SEC = 30;
 
 /**
- * Fixed strings inside the signed flow payload, verified on read. A signed
- * cookie from one flow (or any other signed value of ours) cannot be replayed
- * into the other.
+ * Fixed strings inside the flow payload, verified on read. A cookie from one
+ * flow (or any other value of ours) cannot be replayed into the other.
  */
 const FLOW_PURPOSE = {
   login: 'weavestream.sso.login.v1',
@@ -222,6 +225,7 @@ export class SsoService {
     private readonly auth: AuthService,
     private readonly stepUp: StepUpService,
     private readonly audit: AuditLogService,
+    private readonly crypto: IntegrationSecretEncryptionService,
   ) {}
 
   async isEnabled(): Promise<boolean> {
@@ -249,7 +253,7 @@ export class SsoService {
 
   /**
    * Start a flow: returns the IdP URL and the value for the signed flow
-   * cookie. `stepUp` binds the flow to the user and session being confirmed
+   * cookie, which is encrypted (see `sealFlow`). `stepUp` binds the flow to the user and session being confirmed
    * (both come from the authenticated request, never from the client).
    */
   async begin(
@@ -304,7 +308,7 @@ export class SsoService {
       ...(who ? { u: who.userId, sid: who.sessionId } : {}),
       ...(returnTo ? { r: returnTo } : {}),
     };
-    return { url, flowCookie: JSON.stringify(flow) };
+    return { url, flowCookie: this.sealFlow(flow) };
   }
 
   /** Complete either flow. Never throws: every failure is a code to redirect with. */
@@ -834,13 +838,27 @@ export class SsoService {
     }
   }
 
+  /**
+   * The flow cookie is signed (no tampering) and encrypted (no reading): the
+   * PKCE verifier, nonce and the bound user and session are not readable
+   * from the cookie (RFC 7636 treats the verifier as a secret). AES-256-GCM
+   * under `INTEGRATION_SECRET_KEY`, bound to its own AAD; the reader refuses
+   * the pre-AAD envelope format, which this cookie never used. A failure to
+   * encrypt throws, so the flow never starts with a clear payload.
+   */
+  private sealFlow(flow: Flow): string {
+    return this.crypto.encrypt(JSON.stringify(flow), SSO_FLOW_COOKIE_AAD);
+  }
+
   private readFlow(raw: unknown): Flow {
     if (typeof raw !== 'string') throw new SsoRefusal('flow_cookie_missing');
     let parsed: Flow;
     try {
-      parsed = flowSchema.parse(JSON.parse(raw));
+      parsed = flowSchema.parse(JSON.parse(this.crypto.decryptBound(raw, SSO_FLOW_COOKIE_AAD)));
     } catch {
-      // Signed by us, so this is a stale format or a bug, not an attacker.
+      // Signed by us, so this is a stale format (a clear-text cookie from
+      // before an upgrade), a key no longer configured, or a bug, not an
+      // attacker. The person starts the sign-in again.
       throw new SsoRefusal('flow_cookie_missing');
     }
     if (parsed.k !== FLOW_PURPOSE[parsed.p]) throw new SsoRefusal('flow_cookie_missing');
