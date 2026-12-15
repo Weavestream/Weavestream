@@ -23,6 +23,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Security
 
+- **The Docker images run on Node.js 24.24.0,** a security release that fixes 4 high-severity flaws in HTTP/2, TLS and crypto ([release notes](https://github.com/nodejs/node/releases/tag/v24.24.0)). CI runs on the same version.
 - **The single sign-on flow cookie is now encrypted.** It carries the `state`, `nonce` and PKCE verifier from the start of a sign-in, step-up or account link to the provider's return, and for step-up and linking the user and session the flow is bound to. It was signed, so nobody could change it, but anyone who obtained the cookie could read it. It is now also encrypted with AES-256-GCM under `INTEGRATION_SECRET_KEY`. All other cookie protections and checks stay the same.
 
 ### Upgrade notes

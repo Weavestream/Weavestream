@@ -12,7 +12,7 @@ env:
   PNPM_VERSION: 11.9.0
   # Exact patch, matching the digest-pinned base in docker/*.Dockerfile.
   # A bare major lets setup-node use an older cached 24.x on the runner.
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
 
 jobs:
   lint:
