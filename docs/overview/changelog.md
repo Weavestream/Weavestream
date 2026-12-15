@@ -13,6 +13,8 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-15
+
 ### Changed
 
 - **otplib is updated to 13.6.0.** Sign-in, step-up and password TOTP codes are the same as before, and enrolled authenticator apps keep working. The MFA enrolment QR code now leaves out the period, digits and algorithm, which authenticator apps assume (30 seconds, 6 digits, SHA-1). A password TOTP secret with no data before its `=` padding is now refused, and an entry saved with one asks you to enter the secret again.
