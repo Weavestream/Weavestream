@@ -2,6 +2,7 @@ import {
   createPasswordSchema,
   passwordVersionSummarySchema,
   restorePasswordVersionSchema,
+  totpConfigSchema,
   updatePasswordSchema,
 } from './password.js';
 
@@ -149,5 +150,21 @@ describe('restorePasswordVersionSchema', () => {
     expect(restorePasswordVersionSchema.safeParse({ fields: ['totpSecret'] }).success).toBe(false);
     expect(restorePasswordVersionSchema.safeParse({ fields: [] }).success).toBe(false);
     expect(restorePasswordVersionSchema.safeParse({ fields: ['url'], x: 1 }).success).toBe(false);
+  });
+});
+
+describe('totpConfigSchema secret', () => {
+  const secret = totpConfigSchema.shape.secret;
+
+  it('normalizes whitespace and case', () => {
+    expect(secret.parse('jbsw y3dp')).toBe('JBSWY3DP');
+  });
+
+  it.each(['========', 'A=======', 'A = = = = = = ='])('rejects %j (no byte before the padding)', (v) => {
+    expect(secret.safeParse(v).success).toBe(false);
+  });
+
+  it.each(['AB======', 'MZXW6YTBOI======', 'JBSWY3DPEHPK3PXP'])('accepts %j', (v) => {
+    expect(secret.safeParse(v).success).toBe(true);
   });
 });

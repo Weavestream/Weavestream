@@ -19,9 +19,9 @@ import type {
 } from '@weavestream/shared';
 import { PASSWORD_RESTORE_FIELDS } from '@weavestream/shared';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { HashAlgorithms, hotpCreateHmacKey } from 'otplib/core';
+import { createGuardrails, generate as generateTotp, type HashAlgorithm } from 'otplib';
 import { computeHibpRangeHash } from './hibp-range-hash.js';
-import { privateAuthenticator } from '../common/otp-authenticator.js';
+import { decodeTotpSecret } from '../common/totp-secret.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuditLogService } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
@@ -956,20 +956,25 @@ export class PasswordsService {
       row.totpSecretCiphertext,
       passwordVaultAad(companyId, id, 'totp'),
     );
-    // A private authenticator, so no option set on the shared otplib
-    // instance can replace the stored settings (issue #130).
-    // `hotpCreateHmacKey` uses the decoded secret as the HMAC key, as RFC
-    // 2104 and other authenticator apps do. otplib's TOTP default repeats a
-    // short key (under 10, 16 or 32 bytes for SHA-1, SHA-256 or SHA-512),
-    // which gives a code that no other app shows.
-    const localAuth = privateAuthenticator({
+    // Every setting comes from the stored row (issue #130). otplib uses the
+    // decoded secret as the HMAC key as it is, as RFC 2104 and other
+    // authenticator apps do. The code and `validUntil` come from one clock
+    // read.
+    const key = decodeTotpSecret(secret);
+    // `totpConfigSchema` now refuses a secret with no byte before its
+    // padding (`========`); an entry saved before that has no usable key.
+    if (key.length === 0) {
+      throw new BadRequestException('The TOTP secret of this entry is empty. Enter it again.');
+    }
+    const now = Date.now();
+    const code = await generateTotp({
+      secret: key,
       algorithm: algorithmNameFor(row.totpAlgorithm),
       digits: row.totpDigits,
-      step: row.totpPeriod,
-      createHmacKey: hotpCreateHmacKey,
+      period: row.totpPeriod,
+      epoch: Math.floor(now / 1000),
+      guardrails: VAULT_TOTP_GUARDRAILS,
     });
-    const code = localAuth.generate(secret);
-    const now = Date.now();
     const periodMs = row.totpPeriod * 1000;
     const validUntil = new Date(Math.ceil(now / periodMs) * periodMs);
 
@@ -1705,16 +1710,23 @@ export class PasswordsService {
   }
 }
 
-function algorithmNameFor(algo: TotpAlgo): HashAlgorithms {
+function algorithmNameFor(algo: TotpAlgo): HashAlgorithm {
   switch (algo) {
     case 'SHA256':
-      return HashAlgorithms.SHA256;
+      return 'sha256';
     case 'SHA512':
-      return HashAlgorithms.SHA512;
+      return 'sha512';
     default:
-      return HashAlgorithms.SHA1;
+      return 'sha1';
   }
 }
+
+/**
+ * otplib 13 rejects a key under 16 or over 64 bytes. The vault stores the
+ * secret another service issued: `totpConfigSchema` accepts 8 to 256 base32
+ * characters (5 to 160 bytes), and otplib 12 gave a code for all of them.
+ */
+const VAULT_TOTP_GUARDRAILS = createGuardrails({ MIN_SECRET_BYTES: 1, MAX_SECRET_BYTES: 160 });
 
 /** Exposed for tests and the `cli reencrypt-passwords` command. */
 export type { Password, PasswordVersion };

@@ -1,4 +1,5 @@
-import { authenticator } from 'otplib';
+import { createHmac } from 'node:crypto';
+import { generate } from 'otplib';
 import { MfaService } from './mfa.service.js';
 import { EnvService } from '../config/env.service.js';
 import type { RedisService } from '../redis/redis.service.js';
@@ -9,6 +10,19 @@ function makeEnv(): EnvService {
     MFA_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   };
   return env;
+}
+
+/** A 32-byte secret, as every enrolled MFA secret is, and its base32 form. */
+const ENROLLED_KEY = Buffer.from('12345678901234567890123456789012');
+const ENROLLED_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA';
+
+/** Plain RFC 6238 (SHA-1, 6 digits, 30 s) with node:crypto. No otplib. */
+function rfc6238(key: Buffer, nowMs: number): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(nowMs / 1000 / 30)));
+  const mac = createHmac('sha1', key).update(counter).digest();
+  const offset = mac[mac.length - 1]! & 0x0f;
+  return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
 
 /** Redis fake: only `set(key, value, 'EX', ttl, 'NX')` is touched. */
@@ -50,7 +64,7 @@ describe('MfaService.verify (TOTP single use)', () => {
     const { redis } = makeRedis();
     const svc = new MfaService(makeEnv(), redis);
     const secret = svc.generateSecret();
-    const code = authenticator.generate(secret);
+    const code = await generate({ secret });
     await expect(svc.verify('u-1', code, secret)).resolves.toBe('ok');
     await expect(svc.verify('u-1', code, secret)).resolves.toBe('replayed');
   });
@@ -59,7 +73,7 @@ describe('MfaService.verify (TOTP single use)', () => {
     const { redis } = makeRedis();
     const svc = new MfaService(makeEnv(), redis);
     const secret = svc.generateSecret();
-    const code = authenticator.generate(secret);
+    const code = await generate({ secret });
     const results = await Promise.all([
       svc.verify('u-1', code, secret),
       svc.verify('u-1', code, secret),
@@ -73,13 +87,13 @@ describe('MfaService.verify (TOTP single use)', () => {
     const secret = svc.generateSecret();
     const t0 = 1_800_000_010_000; // 10 s into a step
     const now = jest.spyOn(Date, 'now').mockReturnValue(t0);
-    const code = authenticator.generate(secret);
+    const code = await generate({ secret });
     await expect(svc.verify('u-1', code, secret)).resolves.toBe('ok');
     now.mockReturnValue(t0 + 30_000); // next step: the code is the "previous" one
     await expect(svc.verify('u-1', code, secret)).resolves.toBe('replayed');
   });
 
-  it('takes the step from the SAME clock read that checkDelta used', async () => {
+  it('takes the step from the SAME clock read that verify used', async () => {
     const { redis, set } = makeRedis();
     const svc = new MfaService(makeEnv(), redis);
     const secret = svc.generateSecret();
@@ -87,7 +101,7 @@ describe('MfaService.verify (TOTP single use)', () => {
     const lastMsOfStep = 60_000 * stepMs - 1; // final millisecond of step 60000-1
     const stepN = Math.floor(lastMsOfStep / stepMs);
     const now = jest.spyOn(Date, 'now').mockReturnValue(lastMsOfStep);
-    const code = authenticator.generate(secret);
+    const code = await generate({ secret });
     // First read lands in step N; any later read lands in step N + 1.
     now.mockReset();
     now.mockReturnValueOnce(lastMsOfStep).mockReturnValue(lastMsOfStep + 1);
@@ -96,19 +110,33 @@ describe('MfaService.verify (TOTP single use)', () => {
     expect(key.endsWith(`:${stepN}`)).toBe(true);
   });
 
-  it('does not change the shared authenticator options (no epoch leaks to other callers)', async () => {
-    const { redis } = makeRedis();
+  it('records the current step when the previous step gives the same code', async () => {
+    // For ENROLLED_KEY, steps 60033356 and 60033357 both give 368442.
+    const { redis, set } = makeRedis();
     const svc = new MfaService(makeEnv(), redis);
-    const secret = svc.generateSecret();
-    const before = { ...authenticator.allOptions() };
-    await svc.verify('u-1', authenticator.generate(secret), secret);
-    const after = authenticator.allOptions();
-    expect(after.window).toBe(before.window);
-    expect(after.step).toBe(before.step);
-    // A later, unrelated call still reads the live clock.
-    const t = 1_900_000_000_000;
-    jest.spyOn(Date, 'now').mockReturnValue(t);
-    expect(authenticator.allOptions().epoch).toBe(t);
+    const previous = 60_033_356 * 30_000 + 10_000;
+    const now = jest.spyOn(Date, 'now').mockReturnValue(previous);
+    expect(rfc6238(ENROLLED_KEY, previous)).toBe('368442');
+    expect(rfc6238(ENROLLED_KEY, previous + 30_000)).toBe('368442');
+    await expect(svc.verify('u-1', '368442', ENROLLED_SECRET)).resolves.toBe('ok');
+    now.mockReturnValue(previous + 30_000);
+    // The fresh code of the next step is not a replay of the used one.
+    await expect(svc.verify('u-1', '368442', ENROLLED_SECRET)).resolves.toBe('ok');
+    expect(set.mock.calls.map(([key]) => key.split(':').pop())).toEqual(['60033356', '60033357']);
+  });
+
+  it.each([
+    [-2, 'invalid'],
+    [-1, 'ok'],
+    [0, 'ok'],
+    [1, 'ok'],
+    [2, 'invalid'],
+  ] as const)('a code %i steps away is %s (one step either side)', async (offset, expected) => {
+    const svc = new MfaService(makeEnv(), makeRedis().redis);
+    const t0 = 1_800_000_010_000; // 10 s into a step
+    jest.spyOn(Date, 'now').mockReturnValue(t0);
+    const code = rfc6238(ENROLLED_KEY, t0 + offset * 30_000);
+    await expect(svc.verify('u-1', code, ENROLLED_SECRET)).resolves.toBe(expected);
   });
 
   it('an invalid code is invalid and never touches Redis (nothing is consumed)', async () => {
@@ -124,7 +152,7 @@ describe('MfaService.verify (TOTP single use)', () => {
     const { redis, set } = makeRedis();
     const svc = new MfaService(makeEnv(), redis);
     const secret = svc.generateSecret();
-    await svc.verify('u-1', authenticator.generate(secret), secret);
+    await svc.verify('u-1', await generate({ secret }), secret);
     expect(set).toHaveBeenCalledWith(expect.any(String), '1', 'EX', 120, 'NX');
   });
 
@@ -132,7 +160,7 @@ describe('MfaService.verify (TOTP single use)', () => {
     const { redis } = makeRedis();
     const svc = new MfaService(makeEnv(), redis);
     const secret = svc.generateSecret();
-    const code = authenticator.generate(secret);
+    const code = await generate({ secret });
     await expect(svc.verify('u-1', code, secret)).resolves.toBe('ok');
     await expect(svc.verify('u-2', code, secret)).resolves.toBe('ok');
   });
@@ -143,10 +171,10 @@ describe('MfaService.verify (TOTP single use)', () => {
     const oldSecret = svc.generateSecret();
     const newSecret = svc.generateSecret();
     await expect(
-      svc.verify('u-1', authenticator.generate(oldSecret), oldSecret),
+      svc.verify('u-1', await generate({ secret: oldSecret }), oldSecret),
     ).resolves.toBe('ok');
     await expect(
-      svc.verify('u-1', authenticator.generate(newSecret), newSecret),
+      svc.verify('u-1', await generate({ secret: newSecret }), newSecret),
     ).resolves.toBe('ok');
     for (const key of store.keys()) {
       expect(key).not.toContain(oldSecret);
@@ -161,7 +189,7 @@ describe('MfaService.verify (TOTP single use)', () => {
     const svc = new MfaService(makeEnv(), redis);
     const secret = svc.generateSecret();
     await expect(
-      svc.verify('u-1', authenticator.generate(secret), secret),
+      svc.verify('u-1', await generate({ secret }), secret),
     ).rejects.toThrow('redis down');
   });
 });
@@ -208,21 +236,25 @@ describe('MfaService.qrMatrix', () => {
   });
 });
 
-describe('MfaService — shared otplib instance (issue #130)', () => {
-  afterEach(() => authenticator.resetOptions());
+describe('MfaService — enrollment', () => {
+  afterEach(() => jest.restoreAllMocks());
+  const svc = new MfaService(makeEnv(), makeRedis().redis);
 
-  it('leaves the shared authenticator at the otplib defaults when constructed', () => {
-    // Reset first: an earlier `describe` body constructs MfaService before
-    // any test runs, so a baseline read here could already hold its change.
-    authenticator.resetOptions();
-    new MfaService(makeEnv(), makeRedis().redis);
-    expect(authenticator.allOptions().step).toBe(30);
-    expect(authenticator.allOptions().window).toBe(0);
+  it('generates a 52-character base32 secret (32 bytes), new each time', () => {
+    const secret = svc.generateSecret();
+    expect(secret).toMatch(/^[A-Z2-7]{52}$/);
+    expect(svc.generateSecret()).not.toBe(secret);
   });
 
-  it('enrolls with a 30 s period whatever is set on the shared authenticator', () => {
-    const svc = new MfaService(makeEnv(), makeRedis().redis);
-    authenticator.options = { step: 60 };
-    expect(svc.otpauthUrl('a@b.c', svc.generateSecret())).toContain('period=30');
+  it('builds the otpauth URL for SHA-1, 6 digits and 30 s (the defaults it leaves out)', () => {
+    expect(svc.otpauthUrl('a@b.c', ENROLLED_SECRET)).toBe(
+      `otpauth://totp/Weavestream:a%40b.c?secret=${ENROLLED_SECRET}&issuer=Weavestream`,
+    );
+  });
+
+  it('verifies the RFC 6238 code of a secret that is already enrolled', async () => {
+    const t = 1_800_000_000_000;
+    jest.spyOn(Date, 'now').mockReturnValue(t);
+    await expect(svc.verify('u-1', rfc6238(ENROLLED_KEY, t), ENROLLED_SECRET)).resolves.toBe('ok');
   });
 });

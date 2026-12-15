@@ -5,7 +5,6 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { authenticator } from 'otplib';
 import type {
   Password,
   PasswordFolder,
@@ -1062,7 +1061,7 @@ describe('PasswordsService — generateTotpCode matches RFC 6238 (issue #130)', 
     return String(code).padStart(digits, '0');
   }
 
-  /** RFC 4648 base32. Not `authenticator.encode`: it clears the high bit of each byte. */
+  /** RFC 4648 base32, written out so no decoder is shared with the code under test. */
   function base32(key: Buffer): string {
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
     let bits = '';
@@ -1101,15 +1100,7 @@ describe('PasswordsService — generateTotpCode matches RFC 6238 (issue #130)', 
   // a step for every period below. Tests read the clock inside a step.
   const T0 = 1_800_000_000_000;
 
-  // What MfaService did to the shared otplib instance before the fix. An
-  // option set there must never reach vault codes.
-  beforeEach(() => {
-    authenticator.options = { step: 30, window: 1 };
-  });
-  afterEach(() => {
-    authenticator.resetOptions();
-    jest.restoreAllMocks();
-  });
+  afterEach(() => jest.restoreAllMocks());
 
   it.each([
     ['SHA1', '12345678901234567890', '94287082'],
@@ -1150,16 +1141,52 @@ describe('PasswordsService — generateTotpCode matches RFC 6238 (issue #130)', 
     expect(next.code).not.toBe(first.code);
   });
 
+  // 5 and 160 bytes are the shortest and longest secrets `totpConfigSchema`
+  // accepts (8 and 256 base32 characters); otplib 13 alone allows 16 to 64.
   it.each(
-    [5, 10, 20, 32].flatMap((bytes) =>
+    [5, 10, 20, 32, 65, 160].flatMap((bytes) =>
       (['SHA1', 'SHA256', 'SHA512'] as const).map((algo) => [bytes, algo] as const),
     ),
   )('uses a %i-byte secret as it is with %s (no otplib key padding)', async (bytes, algo) => {
-    const key = KEY.subarray(0, bytes);
+    const key = Buffer.concat([KEY, KEY, KEY, KEY, KEY]).subarray(0, bytes);
     const now = T0 + 7_000;
     await expect(codeFor(key, algo, 6, 30, now)).resolves.toMatchObject({
       code: rfc6238(key, algo, 6, 30, now),
     });
+  });
+
+  // otplib 12 decoded these; otplib 13's strict decoder rejects the second
+  // (27 characters is not a valid RFC 4648 length).
+  it.each([
+    ['padding', (key: Buffer) => `${base32(key)}======`],
+    ['a trailing partial character', (key: Buffer) => `${base32(key)}Z`],
+  ] as const)('reads a stored secret with %s as before', async (_label, stored) => {
+    const key = KEY.subarray(0, 16);
+    const { svc } = makeStubs({
+      passwords: [
+        passwordRow({
+          id: 'pwd-totp',
+          totpSecretCiphertext: `ENC(${stored(key)})`,
+          totpAlgorithm: 'SHA1',
+          totpDigits: 6,
+          totpPeriod: 30,
+        }),
+      ],
+    });
+    const now = T0 + 7_000;
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    await expect(svc.generateTotpCode(OPERATOR, 'co-1', 'pwd-totp')).resolves.toMatchObject({
+      code: rfc6238(key, 'SHA1', 6, 30, now),
+    });
+  });
+
+  it('refuses with a clear error an entry saved with a padding-only secret', async () => {
+    const { svc } = makeStubs({
+      passwords: [passwordRow({ id: 'pwd-totp', totpSecretCiphertext: 'ENC(========)' })],
+    });
+    await expect(svc.generateTotpCode(OPERATOR, 'co-1', 'pwd-totp')).rejects.toThrow(
+      new BadRequestException('The TOTP secret of this entry is empty. Enter it again.'),
+    );
   });
 
   it('keeps the settings of each entry apart across calls on one service', async () => {

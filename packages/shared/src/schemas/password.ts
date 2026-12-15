@@ -32,7 +32,10 @@ export const totpConfigSchema = z.object({
     .regex(/^[A-Z2-7=\s]+$/i, 'TOTP secret must be base32')
     .min(8)
     .max(256)
-    .transform((v) => v.replace(/\s+/g, '').toUpperCase()),
+    .transform((v) => v.replace(/\s+/g, '').toUpperCase())
+    // Decoding stops at the first `=`, so `========` would be an empty key.
+    // 2 characters (10 bits) are the least that hold 1 byte.
+    .refine((v) => v.split('=')[0]!.length >= 2, 'TOTP secret is too short'),
   algorithm: totpAlgoSchema.default('SHA1'),
   digits: z.number().int().min(6).max(10).default(6),
   period: z.number().int().min(15).max(300).default(30),

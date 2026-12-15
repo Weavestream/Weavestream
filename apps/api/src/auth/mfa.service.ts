@@ -1,23 +1,23 @@
 import { Injectable } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
+import { generateSecret as generateTotpSecret, generateURI, verify as verifyTotp } from 'otplib';
 import QRCode from 'qrcode';
-import { privateAuthenticator } from '../common/otp-authenticator.js';
+import { decodeTotpSecret } from '../common/totp-secret.js';
 import { EnvService } from '../config/env.service.js';
 import { RedisService } from '../redis/redis.service.js';
 
 const ALGO = 'aes-256-gcm';
 /**
  * How long an accepted TOTP step stays marked as used. A code is accepted
- * for the step it belongs to plus one step either side (`window: 1`,
+ * for the step it belongs to plus one step either side (`TOTP_WINDOW`,
  * 30 s steps), so it can be presented for at most 90 s; 120 s covers it
  * with margin.
  */
 const TOTP_USED_TTL_SEC = 120;
 const TOTP_STEP_SEC = 30;
 const TOTP_WINDOW = 1;
-
-/** MFA's own authenticator. The shared otplib instance stays untouched (issue #130). */
-const mfaAuthenticator = privateAuthenticator({ step: TOTP_STEP_SEC, window: TOTP_WINDOW });
+/** Bytes of a new MFA secret (256 bits; every enrolled secret has this size). */
+const TOTP_SECRET_BYTES = 32;
 
 /** Outcome of `MfaService.verify`. A replay is a real code, not a guess. */
 export type TotpVerifyResult = 'ok' | 'invalid' | 'replayed';
@@ -33,11 +33,15 @@ export class MfaService {
   ) {}
 
   generateSecret(): string {
-    return mfaAuthenticator.generateSecret(32);
+    return generateTotpSecret({ length: TOTP_SECRET_BYTES });
   }
 
+  /**
+   * otplib 13 leaves out `period`, `digits` and `algorithm` when they are
+   * the defaults (30, 6, SHA1), which every authenticator app assumes.
+   */
   otpauthUrl(email: string, secret: string): string {
-    return mfaAuthenticator.keyuri(email, 'Weavestream', secret);
+    return generateURI({ issuer: 'Weavestream', label: email, secret, period: TOTP_STEP_SEC });
   }
 
   /**
@@ -90,19 +94,23 @@ export class MfaService {
   /**
    * Check a TOTP code and consume its time step: a code is usable ONCE.
    *
-   * The matched step (`checkDelta` tells us which of the accepted steps
-   * the code belongs to) is recorded with `SET NX`, which is atomic, so
+   * The matched step (otplib's `verify` returns its offset as `delta`) is
+   * recorded with `SET NX`, which is atomic, so
    * of two simultaneous uses exactly one wins. The step is recorded only
    * after the code matched, so wrong guesses consume nothing. The key is
    * per user and includes a short HMAC fingerprint of the secret, so a
    * freshly enrolled secret is not blocked by a step the previous secret
    * used, and the key holds nothing reversible to the secret.
    *
+   * The current step is checked first, then the window. Two adjacent steps
+   * can give the same code; the fresh one must win, or a used previous step
+   * would turn a fresh code into a replay. (otplib 13 checks the window
+   * oldest first, so the current step gets its own call.)
+   *
    * The clock is read ONCE. The matching window and the step number both
-   * come from that one reading (passed as `epoch` to a per-call private
-   * authenticator), so a step boundary between two reads can never record
-   * a different step than the one that matched. The shared otplib
-   * `authenticator` is not touched.
+   * come from that one reading (passed as `epoch` to otplib's `verify`), so
+   * a step boundary between two reads can never record a different step
+   * than the one that matched.
    *
    * Returns `'ok'`, `'invalid'` (no match: nothing is consumed) or
    * `'replayed'` (a match whose step was already used). Callers decide how
@@ -111,19 +119,26 @@ export class MfaService {
    * Backup codes are separate (`MfaBackupCodeService`) and unchanged.
    */
   async verify(userId: string, token: string, plaintextSecret: string): Promise<TotpVerifyResult> {
-    const now = Date.now();
-    let delta: number | null;
+    const epoch = Math.floor(Date.now() / 1000);
+    let step: number;
     try {
-      delta = privateAuthenticator({
-        epoch: now,
-        step: TOTP_STEP_SEC,
-        window: TOTP_WINDOW,
-      }).checkDelta(token, plaintextSecret);
+      const options = {
+        secret: decodeTotpSecret(plaintextSecret),
+        token,
+        epoch,
+        period: TOTP_STEP_SEC,
+      };
+      let result = await verifyTotp(options);
+      if (!result.valid) {
+        result = await verifyTotp({ ...options, epochTolerance: TOTP_WINDOW * TOTP_STEP_SEC });
+      }
+      if (!result.valid) return 'invalid';
+      step = Math.floor(epoch / TOTP_STEP_SEC) + result.delta;
     } catch {
+      // otplib throws on a token that is not `digits` digits long; that is
+      // a wrong code, the same as a mismatch.
       return 'invalid';
     }
-    if (delta === null) return 'invalid';
-    const step = Math.floor(now / 1000 / TOTP_STEP_SEC) + delta;
     const fingerprint = createHmac('sha256', Buffer.from(this.env.values.MFA_ENCRYPTION_KEY, 'base64'))
       .update(`totp-replay-fingerprint:${plaintextSecret}`)
       .digest('hex')
