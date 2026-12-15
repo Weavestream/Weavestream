@@ -1,9 +1,11 @@
+import { createHmac } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { authenticator } from 'otplib';
 import type {
   Password,
   PasswordFolder,
@@ -1044,6 +1046,136 @@ describe('PasswordsService — revealVersion / generateTotpCode', () => {
     await expect(
       svc.generateTotpCode(CLIENT, 'co-1', 'pwd-internal'),
     ).rejects.toThrow(NotFoundException);
+  });
+});
+
+describe('PasswordsService — generateTotpCode matches RFC 6238 (issue #130)', () => {
+  type Algo = 'SHA1' | 'SHA256' | 'SHA512';
+
+  /** Plain RFC 6238 with node:crypto. No otplib, so it cannot share an otplib bug. */
+  function rfc6238(key: Buffer, algo: Algo, digits: number, period: number, nowMs: number): string {
+    const counter = Buffer.alloc(8);
+    counter.writeBigUInt64BE(BigInt(Math.floor(nowMs / 1000 / period)));
+    const mac = createHmac(algo.toLowerCase(), key).update(counter).digest();
+    const offset = mac[mac.length - 1]! & 0x0f;
+    const code = (mac.readUInt32BE(offset) & 0x7fffffff) % 10 ** digits;
+    return String(code).padStart(digits, '0');
+  }
+
+  /** RFC 4648 base32. Not `authenticator.encode`: it clears the high bit of each byte. */
+  function base32(key: Buffer): string {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = '';
+    for (const byte of key) bits += byte.toString(2).padStart(8, '0');
+    let out = '';
+    for (let i = 0; i < bits.length; i += 5) {
+      out += alphabet[parseInt(bits.slice(i, i + 5).padEnd(5, '0'), 2)];
+    }
+    return out;
+  }
+
+  function totpRow(id: string, key: Buffer, algo: Algo, digits: number, period: number) {
+    return passwordRow({
+      id,
+      totpSecretCiphertext: `ENC(${base32(key)})`,
+      totpAlgorithm: algo,
+      totpDigits: digits,
+      totpPeriod: period,
+    });
+  }
+
+  async function codeFor(key: Buffer, algo: Algo, digits: number, period: number, nowMs: number) {
+    const { svc } = makeStubs({ passwords: [totpRow('pwd-totp', key, algo, digits, period)] });
+    jest.spyOn(Date, 'now').mockReturnValue(nowMs);
+    return svc.generateTotpCode(OPERATOR, 'co-1', 'pwd-totp');
+  }
+
+  // Fixed fixtures: the seed from the issue (RFC 6238's SHA-1 seed), and
+  // bytes with the high bit set for the key-length cases.
+  const ISSUE_SEED = Buffer.from('12345678901234567890');
+  const KEY = Buffer.from(
+    'f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80',
+    'hex',
+  );
+  // 1_800_000_000 s is a multiple of 15, 30, 60, 90 and 300 s, so T0 starts
+  // a step for every period below. Tests read the clock inside a step.
+  const T0 = 1_800_000_000_000;
+
+  // What MfaService did to the shared otplib instance before the fix. An
+  // option set there must never reach vault codes.
+  beforeEach(() => {
+    authenticator.options = { step: 30, window: 1 };
+  });
+  afterEach(() => {
+    authenticator.resetOptions();
+    jest.restoreAllMocks();
+  });
+
+  it.each([
+    ['SHA1', '12345678901234567890', '94287082'],
+    ['SHA256', '12345678901234567890123456789012', '46119246'],
+    ['SHA512', '1234567890123456789012345678901234567890123456789012345678901234', '90693936'],
+  ] as const)('gives the RFC 6238 Appendix B code for %s', async (algo, seed, expected) => {
+    expect(rfc6238(Buffer.from(seed), algo, 8, 30, 59_000)).toBe(expected);
+    await expect(codeFor(Buffer.from(seed), algo, 8, 30, 59_000)).resolves.toMatchObject({
+      code: expected,
+    });
+  });
+
+  it.each([
+    ['SHA1', 6, 30],
+    ['SHA256', 8, 60],
+    ['SHA1', 6, 15],
+    ['SHA512', 8, 90],
+    ['SHA256', 8, 300],
+    ['SHA1', 10, 60],
+  ] as const)('uses the stored settings: %s, %i digits, %i s', async (algo, digits, period) => {
+    const now = T0 + 7_000;
+    await expect(codeFor(KEY, algo, digits, period, now)).resolves.toEqual({
+      code: rfc6238(KEY, algo, digits, period, now),
+      algorithm: algo,
+      digits,
+      period,
+      validUntil: new Date(T0 + period * 1000),
+    });
+  });
+
+  it('keeps the reported 60 s code across the 30 s mark and changes it in the next step', async () => {
+    const first = await codeFor(ISSUE_SEED, 'SHA256', 8, 60, T0 + 15_000);
+    const second = await codeFor(ISSUE_SEED, 'SHA256', 8, 60, T0 + 45_000);
+    const next = await codeFor(ISSUE_SEED, 'SHA256', 8, 60, T0 + 75_000);
+    expect(first.code).toBe(rfc6238(ISSUE_SEED, 'SHA256', 8, 60, T0));
+    expect(second.code).toBe(first.code);
+    expect(next.code).toBe(rfc6238(ISSUE_SEED, 'SHA256', 8, 60, T0 + 60_000));
+    expect(next.code).not.toBe(first.code);
+  });
+
+  it.each(
+    [5, 10, 20, 32].flatMap((bytes) =>
+      (['SHA1', 'SHA256', 'SHA512'] as const).map((algo) => [bytes, algo] as const),
+    ),
+  )('uses a %i-byte secret as it is with %s (no otplib key padding)', async (bytes, algo) => {
+    const key = KEY.subarray(0, bytes);
+    const now = T0 + 7_000;
+    await expect(codeFor(key, algo, 6, 30, now)).resolves.toMatchObject({
+      code: rfc6238(key, algo, 6, 30, now),
+    });
+  });
+
+  it('keeps the settings of each entry apart across calls on one service', async () => {
+    const { svc } = makeStubs({
+      passwords: [
+        totpRow('pwd-60', ISSUE_SEED, 'SHA256', 8, 60),
+        totpRow('pwd-30', KEY, 'SHA1', 6, 30),
+      ],
+    });
+    const now = T0 + 37_000;
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    const expected60 = rfc6238(ISSUE_SEED, 'SHA256', 8, 60, now);
+    const expected30 = rfc6238(KEY, 'SHA1', 6, 30, now);
+    expect((await svc.generateTotpCode(OPERATOR, 'co-1', 'pwd-60')).code).toBe(expected60);
+    expect((await svc.generateTotpCode(OPERATOR, 'co-1', 'pwd-30')).code).toBe(expected30);
+    expect((await svc.generateTotpCode(OPERATOR, 'co-1', 'pwd-60')).code).toBe(expected60);
   });
 });
 

@@ -19,8 +19,9 @@ import type {
 } from '@weavestream/shared';
 import { PASSWORD_RESTORE_FIELDS } from '@weavestream/shared';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { authenticator } from 'otplib';
+import { HashAlgorithms, hotpCreateHmacKey } from 'otplib/core';
 import { computeHibpRangeHash } from './hibp-range-hash.js';
+import { privateAuthenticator } from '../common/otp-authenticator.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuditLogService } from '../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
@@ -955,17 +956,18 @@ export class PasswordsService {
       row.totpSecretCiphertext,
       passwordVaultAad(companyId, id, 'totp'),
     );
-    // `clone()` carries the default presets (keyDecoder, createDigest,
-    // etc.) from `authenticator`'s built-in defaults and merges in just
-    // the overrides we need. `create({})` would drop them and throw
-    // "Expecting options.keyDecoder to be a function." on generate.
-    // `algorithmNameFor` only ever yields 'sha1'/'sha256'/'sha512'
-    // which matches the HashAlgorithms enum otplib expects.
-    const localAuth = authenticator.clone({
+    // A private authenticator, so no option set on the shared otplib
+    // instance can replace the stored settings (issue #130).
+    // `hotpCreateHmacKey` uses the decoded secret as the HMAC key, as RFC
+    // 2104 and other authenticator apps do. otplib's TOTP default repeats a
+    // short key (under 10, 16 or 32 bytes for SHA-1, SHA-256 or SHA-512),
+    // which gives a code that no other app shows.
+    const localAuth = privateAuthenticator({
       algorithm: algorithmNameFor(row.totpAlgorithm),
       digits: row.totpDigits,
       step: row.totpPeriod,
-    } as never);
+      createHmacKey: hotpCreateHmacKey,
+    });
     const code = localAuth.generate(secret);
     const now = Date.now();
     const periodMs = row.totpPeriod * 1000;
@@ -1703,14 +1705,14 @@ export class PasswordsService {
   }
 }
 
-function algorithmNameFor(algo: TotpAlgo): 'sha1' | 'sha256' | 'sha512' {
+function algorithmNameFor(algo: TotpAlgo): HashAlgorithms {
   switch (algo) {
     case 'SHA256':
-      return 'sha256';
+      return HashAlgorithms.SHA256;
     case 'SHA512':
-      return 'sha512';
+      return HashAlgorithms.SHA512;
     default:
-      return 'sha1';
+      return HashAlgorithms.SHA1;
   }
 }
 

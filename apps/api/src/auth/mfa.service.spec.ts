@@ -207,3 +207,22 @@ describe('MfaService.qrMatrix', () => {
     expect(svc.qrMatrix(url).path).not.toBe(svc.qrMatrix(other).path);
   });
 });
+
+describe('MfaService — shared otplib instance (issue #130)', () => {
+  afterEach(() => authenticator.resetOptions());
+
+  it('leaves the shared authenticator at the otplib defaults when constructed', () => {
+    // Reset first: an earlier `describe` body constructs MfaService before
+    // any test runs, so a baseline read here could already hold its change.
+    authenticator.resetOptions();
+    new MfaService(makeEnv(), makeRedis().redis);
+    expect(authenticator.allOptions().step).toBe(30);
+    expect(authenticator.allOptions().window).toBe(0);
+  });
+
+  it('enrolls with a 30 s period whatever is set on the shared authenticator', () => {
+    const svc = new MfaService(makeEnv(), makeRedis().redis);
+    authenticator.options = { step: 60 };
+    expect(svc.otpauthUrl('a@b.c', svc.generateSecret())).toContain('period=30');
+  });
+});

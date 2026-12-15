@@ -13,6 +13,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- **Password TOTP codes now match other authenticator apps.** Entries with a period other than 30 seconds showed the 30-second code, and SHA-1, SHA-256 and SHA-512 entries with a short secret showed a code no other app shows. Affected entries now show the correct code, with no action needed. ([#130](https://github.com/Weavestream/Weavestream/issues/130))
+
 ## [1.16.1] - 2026-12-13
 
 ### Fixed

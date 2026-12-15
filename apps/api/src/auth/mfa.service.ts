@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { authenticator } from 'otplib';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
+import { privateAuthenticator } from '../common/otp-authenticator.js';
 import { EnvService } from '../config/env.service.js';
 import { RedisService } from '../redis/redis.service.js';
 
@@ -16,6 +16,9 @@ const TOTP_USED_TTL_SEC = 120;
 const TOTP_STEP_SEC = 30;
 const TOTP_WINDOW = 1;
 
+/** MFA's own authenticator. The shared otplib instance stays untouched (issue #130). */
+const mfaAuthenticator = privateAuthenticator({ step: TOTP_STEP_SEC, window: TOTP_WINDOW });
+
 /** Outcome of `MfaService.verify`. A replay is a real code, not a guess. */
 export type TotpVerifyResult = 'ok' | 'invalid' | 'replayed';
 
@@ -27,16 +30,14 @@ export class MfaService {
   constructor(
     private readonly env: EnvService,
     private readonly redis: RedisService,
-  ) {
-    authenticator.options = { window: TOTP_WINDOW, step: TOTP_STEP_SEC };
-  }
+  ) {}
 
   generateSecret(): string {
-    return authenticator.generateSecret(32);
+    return mfaAuthenticator.generateSecret(32);
   }
 
   otpauthUrl(email: string, secret: string): string {
-    return authenticator.keyuri(email, 'Weavestream', secret);
+    return mfaAuthenticator.keyuri(email, 'Weavestream', secret);
   }
 
   /**
@@ -98,10 +99,10 @@ export class MfaService {
    * used, and the key holds nothing reversible to the secret.
    *
    * The clock is read ONCE. The matching window and the step number both
-   * come from that one reading (passed to a per-call clone of the
-   * authenticator as `epoch`), so a step boundary between two reads can
-   * never record a different step than the one that matched. The shared
-   * `authenticator` options are not touched.
+   * come from that one reading (passed as `epoch` to a per-call private
+   * authenticator), so a step boundary between two reads can never record
+   * a different step than the one that matched. The shared otplib
+   * `authenticator` is not touched.
    *
    * Returns `'ok'`, `'invalid'` (no match: nothing is consumed) or
    * `'replayed'` (a match whose step was already used). Callers decide how
@@ -113,9 +114,11 @@ export class MfaService {
     const now = Date.now();
     let delta: number | null;
     try {
-      delta = authenticator
-        .clone({ epoch: now, step: TOTP_STEP_SEC, window: TOTP_WINDOW })
-        .checkDelta(token, plaintextSecret);
+      delta = privateAuthenticator({
+        epoch: now,
+        step: TOTP_STEP_SEC,
+        window: TOTP_WINDOW,
+      }).checkDelta(token, plaintextSecret);
     } catch {
       return 'invalid';
     }
