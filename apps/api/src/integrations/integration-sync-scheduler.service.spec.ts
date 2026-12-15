@@ -7,7 +7,7 @@ describe('IntegrationSyncSchedulerService', () => {
     expect(envSchema.shape.INTEGRATION_SYNC_DEFAULT_CRON.parse(undefined)).toBe('*/15 * * * *');
   });
 
-  /** BullMQ 5.76 lists Job Schedulers under `key`; `id` is often absent. */
+  /** BullMQ lists Job Schedulers under `key`; `id` is optional. */
   type SchedulerEntry = { id?: string; key?: string };
   type ActiveRow = { id: string; syncCron: string | null; name: string; driver: string };
 
@@ -19,14 +19,12 @@ describe('IntegrationSyncSchedulerService', () => {
    */
   function setup(
     row: null | { status: string; syncCron: string | null } = { status: 'ACTIVE', syncCron: null },
-    sweep: { schedulers?: SchedulerEntry[]; repeatables?: Array<{ key: string }>; active?: ActiveRow[] } = {},
+    sweep: { schedulers?: SchedulerEntry[]; active?: ActiveRow[] } = {},
   ) {
     const makeQueue = () => ({
       removeJobScheduler: jest.fn().mockResolvedValue(undefined),
       upsertJobScheduler: jest.fn().mockResolvedValue(undefined),
       getJobSchedulers: jest.fn().mockResolvedValue(sweep.schedulers ?? []),
-      getRepeatableJobs: jest.fn().mockResolvedValue(sweep.repeatables ?? []),
-      removeRepeatableByKey: jest.fn().mockResolvedValue(undefined),
     });
     const orchestrator = makeQueue();
     const cloudflare = makeQueue();
@@ -140,9 +138,9 @@ describe('IntegrationSyncSchedulerService', () => {
         schedulers: [
           { key: 'scheduled-a' },
           { key: 'scheduled:legacy-colon' },
-          // BullMQ 5.76 sets `id` on some entries; it wins over `key`.
+          // When BullMQ sets `id`, it wins over `key`.
           { id: 'scheduled-b', key: 'ignored-when-id-present' },
-          // A legacy-shaped zset member and an unidentifiable one — not ours.
+          // An md5-keyed entry and an unidentifiable one — not ours.
           { key: '3f2a9c81d4be5f6a7c8d9e0f3f2a9c81' },
           {},
         ],
@@ -155,22 +153,6 @@ describe('IntegrationSyncSchedulerService', () => {
           'scheduled-a', 'scheduled:legacy-colon', 'scheduled-b',
         ]);
       }
-    });
-
-    it('sweeps legacy repeatables only after every scheduler is gone', async () => {
-      const { service, orchestrator } = setup(null, {
-        schedulers: [{ key: 'scheduled-a' }],
-        repeatables: [{ key: 'legacy-md5-one' }, { key: 'legacy-md5-two' }],
-      });
-
-      await service.refreshAll();
-
-      expect(orchestrator.removeRepeatableByKey.mock.calls.map((c) => c[0]))
-        .toEqual(['legacy-md5-one', 'legacy-md5-two']);
-      // Both live in one Redis zset, so an interleaved pass could remove an
-      // entry the other half just wrote.
-      expect(Math.max(...orchestrator.removeJobScheduler.mock.invocationCallOrder))
-        .toBeLessThan(Math.min(...orchestrator.removeRepeatableByKey.mock.invocationCallOrder));
     });
 
     it('warns about a stuck removal and still registers every ACTIVE integration', async () => {

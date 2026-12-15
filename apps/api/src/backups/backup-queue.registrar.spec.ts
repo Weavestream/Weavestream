@@ -5,9 +5,8 @@ import { BackupQueueRegistrar } from './backup-queue.registrar.js';
  * The registrar's whole job is Redis-side bookkeeping, so these specs
  * pin the BullMQ call shapes: which scheduler ids get removed, what
  * `upsertJobScheduler` receives, and — critically — the boot ordering
- * invariant (scheduler removals → legacy sweep → registrations),
- * because schedulers and legacy repeatables share one Redis zset and
- * `removeRepeatableByKey` would delete a just-registered scheduler.
+ * invariant (scheduler removals → registrations), because a removal
+ * that ran after a registration would delete the scheduler it wrote.
  */
 describe('BackupQueueRegistrar', () => {
   interface ConfigRow {
@@ -19,15 +18,12 @@ describe('BackupQueueRegistrar', () => {
 
   function setup(opts: {
     schedulers?: Array<{ id?: string; key?: string }>;
-    repeatables?: Array<{ key: string }>;
     configs?: ConfigRow[];
     config?: ConfigRow | null;
   } = {}) {
     const queue = {
       getJobSchedulers: jest.fn().mockResolvedValue(opts.schedulers ?? []),
       removeJobScheduler: jest.fn().mockResolvedValue(undefined),
-      getRepeatableJobs: jest.fn().mockResolvedValue(opts.repeatables ?? []),
-      removeRepeatableByKey: jest.fn().mockResolvedValue(undefined),
       upsertJobScheduler: jest.fn().mockResolvedValue(undefined),
     };
     const prisma = {
@@ -57,16 +53,15 @@ describe('BackupQueueRegistrar', () => {
   const last = (fn: jest.Mock) => Math.max(...fn.mock.invocationCallOrder);
 
   describe('onApplicationBootstrap', () => {
-    it('removes backup-config-* schedulers (also when listed under `key` only), sweeps every legacy repeatable, and asks only for enabled configs', async () => {
+    it('removes backup-config-* schedulers (also when listed under `key` only) and asks only for enabled configs', async () => {
       const { registrar, queue, prisma } = setup({
         schedulers: [
-          // BullMQ 5.76 lists schedulers under `key`, not `id`.
+          // BullMQ lists schedulers under `key`, not `id`.
           { key: 'backup-config-cfg-a' },
           { id: 'backup-config-cfg-b', key: 'ignored-when-id-present' },
-          // Legacy-shaped zset member — not ours, left to the sweep.
+          // A zset member that is not ours — left alone.
           { key: '3f2a9c81d4be5f6a7c8d9e0f3f2a9c81' },
         ],
-        repeatables: [{ key: 'legacy-md5-one' }, { key: 'legacy-md5-two' }],
         configs: [
           { id: 'cfg-1', cron: '0 3 * * *', timezone: null, enabled: true },
         ],
@@ -77,10 +72,6 @@ describe('BackupQueueRegistrar', () => {
       expect(queue.removeJobScheduler.mock.calls.map((c) => c[0])).toEqual([
         'backup-config-cfg-a',
         'backup-config-cfg-b',
-      ]);
-      expect(queue.removeRepeatableByKey.mock.calls.map((c) => c[0])).toEqual([
-        'legacy-md5-one',
-        'legacy-md5-two',
       ]);
       expect(prisma.backupConfig.findMany).toHaveBeenCalledWith({
         where: { enabled: true },
@@ -123,13 +114,12 @@ describe('BackupQueueRegistrar', () => {
       );
     });
 
-    it('orders the pass: all scheduler removals, then all legacy removals, then the first upsert', async () => {
+    it('orders the pass: all scheduler removals, then the first upsert', async () => {
       const { registrar, queue } = setup({
         schedulers: [
           { key: 'backup-config-a' },
           { key: 'backup-config-b' },
         ],
-        repeatables: [{ key: 'legacy-1' }, { key: 'legacy-2' }],
         configs: [
           { id: 'cfg-1', cron: '0 3 * * *', timezone: null, enabled: true },
         ],
@@ -138,9 +128,6 @@ describe('BackupQueueRegistrar', () => {
       await registrar.onApplicationBootstrap();
 
       expect(last(queue.removeJobScheduler)).toBeLessThan(
-        first(queue.removeRepeatableByKey),
-      );
-      expect(last(queue.removeRepeatableByKey)).toBeLessThan(
         first(queue.upsertJobScheduler),
       );
     });

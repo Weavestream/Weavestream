@@ -8,10 +8,7 @@ import type { Queue } from 'bullmq';
 import { EnvService } from '../config/env.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { QueuesService } from '../queues/queues.service.js';
-import {
-  removeJobSchedulers,
-  removeRepeatables,
-} from '../queues/repeatable-registration.js';
+import { removeJobSchedulers } from '../queues/repeatable-registration.js';
 import { IntegrationDriverRegistry } from './drivers/integration-driver.registry.js';
 
 /**
@@ -29,11 +26,9 @@ const SYNC_SCHEDULE_TZ = 'Etc/UTC';
  * `IntegrationSyncQueueRegistrar` (API only) so it never runs in the
  * worker process — see registrar for details.
  *
- * Uses BullMQ v5 Job Schedulers (`upsertJobScheduler` / `removeJobScheduler`)
- * because the legacy `add(... { repeat, jobId })` path stores entries
- * under a hashed key rather than the `jobId` we pass, which makes them
- * impossible to remove deterministically afterwards. Job Schedulers key
- * the entry by `jobSchedulerId` directly, so removal-by-id Just Works.
+ * Uses BullMQ Job Schedulers (`upsertJobScheduler` / `removeJobScheduler`),
+ * which key the entry by `jobSchedulerId` directly, so removal-by-id Just
+ * Works.
  */
 @Injectable()
 export class IntegrationSyncSchedulerService {
@@ -96,31 +91,22 @@ export class IntegrationSyncSchedulerService {
 
   /**
    * Boot-time sweep: clear every `scheduled-*` registration on both
-   * queues — including legacy `add({ repeat })` entries left over from
-   * before we migrated to Job Schedulers — then re-register one per
-   * ACTIVE integration. Stale registrations (deleted, paused, or cron
-   * cleared since the last boot) are dropped here.
+   * queues, then re-register one per ACTIVE integration. Stale
+   * registrations (deleted, paused, or cron cleared since the last boot)
+   * are dropped here.
    */
   async refreshAll(): Promise<void> {
     const orchQueue = this.queues.get(QueueNames.integrationSyncOrchestrator);
     const cfQueue = this.queues.get(QueueNames.cloudflareDriftSweep);
 
     for (const queue of [orchQueue, cfQueue]) {
-      // 1. Remove every Job Scheduler whose id matches our prefix.
-      //    `removeJobSchedulers` owns the BullMQ 5.76 quirk that lists
-      //    them under `key` rather than `id`.
+      // Remove every Job Scheduler whose id matches our prefix.
+      // `removeJobSchedulers` owns the BullMQ quirk that lists them under
+      // `key` rather than `id`.
       await removeJobSchedulers(queue, {
         onError: 'skip',
-        onSkipped: (id, err) => this.warnSweepFailure('scheduler', id, err),
+        onSkipped: (id, err) => this.warnSweepFailure(id, err),
         match: (id) => id.startsWith('scheduled-') || id.startsWith('scheduled:'),
-      });
-      // 2. Sweep up legacy `add({ repeat })` entries left by older
-      //    releases. `removeRepeatables` removes every legacy entry and
-      //    never a Job Scheduler; nothing creates legacy entries any
-      //    more, so every one left is stale.
-      await removeRepeatables(queue, {
-        onError: 'skip',
-        onSkipped: (key, err) => this.warnSweepFailure('legacy repeatable', key, err),
       });
     }
 
@@ -196,10 +182,10 @@ export class IntegrationSyncSchedulerService {
    * still continues — 1 stuck key must not cost every other schedule —
    * but the failure is reported rather than discarded.
    */
-  private warnSweepFailure(kind: string, id: string, err: unknown): void {
+  private warnSweepFailure(id: string, err: unknown): void {
     this.logger.warn(
       { err: err instanceof Error ? err.message : String(err), key: id },
-      `failed to remove a stale ${kind}; it may double-fire until the next API restart`,
+      'failed to remove a stale scheduler; it may double-fire until the next API restart',
     );
   }
 

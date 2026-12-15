@@ -16,6 +16,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Changed
 
 - **otplib is updated to 13.6.0.** Sign-in, step-up and password TOTP codes are the same as before, and enrolled authenticator apps keep working. The MFA enrolment QR code now leaves out the period, digits and algorithm, which authenticator apps assume (30 seconds, 6 digits, SHA-1). A password TOTP secret with no data before its `=` padding is now refused, and an entry saved with one asks you to enter the secret again.
+- **The background job queue moves to BullMQ 6 and ioredis 6.** Jobs and schedules that the previous release left in Redis keep running, with no action needed.
 
 ### Fixed
 
@@ -29,6 +30,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Upgrade notes
 
 - A single sign-on sign-in, step-up or link that is in progress during the upgrade fails with "expired". Start it again. If you run more than one API replica, a retry can fail the same way until every replica runs the new version.
+- If you upgrade from 1.10.0 or older, upgrade to 1.16.1 first and start it once. Releases from 1.10.1 to 1.16.1 remove the old repeatable jobs that 1.10.0 and older left in Redis, and this release cannot remove them. If you skip this step, some scheduled jobs can run twice.
 
 ## [1.16.1] - 2026-12-13
 

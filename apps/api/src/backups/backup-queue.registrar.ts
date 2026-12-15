@@ -10,37 +10,27 @@ import {
 } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { QueuesService } from '../queues/queues.service.js';
-import {
-  removeJobSchedulers,
-  removeRepeatables,
-} from '../queues/repeatable-registration.js';
+import { removeJobSchedulers } from '../queues/repeatable-registration.js';
 
 /**
  * Scheduler ids are colon-free and prefixed so the boot sweep can tell
  * our registrations apart from anything else in BullMQ's shared
- * `repeat` zset (legacy entries live there as opaque md5 hashes).
+ * `repeat` zset.
  */
 const SCHEDULER_ID_PREFIX = 'backup-config-';
 
 /**
- * Registers a BullMQ v5 Job Scheduler for every enabled `BackupConfig`
+ * Registers a BullMQ Job Scheduler for every enabled `BackupConfig`
  * row on API boot, and reconciles a single config after every CRUD
  * mutation via `reassert(configId)`.
  *
  * Pattern mirrors `IntegrationSyncSchedulerService`. Job Schedulers
  * (`upsertJobScheduler` / `removeJobScheduler`) key the registration by
- * id, so removal is deterministic. The legacy `add(..., { repeat,
- * jobId })` path this replaces stores entries under a hashed key, and
- * in BullMQ 5.76 `getRepeatableJobs()` returns them without any `id`
- * field — the previous id-matching removal here could never match, so
- * disabling, editing, or deleting a schedule never actually
- * unregistered it and disabled schedules kept dumping.
+ * id, so removal is deterministic.
  *
  * Two deliberate deviations from the integrations precedent:
- *  - Boot-sweep failures are not swallowed per entry. A legacy
- *    repeatable that survives the sweep while we register the new
- *    scheduler would fire twice per cron tick until the next restart,
- *    so a failed sweep aborts the pass before any registration.
+ *  - Boot-sweep failures are not swallowed per entry: a failed sweep
+ *    logs an error and aborts the pass before any registration.
  *  - `tz` is always passed, falling back to `Etc/UTC`. With `tz`
  *    omitted BullMQ's cron-parser fires in the process-local timezone,
  *    which violates the documented "Empty = Etc/UTC" contract (admin
@@ -63,26 +53,19 @@ export class BackupQueueRegistrar implements OnApplicationBootstrap {
     const queue = this.queues.get(QueueNames.backup);
 
     // Sweep before registering, and abort registration if the sweep
-    // fails — a surviving legacy repeatable next to a fresh scheduler
-    // is the duplicate-execution bug all over again. Order matters:
-    // schedulers and legacy repeatables share one Redis zset, and
-    // `removeRepeatableByKey` would remove a just-registered scheduler
-    // as readily as a legacy entry.
+    // fails. Order matters: a sweep that ran after a registration would
+    // remove the scheduler it just wrote.
     try {
-      // 1. Our own Job Schedulers — stale ids from configs deleted or
-      //    disabled while the API was down. `removeJobSchedulers` owns
-      //    the BullMQ 5.76 quirk that lists them under `key`, not `id`.
+      // Our own Job Schedulers — stale ids from configs deleted or
+      // disabled while the API was down. `removeJobSchedulers` owns the
+      // BullMQ quirk that lists them under `key`, not `id`.
       await removeJobSchedulers(queue, {
         onError: 'throw',
         match: (id) => id.startsWith(SCHEDULER_ID_PREFIX),
       });
-      // 2. Legacy `add({ repeat })` entries left by older releases.
-      //    `removeRepeatables` removes every legacy entry and never a
-      //    Job Scheduler; nothing creates legacy entries any more.
-      await removeRepeatables(queue, { onError: 'throw' });
     } catch (err) {
       this.logger.error(
-        `Backup schedule sweep failed — skipping registration until the next API restart so a leftover legacy repeatable cannot double-fire: ${
+        `Backup schedule sweep failed — skipping registration until the next API restart: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
