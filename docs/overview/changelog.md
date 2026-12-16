@@ -13,6 +13,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- The article link picker finds devices and other assets by partial name, including hyphenated hostnames.
+
 ## [1.17.0] - 2026-12-15
 
 ### Changed

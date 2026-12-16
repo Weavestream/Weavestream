@@ -8,6 +8,7 @@ import {
 } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
+import { escapeLikePattern } from '../common/like-pattern.js';
 import { entityHrefFor } from './entity-href.js';
 import { clientReadableUploadSql } from '../uploads/client-upload-visibility.js';
 
@@ -94,6 +95,7 @@ export class SearchService {
   async search(
     actor: AuthedUser,
     req: SearchRequest,
+    { matchAssetNames = false } = {},
   ): Promise<SearchRunResult> {
     const q = req.q.trim();
     const limit = Math.min(Math.max(req.limit ?? 10, 1), 50);
@@ -167,7 +169,12 @@ export class SearchService {
     `;
 
     // ---- WHERE ----
-    const whereParts: Prisma.Sql[] = [Prisma.sql`si.${tsvectorCol} @@ ${tsq}`];
+    const textMatch = Prisma.sql`si.${tsvectorCol} @@ ${tsq}`;
+    const whereParts: Prisma.Sql[] = [
+      matchAssetNames && kinds.includes('asset')
+        ? Prisma.sql`(${textMatch} OR (si.entity_type = 'asset' AND si.title ILIKE ${`%${escapeLikePattern(q)}%`}))`
+        : textMatch,
+    ];
 
     if (kinds.length < searchEntityKinds.length) {
       whereParts.push(
@@ -523,15 +530,19 @@ export class SearchService {
     if (kinds.has('article')) allowedKinds.push('article');
     if (kinds.has('password')) allowedKinds.push('password');
 
-    const result = await this.search(actor, {
-      q: needle,
-      companyId: opts.companyId,
-      types: allowedKinds,
-      limit: Math.min(Math.max(opts.limit ?? 10, 1), 25),
-      // Mentions always excludes archived items — the author can't
-      // @-link to an archived record anyway.
-      includeArchived: false,
-    });
+    const result = await this.search(
+      actor,
+      {
+        q: needle,
+        companyId: opts.companyId,
+        types: allowedKinds,
+        limit: Math.min(Math.max(opts.limit ?? 10, 1), 25),
+        // Mentions always excludes archived items — the author can't
+        // @-link to an archived record anyway.
+        includeArchived: false,
+      },
+      { matchAssetNames: true },
+    );
 
     return result.items
       .filter(
