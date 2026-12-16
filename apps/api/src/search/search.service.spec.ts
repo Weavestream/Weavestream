@@ -316,6 +316,20 @@ describe('SearchService password allow-list filter', () => {
     expect(sql).toContain('restricted_to_user_ids');
     expect(values).toContain(actor.id);
   });
+
+  it('matches literal partial asset names in the company-scoped link picker', async () => {
+    const actor = makeActor('OPERATOR');
+    const { svc, queryRaw } = makeService();
+    await runWithTenantContext(makeCtx(actor), () =>
+      svc.mentions(actor, 'CW_CORE-SW', { companyId: COMPANY_ID }),
+    );
+    const { sql, values } = capturedSql(queryRaw);
+    expect(sql).toContain("OR (si.entity_type = 'asset' AND si.title ILIKE ?)) AND");
+    expect(sql).toContain('si.company_id IN (?::uuid)');
+    expect(sql).toContain('si.archived_at IS NULL');
+    expect(values).toContain('%CW\\_CORE-SW%');
+    expect(values).toContain(COMPANY_ID);
+  });
 });
 
 /**
