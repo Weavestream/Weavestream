@@ -23,6 +23,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 - The article link picker finds devices and other assets by partial name, including hyphenated hostnames.
 
+### Security
+
+- **The web app now uses Next.js 16.5.3.** This includes the [December 15 security fixes](https://github.com/vercel/next.js/releases/tag/v16.5.2) for cross-site scripting, information disclosure and denial of service. Rebuild or update the web image to apply the fixes.
+
 ## [1.17.0] - 2026-12-15
 
 ### Changed
