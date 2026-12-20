@@ -614,7 +614,7 @@ export class UploadsService {
         // (off-heap) rather than us holding the whole image Buffer. Safe
         // to open twice: the write-once guard makes the stored bytes
         // immutable for this session.
-        const absPath = this.storage.getObjectPath(companyId, pending.storageKey);
+        const absPath = await this.storage.getObjectPath(companyId, pending.storageKey);
         // `metadata()` parses only the header — no pixel data is decoded.
         // It keeps sharp's DEFAULT limitInputPixels (~268 MP) on purpose:
         // a 50 MP limit here would throw for 50–268 MP files and lose the
@@ -899,10 +899,14 @@ export class UploadsService {
     const copy = async (fromKey: string, toKey: string, maxBytes: number): Promise<boolean> => {
       const obj = await this.storage.getObjectStream(fromCompanyId, fromKey);
       if (!obj) return false;
-      await this.storage.putObjectStream(toCompanyId, toKey, obj.body, {
-        contentType: src.mimeType,
-        maxBytes,
-      });
+      try {
+        await this.storage.putObjectStream(toCompanyId, toKey, obj.body, {
+          contentType: src.mimeType,
+          maxBytes,
+        });
+      } finally {
+        obj.body.destroy();
+      }
       written.push(toKey);
       return true;
     };

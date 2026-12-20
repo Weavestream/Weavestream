@@ -136,7 +136,7 @@ describe('LocalStorageService streaming + bounded reads', () => {
         maxBytes: 1024 * 1024,
       });
 
-      const p = svc.getObjectPath(cid, imgKey);
+      const p = await svc.getObjectPath(cid, imgKey);
       expect(p.startsWith(join(root, cid))).toBe(true);
 
       // The confirm thumbnail path relies on sharp reading this path
@@ -147,8 +147,9 @@ describe('LocalStorageService streaming + bounded reads', () => {
       expect(thumb.length).toBeGreaterThan(0);
     });
 
-    it('rejects a key that escapes the tenant directory', () => {
-      expect(() => svc.getObjectPath(cid, '../../etc/passwd')).toThrow();
+    it('rejects a key that escapes or resolves to the tenant directory', async () => {
+      await expect(svc.getObjectPath(cid, '../../etc/passwd')).rejects.toThrow();
+      await expect(svc.getObjectPath(cid, 'uploads/..')).rejects.toThrow();
     });
   });
 });
@@ -191,6 +192,74 @@ describe('LocalStorageService orphan-sweep helpers', () => {
     await fs.writeFile(join(dir, file), 'bytes');
     return dir;
   }
+
+  it('refuses a linked storage root even with a trailing slash', async () => {
+    const link = join(root, 'files');
+    await fs.symlink(outside, link);
+    const linked = new LocalStorageService({ values: { FILE_STORAGE_DIR: link + '/' } } as never);
+    await expect(linked.onModuleInit()).rejects.toThrow();
+  });
+
+  it('refuses a linked tenant directory on creation, enumeration and cleanup', async () => {
+    const victim = join(outside, 'uploads', UPLOAD);
+    await fs.mkdir(victim, { recursive: true });
+    await fs.symlink(outside, join(root, COMPANY));
+    await expect(svc.ensureBucket(COMPANY)).rejects.toThrow();
+    await expect(svc.listUploadDirs(COMPANY)).rejects.toThrow();
+    await expect(svc.removeUploadDirIfEmpty(COMPANY, UPLOAD)).rejects.toThrow();
+    await expect(svc.removeUploadDir(COMPANY, UPLOAD)).rejects.toThrow();
+    expect((await fs.stat(victim)).isDirectory()).toBe(true);
+  });
+
+  it('refuses writes before creating any directories below a link', async () => {
+    await fs.mkdir(join(root, COMPANY));
+    await fs.symlink(outside, join(root, COMPANY, 'uploads'));
+    const key = svc.uploadKey(COMPANY, UPLOAD, 'data.bin');
+    const opts = { contentType: 'application/octet-stream', maxBytes: 1024 };
+    await expect(svc.putObject(COMPANY, key, Buffer.from('data'), opts)).rejects.toThrow();
+    await expect(svc.putObjectStream(COMPANY, key, Readable.from('data'), opts)).rejects.toThrow();
+    expect(await fs.readdir(outside)).toEqual([]);
+  });
+
+  it.each(['file', 'parent'] as const)('refuses %s links for all object operations', async (kind) => {
+    const parent = join(root, COMPANY, 'uploads');
+    const dir = join(parent, UPLOAD);
+    const key = svc.uploadKey(COMPANY, UPLOAD, 'data.bin');
+    const victim = join(outside, 'data.bin');
+    await fs.writeFile(victim, 'original');
+    if (kind === 'file') {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.symlink(victim, join(dir, 'data.bin'));
+    } else {
+      await fs.mkdir(parent, { recursive: true });
+      await fs.symlink(outside, dir);
+    }
+    await expect(svc.headObject(COMPANY, key)).rejects.toThrow();
+    await expect(svc.getObjectHead(COMPANY, key, 8)).rejects.toThrow();
+    await expect(svc.getObjectBody(COMPANY, key)).rejects.toThrow();
+    await expect(svc.getObjectStream(COMPANY, key)).rejects.toThrow();
+    await expect(svc.getObjectPath(COMPANY, key)).rejects.toThrow();
+    const opts = { contentType: 'application/octet-stream', maxBytes: 1024 };
+    await expect(svc.putObject(COMPANY, key, Buffer.from('data'), opts)).rejects.toThrow();
+    await expect(svc.putObjectStream(COMPANY, key, Readable.from('data'), opts)).rejects.toThrow();
+    await expect(svc.deleteObject(COMPANY, key)).rejects.toThrow();
+    expect(await fs.readFile(victim, 'utf8')).toBe('original');
+  });
+
+  it('supports concurrent writes with shared parents, reads and deletes', async () => {
+    const keys = ['a', 'b'].map((name) => svc.uploadKey(COMPANY, UPLOAD, name));
+    await Promise.all(keys.map((key) => svc.putObject(COMPANY, key, Buffer.from('data'), { contentType: 'text/plain' })));
+    for (const key of keys) {
+      expect((await svc.getObjectBody(COMPANY, key)).toString()).toBe('data');
+      const result = await svc.getObjectStream(COMPANY, key);
+      expect(result?.contentLength).toBe(4);
+      const chunks = [];
+      for await (const chunk of result!.body) chunks.push(chunk);
+      expect(Buffer.concat(chunks).toString()).toBe('data');
+      await svc.deleteObject(COMPANY, key);
+      expect(await svc.getObjectStream(COMPANY, key)).toBeNull();
+    }
+  });
 
   describe('listTenantDirs', () => {
     it('returns only UUID-shaped real directories', async () => {

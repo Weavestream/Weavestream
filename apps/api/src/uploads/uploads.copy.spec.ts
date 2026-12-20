@@ -56,6 +56,16 @@ function harness(opts: { row?: object | null; createFails?: boolean } = {}) {
 }
 
 describe('UploadsService.copyToCompany', () => {
+  it('closes the source stream when the destination rejects the path before streaming', async () => {
+    const { svc, storage, prisma } = harness();
+    const body = Readable.from([Buffer.from('data')]);
+    storage.getObjectStream.mockResolvedValueOnce({ body });
+    storage.putObjectStream.mockRejectedValueOnce(new Error('Invalid storage path'));
+    await expect(svc.copyToCompany(ACTOR, 'co-src', 'a-1', 'up-1', 'co-dst', META)).rejects.toThrow('Invalid storage path');
+    expect(body.destroyed).toBe(true);
+    expect(prisma.upload.create).not.toHaveBeenCalled();
+  });
+
   it('copies the file and thumbnail into the target company as an unattached upload', async () => {
     const { svc, prisma, storage, audit } = harness();
     const id = await svc.copyToCompany(ACTOR, 'co-src', 'a-1', 'up-1', 'co-dst', META);

@@ -6,7 +6,7 @@ import {
   PayloadTooLargeException,
 } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, createWriteStream, type ReadStream } from 'node:fs';
+import { constants, createWriteStream, type ReadStream } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { Transform, type Readable } from 'node:stream';
@@ -41,11 +41,12 @@ export class LocalStorageService implements OnModuleInit {
   private readonly root: string;
 
   constructor(private readonly env: EnvService) {
-    this.root = resolveDataDir(this.env.values.FILE_STORAGE_DIR);
+    this.root = path.resolve(resolveDataDir(this.env.values.FILE_STORAGE_DIR));
   }
 
   async onModuleInit(): Promise<void> {
     await fs.mkdir(this.root, { recursive: true });
+    await this.checkDirectory(this.root);
     this.logger.log(`Local storage configured (root=${this.root})`);
   }
 
@@ -61,7 +62,7 @@ export class LocalStorageService implements OnModuleInit {
   async ensureBucket(companyId: string): Promise<string> {
     this.assertSafeId(companyId, 'companyId');
     const dir = path.join(this.root, companyId);
-    await fs.mkdir(dir, { recursive: true });
+    await this.checkDirectory(dir, true);
     return dir;
   }
 
@@ -83,8 +84,10 @@ export class LocalStorageService implements OnModuleInit {
     ETag: string;
   } | null> {
     const abs = this.resolveKey(companyId, key);
+    await this.checkDirectory(path.dirname(abs));
     try {
-      const stat = await fs.stat(abs);
+      const stat = await fs.lstat(abs);
+      if (stat.isSymbolicLink()) throw new BadRequestException('Storage object is a symbolic link');
       if (!stat.isFile()) return null;
       return {
         ContentLength: stat.size,
@@ -105,8 +108,14 @@ export class LocalStorageService implements OnModuleInit {
    * a large upload never lands in the heap.
    */
   async getObjectBody(companyId: string, key: string): Promise<Buffer> {
-    const abs = this.resolveKey(companyId, key);
-    return fs.readFile(abs);
+    const abs = await this.getObjectPath(companyId, key);
+    const file = await fs.open(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!(await file.stat()).isFile()) throw new BadRequestException('Invalid storage object');
+      return await file.readFile();
+    } finally {
+      await file.close();
+    }
   }
 
   /**
@@ -120,19 +129,16 @@ export class LocalStorageService implements OnModuleInit {
     key: string,
     maxBytes: number,
   ): Promise<Buffer | null> {
-    const abs = this.resolveKey(companyId, key);
-    let stat;
-    try {
-      stat = await fs.stat(abs);
-    } catch (err) {
-      if (isEnoent(err)) return null;
-      throw err;
+    const opened = await this.openObject(companyId, key);
+    if (!opened) return null;
+    const { file, stat } = opened;
+    if (maxBytes <= 0 || stat.size === 0) {
+      await file.close();
+      return Buffer.alloc(0);
     }
-    if (!stat.isFile()) return null;
-    if (maxBytes <= 0 || stat.size === 0) return Buffer.alloc(0);
     const end = Math.min(maxBytes, stat.size) - 1;
     const chunks: Buffer[] = [];
-    for await (const chunk of createReadStream(abs, { start: 0, end })) {
+    for await (const chunk of file.createReadStream({ start: 0, end })) {
       chunks.push(chunk as Buffer);
     }
     return Buffer.concat(chunks);
@@ -155,17 +161,11 @@ export class LocalStorageService implements OnModuleInit {
     lastModified?: Date;
     etag?: string;
   } | null> {
-    const abs = this.resolveKey(companyId, key);
-    let stat;
-    try {
-      stat = await fs.stat(abs);
-    } catch (err) {
-      if (isEnoent(err)) return null;
-      throw err;
-    }
-    if (!stat.isFile()) return null;
+    const opened = await this.openObject(companyId, key);
+    if (!opened) return null;
+    const { file, stat } = opened;
     return {
-      body: createReadStream(abs),
+      body: file.createReadStream(),
       contentLength: stat.size,
       lastModified: stat.mtime,
       etag: etagFromStat(stat.size, stat.mtime),
@@ -173,14 +173,70 @@ export class LocalStorageService implements OnModuleInit {
   }
 
   /**
-   * Resolve a stored object to its absolute on-disk path (no I/O).
+   * Resolve a stored object to its absolute on-disk path.
    * Local backend only — exposed so callers can hand the path straight
    * to libraries that read files themselves (e.g. `sharp`), keeping
    * large media off the JS heap. Tenant containment is enforced by
    * {@link resolveKey}; existence is the caller's concern.
    */
-  getObjectPath(companyId: string, key: string): string {
-    return this.resolveKey(companyId, key);
+  async getObjectPath(companyId: string, key: string): Promise<string> {
+    return this.checkedPath(companyId, key, false);
+  }
+
+  private async openObject(companyId: string, key: string) {
+    const abs = await this.getObjectPath(companyId, key);
+    let file;
+    try {
+      file = await fs.open(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (err) {
+      if (isEnoent(err)) return null;
+      throw err;
+    }
+    try {
+      const stat = await file.stat();
+      if (stat.isFile()) return { file, stat };
+    } catch (err) {
+      await file.close();
+      throw err;
+    }
+    await file.close();
+    return null;
+  }
+
+  private async checkedPath(companyId: string, key: string, createParents: boolean): Promise<string> {
+    const abs = this.resolveKey(companyId, key);
+    await this.checkDirectory(path.dirname(abs), createParents);
+    try {
+      if ((await fs.lstat(abs)).isSymbolicLink()) throw new BadRequestException('Storage object is a symbolic link');
+    } catch (err) {
+      if (!isEnoent(err)) throw err;
+    }
+    return abs;
+  }
+
+  private async checkDirectory(dir: string, create = false): Promise<void> {
+    const relative = path.relative(this.root, dir);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      throw new BadRequestException('Directory escapes storage root');
+    }
+    let current = this.root;
+    for (const part of ['', ...relative.split(path.sep).filter(Boolean)]) {
+      current = path.join(current, part);
+      let stat;
+      try {
+        stat = await fs.lstat(current);
+      } catch (err) {
+        if (!isEnoent(err)) throw err;
+        if (!create) return;
+        try {
+          await fs.mkdir(current);
+        } catch (mkdirError) {
+          if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirError;
+        }
+        stat = await fs.lstat(current);
+      }
+      if (!stat.isDirectory()) throw new BadRequestException('Storage path is not a real directory');
+    }
   }
 
   /**
@@ -197,8 +253,7 @@ export class LocalStorageService implements OnModuleInit {
     _opts: { contentType: string },
   ): Promise<void> {
     void _opts;
-    const abs = this.resolveKey(companyId, key);
-    await fs.mkdir(path.dirname(abs), { recursive: true });
+    const abs = await this.checkedPath(companyId, key, true);
     const tmp = `${abs}.tmp-${randomBytes(8).toString('hex')}`;
     try {
       await fs.writeFile(tmp, body, { flag: 'wx' });
@@ -230,8 +285,7 @@ export class LocalStorageService implements OnModuleInit {
     opts: { contentType: string; maxBytes: number },
   ): Promise<void> {
     void opts.contentType;
-    const abs = this.resolveKey(companyId, key);
-    await fs.mkdir(path.dirname(abs), { recursive: true });
+    const abs = await this.checkedPath(companyId, key, true);
     const tmp = `${abs}.tmp-${randomBytes(8).toString('hex')}`;
     let received = 0;
     const meter = new Transform({
@@ -266,7 +320,7 @@ export class LocalStorageService implements OnModuleInit {
   }
 
   async deleteObject(companyId: string, key: string): Promise<void> {
-    const abs = this.resolveKey(companyId, key);
+    const abs = await this.getObjectPath(companyId, key);
     try {
       await fs.rm(abs, { force: false });
     } catch (err) {
@@ -293,6 +347,7 @@ export class LocalStorageService implements OnModuleInit {
       throw new BadRequestException('Upload directory escapes tenant root');
     }
     try {
+      await this.checkDirectory(abs);
       await fs.rmdir(abs);
     } catch (err) {
       if (isEnoent(err) || isEnotEmpty(err)) return;
@@ -317,6 +372,7 @@ export class LocalStorageService implements OnModuleInit {
   async listTenantDirs(): Promise<string[]> {
     let entries;
     try {
+      await this.checkDirectory(this.root);
       entries = await fs.readdir(this.root, { withFileTypes: true });
     } catch (err) {
       if (isEnoent(err)) return [];
@@ -343,6 +399,7 @@ export class LocalStorageService implements OnModuleInit {
     const uploadsRoot = path.join(this.root, companyId, 'uploads');
     let entries;
     try {
+      await this.checkDirectory(uploadsRoot);
       entries = await fs.readdir(uploadsRoot, { withFileTypes: true });
     } catch (err) {
       if (isEnoent(err)) return [];
@@ -382,6 +439,7 @@ export class LocalStorageService implements OnModuleInit {
     }
     const abs = path.join(this.root, companyId, 'uploads', uploadId);
 
+    await this.checkDirectory(abs);
     let stat;
     try {
       stat = await fs.lstat(abs);
@@ -452,7 +510,7 @@ export class LocalStorageService implements OnModuleInit {
     }
     const tenantRoot = path.join(this.root, companyId);
     const abs = path.resolve(tenantRoot, this.stripTenantPrefix(companyId, key));
-    if (abs !== tenantRoot && !abs.startsWith(`${tenantRoot}${path.sep}`)) {
+    if (abs === tenantRoot || !abs.startsWith(`${tenantRoot}${path.sep}`)) {
       throw new BadRequestException('Storage key escapes tenant directory');
     }
     return abs;
