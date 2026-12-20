@@ -73,14 +73,10 @@ overrides:
   # The only 21.0 break turns CSS and iframe loading off by default,
   # which tiptap already disables. Drop once @tiptap/html allows ^21.0.4.
   happy-dom: 21.0.4
-  # next carries its own optional sharp for next/image optimization,
-  # which this app does not use — every image is a plain <img> served
-  # through the API. sharp <0.35.4 trips the libheif advisories bundled
-  # as GHSA-rgj7-g3m4-5g8c, so every copy is forced onto the 0.35.5 the
-  # API and worker depend on. next 16.3.7 declares ^0.35.4 itself, so
-  # this is now a dedupe pin rather than an out-of-range force: it
-  # collapses two full sharp+libvips binary sets down to one.
-  sharp: 0.35.5
+  # Next.js 16.5.3 requires sharp ^0.35.6 for image optimization. Keep
+  # the API and Next.js on one set of sharp and libvips binaries. Drop
+  # this pin when both resolve a single compatible version on their own.
+  sharp: 0.35.6
   # Two React apps (`apps/web` on Next, `apps/mobile` on Vite) declaring
   # independent ranges let pnpm resolve two copies of the React types.
   # TypeScript treats those as *unrelated* nominal types, so a `Ref`
