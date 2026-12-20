@@ -21,6 +21,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Fixed
 
+- Mermaid diagrams now load on a hard refresh without a server rendering error and pick up the selected accent when the stylesheet arrives late.
 - Fixed an error when pressing Enter or applying block formatting in an empty rich-text paragraph.
 - The article link picker finds devices and other assets by partial name, including hyphenated hostnames.
 

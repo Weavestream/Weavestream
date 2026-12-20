@@ -46,9 +46,14 @@ export function MermaidBlock({
   const [slow, setSlow] = useState(false);
 
   const palette = useDiagramPalette();
-  const signature = diagramPaletteSignature(palette);
 
   useEffect(() => {
+    if (!palette) return;
+    const options = {
+      source,
+      palette,
+      paletteSignature: diagramPaletteSignature(palette),
+    };
     const version = (versionRef.current += 1);
     const current = () => version === versionRef.current;
 
@@ -76,11 +81,7 @@ export function MermaidBlock({
     async function run(v: number, isCurrent: () => boolean) {
       try {
         const { renderMermaid } = await import('./mermaid-runtime');
-        const fragment = await renderMermaid({
-          source,
-          palette,
-          paletteSignature: signature,
-        });
+        const fragment = await renderMermaid(options);
 
         const root = shadowRef.current;
         // Every mutation below is gated, not just this one: an OLDER
@@ -110,7 +111,7 @@ export function MermaidBlock({
       // and call setState on an unmounted component.
       versionRef.current += 1;
     };
-  }, [source, palette, signature]);
+  }, [source, palette]);
 
   return (
     <figure

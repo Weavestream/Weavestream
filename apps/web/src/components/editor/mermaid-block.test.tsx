@@ -23,17 +23,11 @@ jest.mock('./mermaid-runtime', () => ({
   renderMermaid: (...args: unknown[]) => renderMermaid(...args),
 }));
 
-// Referentially STABLE, like the real hook: `useDiagramPalette` memoizes
-// on the palette signature precisely so the block's effect does not
-// re-run on every render. A fresh object here would re-trigger the
-// effect continuously and make the staleness tests meaningless.
-const PALETTE = { bg: '#0a0a0a', darkMode: true };
-jest.mock('./use-diagram-palette', () => ({
-  useDiagramPalette: () => PALETTE,
-}));
-
 jest.mock('@weavestream/shared/browser', () => ({
-  diagramPaletteSignature: () => 'sig',
+  ...jest.requireActual('@weavestream/shared/browser'),
+  readDiagramPalette: (root: HTMLElement) => ({
+    accentLine: getComputedStyle(root).getPropertyValue('--accent-line') || '#333',
+  }),
 }));
 
 function svgFragment(marker: string): DocumentFragment {
@@ -103,6 +97,48 @@ async function flush() {
 }
 
 describe('commit', () => {
+  it('picks up a linked stylesheet that finishes loading after hydration', async () => {
+    renderMermaid.mockImplementation(async () => svgFragment('diagram'));
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    document.head.appendChild(link);
+    try {
+      render(<MermaidBlock source="flowchart TD; A-->B" />);
+      await flush();
+      expect(renderMermaid.mock.calls[0][0].palette.accentLine).toBe('#333');
+
+      document.documentElement.style.setProperty('--accent-line', '#3a4775');
+      await act(async () => {
+        link.dispatchEvent(new Event('load'));
+      });
+      await flush();
+      expect(renderMermaid).toHaveBeenCalledTimes(2);
+      expect(renderMermaid.mock.calls[1][0].palette.accentLine).toBe('#3a4775');
+    } finally {
+      document.documentElement.style.removeProperty('--accent-line');
+      link.remove();
+    }
+  });
+
+  it('picks up injected styles without a theme change', async () => {
+    renderMermaid.mockImplementation(async () => svgFragment('diagram'));
+    const style = document.createElement('style');
+    try {
+      render(<MermaidBlock source="flowchart TD; A-->B" />);
+      await flush();
+      expect(renderMermaid.mock.calls[0][0].palette.accentLine).toBe('#333');
+
+      style.textContent = ':root { --accent-line: #465622; }';
+      document.head.appendChild(style);
+      await settle();
+      await flush();
+      expect(renderMermaid).toHaveBeenCalledTimes(2);
+      expect(renderMermaid.mock.calls[1][0].palette.accentLine).toBe('#465622');
+    } finally {
+      style.remove();
+    }
+  });
+
   it('attaches a shadow root and commits the SVG into it', async () => {
     renderMermaid.mockResolvedValue(svgFragment('one'));
     const { container } = render(<MermaidBlock source="flowchart TD\n A-->B" />);

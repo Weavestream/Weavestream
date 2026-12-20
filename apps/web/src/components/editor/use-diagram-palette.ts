@@ -1,13 +1,45 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import {
   diagramPaletteSignature,
+  readCssVar,
   readDiagramPalette,
   type DiagramPalette,
 } from '@weavestream/shared/browser';
 import { useDomAccent } from '../../lib/hooks/use-dom-accent';
 import { useDomTheme } from '../../lib/hooks/use-dom-theme';
+
+function styleSnapshot() {
+  if (readCssVar(document.documentElement, '--accent-line')) return 'ready';
+  return document.readyState === 'complete' ? 'fallback' : null;
+}
+
+function subscribeToStyles(notify: () => void) {
+  if (styleSnapshot() === 'ready') return () => {};
+
+  const observer = new MutationObserver(check);
+  observer.observe(document.head, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+  document.head.addEventListener('load', check, true);
+  window.addEventListener('load', check);
+
+  function check() {
+    if (styleSnapshot() === 'ready') disconnect();
+    notify();
+  }
+
+  function disconnect() {
+    observer.disconnect();
+    document.head.removeEventListener('load', check, true);
+    window.removeEventListener('load', check);
+  }
+
+  return disconnect;
+}
 
 /**
  * The live diagram palette, re-read whenever the applied theme or accent
@@ -31,7 +63,12 @@ import { useDomTheme } from '../../lib/hooks/use-dom-theme';
  *    translates into a `data-theme` write.
  * Adding either would be redundant work, not extra correctness.
  */
-export function useDiagramPalette(): DiagramPalette {
+export function useDiagramPalette(): DiagramPalette | null {
+  const styles = useSyncExternalStore(
+    subscribeToStyles,
+    styleSnapshot,
+    () => null,
+  );
   const theme = useDomTheme();
   const accent = useDomAccent();
 
@@ -44,8 +81,11 @@ export function useDiagramPalette(): DiagramPalette {
     // `document.body` supplies the resolved font stack: the token is a
     // `var()` chain, so only the computed value carries next/font's
     // generated family name.
-    () => readDiagramPalette(document.documentElement, document.body),
-    [theme, accent],
+    () =>
+      styles
+        ? readDiagramPalette(document.documentElement, document.body)
+        : null,
+    [styles, theme, accent],
   );
 
   // ...but the signature decides whether anything actually MOVED. Keying
@@ -53,7 +93,7 @@ export function useDiagramPalette(): DiagramPalette {
   // the block's effect does not re-run. Expressed as a second useMemo
   // rather than a ref because reading a ref during render is exactly the
   // pattern that makes a component miss updates.
-  const signature = diagramPaletteSignature(fresh);
+  const signature = fresh && diagramPaletteSignature(fresh);
   // Keyed on the signature deliberately: `fresh` gets a new identity on
   // every signal, and collapsing that back down is this hook's whole job.
   // eslint-disable-next-line react-hooks/exhaustive-deps
