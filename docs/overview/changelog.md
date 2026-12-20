@@ -21,6 +21,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Fixed
 
+- Fixed an error when pressing Enter or applying block formatting in an empty rich-text paragraph.
 - The article link picker finds devices and other assets by partial name, including hyphenated hostnames.
 
 ### Security

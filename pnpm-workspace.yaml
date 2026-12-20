@@ -79,6 +79,12 @@ overrides:
   "@codemirror/language": 6.13.1
   "@lezer/common": 1.5.7
   "@lezer/lr": 1.4.14
+  # Tiptap and its commands must share ProseMirror classes or splitting
+  # and wrapping paragraphs throws a Fragment error. Update these together.
+  # Drop when independent Tiptap updates reliably resolve a single copy.
+  prosemirror-model: 1.25.13
+  prosemirror-transform: 1.13.0
+  prosemirror-view: 1.44.4
   # Scope limiter: pino 10.4.0 declares thread-stream
   # ^4.0.0, so the range admits the fix, but `pnpm update thread-stream -r`
   # also bumps @babel/*, @codemirror/*, @types/node and acorn. 4.0.0
