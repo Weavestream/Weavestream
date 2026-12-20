@@ -59,7 +59,7 @@ An API on a private network needs its range in `EGRESS_ALLOWED_PRIVATE_CIDRS`. P
 
 ### Headers
 
-Up to 16 extra headers. Mark a header **Secret** to enter its value with the credentials; it is then stored encrypted and never exported. `Host`, `Content-Length`, `Cookie`, `Authorization`, `Proxy-*`, the header that the authentication method uses, and other transport headers cannot be set.
+Up to 16 extra headers. Mark a header **Secret** to enter its value with the credentials; it is then stored encrypted and never exported. `Host`, `Content-Length`, `Cookie`, `Authorization`, `Proxy-*`, the header that the authentication method uses, and other transport headers cannot be set. Header names also exclude `__proto__`, `constructor` and `prototype` in any letter case.
 
 ### Organizations
 
@@ -75,7 +75,7 @@ Changing the mode after mapping organizations changes the organization ids. Chec
 
 ### Requests
 
-- **Method** is GET, or POST with a fixed JSON body.
+- **Method** is GET, or POST with a fixed JSON body. The key `__proto__` is reserved at every level. The default content type is `application/json` unless a header overrides it.
 - **Path** starts with `/`. Put query parameters in **Query parameters**, not in the path.
 - Placeholders: `{orgId}` (endpoint mode), `{cursor}`, `{page}`, `{offset}`, `{limit}`. They go in path segments, query values, and string values of a POST body. Every value is URL-encoded.
 - **Records path** is where the response holds the list. Leave it empty when the response itself is the list.

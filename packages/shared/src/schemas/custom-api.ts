@@ -66,6 +66,9 @@ export function placeholdersIn(template: string): string[] {
 
 /** Header names an operator may not set: the transport owns them, or the auth method does. */
 const RESERVED_HEADER_NAMES: ReadonlySet<string> = new Set([
+  '__proto__',
+  'prototype',
+  'constructor',
   'host',
   'content-length',
   'transfer-encoding',
@@ -410,6 +413,9 @@ function checkRequest(
       }
       for (const entry of jsonStrings(request.body)) {
         if (entry.isKey) {
+          if (entry.text === '__proto__') {
+            ctx.addIssue({ code: 'custom', path: [...path, 'body'], message: 'The body cannot contain a key named __proto__.' });
+          }
           if (placeholdersIn(entry.text).length > 0) {
             ctx.addIssue({ code: 'custom', path: [...path, 'body'], message: 'Placeholders are allowed in body values only, not in keys.' });
           }

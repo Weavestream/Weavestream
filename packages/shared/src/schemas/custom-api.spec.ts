@@ -117,6 +117,11 @@ describe('customApiDefinitionSchema', () => {
       },
     );
 
+    it.each(['__proto__', 'Constructor', 'PROTOTYPE'])('rejects %s in custom and authentication headers', (name) => {
+      expect(issues(definition({ headers: [{ name, value: 'x' }] })).join()).toMatch(/cannot be set/);
+      expect(issues(definition({ auth: { method: 'header', headerName: name } })).join()).toMatch(/cannot be set/);
+    });
+
     it('refuses the auth method header, duplicates, bad names and control characters', () => {
       expect(issues(definition({ auth: { method: 'header', headerName: 'X-Api-Key' }, headers: [{ name: 'x-api-key', value: 'v' }] })).join()).toMatch(/cannot be set/);
       expect(issues(definition({ headers: [{ name: 'X-A', value: '1' }, { name: 'x-a', value: '2' }] })).join()).toMatch(/twice/);
@@ -155,6 +160,12 @@ describe('customApiDefinitionSchema', () => {
       expect(issues(withItems({ request: { path: '/d', query: { group: '{orgId}' } } })).join()).toMatch(/cursor pagination needs \{cursor\}/);
       expect(issues(withItems({ request: { path: '/d', query: { group: '{orgId}', p: '{page}' } }, pagination: { style: 'page', pageSize: 100 } }))).toEqual([]);
       expect(issues(withItems({ request: { path: '/d', query: { group: '{orgId}', p: '{page}' } }, pagination: { style: 'offset', pageSize: 100 } })).join()).toMatch(/\{page\} cannot be used/);
+    });
+
+    it.each(['{"__proto__":1}', '{"nested":[{"__proto__":null}]}'])('rejects non-persistable JSON keys in %s', (json) => {
+      const body: unknown = JSON.parse(json);
+      const input = withItems({ request: { method: 'POST', path: '/d', query: { cursor: '{cursor}' }, body } });
+      expect(issues(input).join()).toMatch(/key named __proto__/);
     });
 
     it('allows placeholders in POST body string values only', () => {

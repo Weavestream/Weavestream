@@ -46,7 +46,7 @@ function installFetch(handler: Handler): Call[] {
     const call: Call = {
       url,
       method: init?.method ?? 'GET',
-      headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])),
+      headers: Object.fromEntries(new Headers(init?.headers).entries()),
       body: typeof init?.body === 'string' ? init.body : undefined,
     };
     calls.push(call);
@@ -168,6 +168,12 @@ describe('buildRequestTarget', () => {
     expect(() => buildRequestTarget(BASE, request('/../secret'), {})).toThrow(/leaves the Base URL/);
   });
 
+  it('preserves JSON keys as data at every POST body depth', () => {
+    const body: unknown = JSON.parse('{"__proto__":{"id":"{orgId}"},"rows":[{"__proto__":null,"constructor":"ok","prototype":3}]}');
+    const target = buildRequestTarget(BASE, { method: 'POST', path: '/search', query: {}, body }, { orgId: 'g1' });
+    expect(target.body).toBe('{"__proto__":{"id":"g1"},"rows":[{"__proto__":null,"constructor":"ok","prototype":3}]}');
+  });
+
   it('fills POST body string values and drops an unset placeholder value', () => {
     const target = buildRequestTarget(BASE, { method: 'POST', path: '/search', query: {}, body: { group: '{orgId}', after: '{cursor}', n: 1 } }, { orgId: 'g1' });
     expect(JSON.parse(target.body!)).toEqual({ group: 'g1', n: 1 });
@@ -192,6 +198,29 @@ describe('authentication', () => {
     await driver.listSourceOrgs(ctx(def, secret));
     const sent = lastCall();
     expect(sent.headers[header!]).toBe(value);
+  });
+
+  it('replaces the default Accept header case-insensitively', async () => {
+    installFetchCalls(oneRecordApi());
+    await driver.listSourceOrgs(ctx(definition({ auth: { method: 'none' }, headers: [{ name: 'aCCept', value: 'application/vnd.api+json' }] }), {}));
+    expect(lastCall().headers.accept).toBe('application/vnd.api+json');
+  });
+
+  it('keeps an explicitly configured content type on JSON requests', async () => {
+    installFetchCalls(oneRecordApi());
+    const def = definition({
+      auth: { method: 'none' },
+      headers: [{ name: 'Content-Type', value: 'application/vnd.api+json' }],
+      organizations: {
+        mode: 'endpoint',
+        request: { method: 'POST', path: '/groups', body: { active: true } },
+        recordsPath: 'groups',
+        idPath: 'id',
+        namePath: 'name',
+      },
+    });
+    await driver.listSourceOrgs(ctx(def, {}));
+    expect(lastCall().headers['content-type']).toBe('application/vnd.api+json');
   });
 
   it('none sends no credentials', async () => {

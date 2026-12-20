@@ -132,12 +132,8 @@ function fillBody(value: unknown, vars: PlaceholderValues): unknown {
   }
   if (Array.isArray(value)) return value.map((item) => fillBody(item, vars)).filter((item) => item !== undefined);
   if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) {
-      const filled = fillBody(item, vars);
-      if (filled !== undefined) out[key] = filled;
-    }
-    return out;
+    const entries = Object.entries(value).map(([key, item]) => [key, fillBody(item, vars)] as const);
+    return Object.fromEntries(entries.filter(([, filled]) => filled !== undefined));
   }
   return value;
 }
@@ -188,13 +184,12 @@ function base64(text: string): string {
 
 /** Definition headers, then the auth header. Reserved names are refused again here, at send time. */
 async function requestHeaders(call: CustomApiCall, forceNewToken: boolean): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers = new Map([['accept', 'application/json']]);
   const set = (name: string, value: string) => {
     if (isReservedHeaderName(name) && name.toLowerCase() !== 'authorization') {
       throw new CustomApiRequestError('A header in the definition is not allowed.', null);
     }
-    for (const existing of Object.keys(headers)) if (existing.toLowerCase() === name.toLowerCase()) delete headers[existing];
-    headers[name] = value;
+    headers.set(name.toLowerCase(), value);
   };
   for (const header of call.definition.headers) {
     if (isReservedHeaderName(header.name)) throw new CustomApiRequestError('A header in the definition is not allowed.', null);
@@ -218,7 +213,7 @@ async function requestHeaders(call: CustomApiCall, forceNewToken: boolean): Prom
       set('Authorization', `Bearer ${await accessToken(call, forceNewToken)}`);
       break;
   }
-  return headers;
+  return Object.fromEntries(headers);
 }
 
 // ---------------------------------------------------------------------
@@ -441,7 +436,7 @@ export async function customApiRequest(call: CustomApiCall, target: RequestTarge
   const oauth = call.definition.auth.method === 'oauth_client_credentials';
   const attempt = async (forceNewToken: boolean) => {
     const headers = await requestHeaders(call, forceNewToken);
-    if (target.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (target.body !== undefined) headers['content-type'] ??= 'application/json';
     return send(call, target.url, { method: target.method, headers, body: target.body });
   };
   let res = await attempt(false);
