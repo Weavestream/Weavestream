@@ -5,9 +5,10 @@ packages:
 confirmModulesPurge: false
 
 overrides:
-  # Next.js pins PostCSS to 8.5.23. Use one copy across Next.js, Vite,
-  # Autoprefixer and Tailwind. Drop this pin once they resolve the same
-  # version without it. Keep pins exact for pnpm's minimum release age.
+  # Override Next.js's exact PostCSS 8.5.23 pin with 8.5.35. This stays
+  # on the 8.5 patch line and matches the web app's range. CI builds both
+  # Next.js and Vite with this shared copy. Drop when the toolchains agree
+  # without the override. Keep pins exact for pnpm's minimum release age.
   postcss: 8.5.35
   # 2026-10 transitive advisories. The first three are scope limiters
   # because each parent already allows the fix. In each case,
@@ -135,10 +136,12 @@ overrides:
   # source imports handlebars. Drop once ts-jest's lockfile entry resolves
   # >=4.7.10 on its own. Pinned exactly, for the same reason as postcss.
   handlebars: 4.7.10
+  # GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c, GHSA-3g3m-2fjr-6pw4.
   # Nest CLI, Jest, Workbox and test-exclude request glob 10–13. Their
   # ranges miss the ignore-pattern fixes in 14.0.6. Drop when they all
   # resolve >=14.0.6 without an override.
   "glob@>=10 <14.0.6": 14.0.9
+  # GHSA-c859-jr93-m5j4, GHSA-g3hv-75wg-m249.
   # TypeScript ESLint and test-exclude need the matching and escaping
   # fixes in 11.0.8. Leave the older v3 and v5 APIs used by other tools
   # alone. Drop when the affected consumers resolve >=11.0.8 themselves.

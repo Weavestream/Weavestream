@@ -106,6 +106,7 @@ const nextConfig = {
   // Especially noticeable in Safari, whose dev-bundle parse time is several
   // times slower than V8.
   experimental: {
+    agentUpgrade: false,
     optimizePackageImports: [
       '@tiptap/react',
       '@tiptap/starter-kit',
