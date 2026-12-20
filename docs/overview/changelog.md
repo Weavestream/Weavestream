@@ -32,6 +32,9 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Security
 
+- **Local storage refuses symbolic links** at the configured storage root and within company directories. If your storage root is a symlink, set `FILE_STORAGE_DIR` to the real directory before upgrading.
+- **Custom API requests preserve JSON fields and handle header names case-insensitively.** Explicit content types take precedence over the JSON default. Definitions using `__proto__`, `constructor` or `prototype` as header names, or `__proto__` as a POST body key, now fail validation and must be updated.
+- The Breeze contract check rejects linked source files and directories, reads through validated file descriptors and escapes upstream text in its Markdown report.
 - **The web app now uses Next.js 16.5.3.** This includes the [December 15 security fixes](https://github.com/vercel/next.js/releases/tag/v16.5.2) for cross-site scripting, information disclosure and denial of service. Rebuild or update the web image to apply the fixes.
 
 ## [1.17.0] - 2026-12-15
