@@ -5,31 +5,12 @@ packages:
 confirmModulesPurge: false
 
 overrides:
-  # next pins postcss to an exact version, so no lockfile refresh can
-  # move it — an override is the only lever. The original reason was
-  # GHSA-6g55-p6wh-862q (arbitrary file read) and GHSA-r28c-9q8g-f849
-  # (path traversal) in next's old 8.4.31 pin; next 16.3.7 pins 8.5.23,
-  # which clears both, so the entry is no longer a security force. It
-  # stays as a dedupe pin, set to next's own 8.5.23: without it, apps/web
-  # keeps a stale 8.5.19 for autoprefixer while apps/mobile and tailwind
-  # resolve 8.5.28, and the workspace carries three copies of postcss.
-  # Pinned exactly, and to what next declares, so the resolver cannot
-  # drift onto a release too new to have cleared pnpm's
-  # minimum-release-age supply-chain gate.
-  postcss: 8.5.23
-  # postcss 8.5.23 declares nanoid ^3.3.16, and the resolver settles on
-  # 3.3.16, which carries GHSA-2v37-7h3g-55p8 (a custom `size: 0`
-  # generator loops forever). The range does admit the fix, so this is
-  # not a pin the resolver needs — it is a scope limiter: `pnpm update
-  # nanoid -r` reaches the same nanoid but also bumps 16 unrelated
-  # packages (@babel/*, @codemirror/*, browserslist chain, acorn, ws),
-  # which is a far wider supply-chain delta than one advisory warrants.
-  # The override moves nanoid and nothing else. Drop this entry once the
-  # postcss pinned above floors nanoid at >=3.3.18 (postcss 8.5.28 does).
-  # Pinned exactly, for the same reason as postcss above.
-  nanoid: 3.3.18
+  # Next.js pins PostCSS to 8.5.23. Use one copy across Next.js, Vite,
+  # Autoprefixer and Tailwind. Drop this pin once they resolve the same
+  # version without it. Keep pins exact for pnpm's minimum release age.
+  postcss: 8.5.35
   # 2026-10 transitive advisories. The first three are scope limiters
-  # like nanoid above: each parent's range already admits the fix, and
+  # because each parent already allows the fix. In each case,
   # the override moves that one package and nothing else. Drop each one
   # once its parent's lockfile entry resolves the patched version on its
   # own. Pinned exactly, for the same reason as postcss above.
@@ -92,22 +73,17 @@ overrides:
   # both apps' ranges drift; bump both together.
   "@types/react": 19.3.0
   "@types/react-dom": 19.3.0
-  # Dedupe pins. CodeMirror needs exactly one copy of each core package at
-  # runtime: extensions, facets and syntax trees are matched by instanceof
-  # and object identity, so two copies of @codemirror/state make the
-  # editor throw "Unrecognized extension value in extension set", and two
-  # copies of @codemirror/language or @lezer/* silently drop highlighting
-  # and language data. The @codemirror/view 6.43.15 bump (#89) resolved
-  # state 6.7.6 for view, while everything else stayed on 6.7.1; the
-  # autocomplete and one-dark entries had also drifted onto newer
-  # language/lezer copies. Every dependent declares a caret range that
-  # admits these versions. Bump them together with any @codemirror/*
-  # update. Pinned exactly, for the same reason as postcss above.
+  # CodeMirror extensions, view plugins and syntax trees rely on object
+  # identity. Keep one copy of each core package across the React wrapper,
+  # Markdown, search and language extensions. Update these pins together.
+  # Drop them when independent updates no longer introduce duplicate copies.
+  "@codemirror/commands": 6.11.2
+  "@codemirror/view": 6.44.3
   "@codemirror/state": 6.7.6
   "@codemirror/language": 6.13.1
-  "@lezer/common": 1.5.4
-  "@lezer/lr": 1.4.11
-  # Scope limiter, like nanoid above: pino 10.4.0 declares thread-stream
+  "@lezer/common": 1.5.7
+  "@lezer/lr": 1.4.14
+  # Scope limiter: pino 10.4.0 declares thread-stream
   # ^4.0.0, so the range admits the fix, but `pnpm update thread-stream -r`
   # also bumps @babel/*, @codemirror/*, @types/node and acorn. 4.0.0
   # crashes the worker at boot under `node --watch` on Node >=26.12.1
@@ -116,10 +92,8 @@ overrides:
   # (pinojs/thread-stream#213). Drop once pino's lockfile entry resolves
   # >=4.1.0 on its own. Pinned exactly, for the same reason as postcss.
   thread-stream: 4.2.0
-  # 2026-12-02 transitive advisories. Both are scope limiters like nanoid
-  # above: every parent's range admits the fix, and the override moves
-  # that one package and nothing else. Pinned exactly, for the same
-  # reason as postcss above.
+  # 2026-12-02 transitive advisories. Each parent's range allows the
+  # fix. Pin only the affected packages to limit unrelated updates.
   # GHSA-ghv9-86vm-4v8m (critical): command injection when spawning batch
   # files on Windows. Via the MCP SDK (^7.0.5) in the api and mcp apps,
   # and argon2's cross-env (^7.0.6). The 7.1 behaviour changes are
@@ -131,9 +105,8 @@ overrides:
   # own.
   ws: 8.23.1
   # 2026-12-02 moderate and low advisories. All four are scope limiters
-  # like nanoid above, each set to the newest patch of the minor line we
-  # already resolve. Drop each one once its parent's lockfile entry
-  # resolves the patched version on its own.
+  # set to a patched version on the existing minor line. Drop each one
+  # once its parent resolves a patched version on its own.
   # GHSA-4m76-xfj5-7975, GHSA-h7mg-cq63-vhpq, GHSA-46wx-v44x-9hh2,
   # GHSA-4h7h-rv7c-7m2v (moderate) and GHSA-3gg2-335m-rxc6 (low): mount,
   # router, csrf, form validator and css helper bypasses (fixed in
@@ -153,7 +126,7 @@ overrides:
   # (^6.14.0) under Nest and the MCP SDK.
   qs: 6.16.2
   # Security advisories in handlebars 4.7.9, fixed in 4.7.10. Scope
-  # limiter, like nanoid above: ts-jest 29.4.14 declares handlebars
+  # limiter: ts-jest 29.4.14 declares handlebars
   # ^4.7.9, so the range admits the fix, but `pnpm update handlebars -r`
   # is wider than one package warrants. Dev-only: ts-jest is a
   # devDependency of every workspace app and nothing in the application
