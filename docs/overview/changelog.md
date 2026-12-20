@@ -20,12 +20,14 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Changed
 
+- The Markdown editor shows icons only for Image, Insert link and Insert diagram when the toolbar is narrow.
 - **Password strength estimates now account for more repeated words, dates and Unicode characters.** Scores can change when you create a vault entry or edit a password or its scoring context. Existing scores stay in place until recalculated.
 - **The Markdown editor handles links pasted over formatted text more reliably.** This update also includes fixes for resizing the editor and preview panes.
 - **Mobile development now uses Vite 8.4.4.** This includes the [security fix for network-exposed development servers](https://github.com/advisories/GHSA-p4f5-76q4-ffq7). Developers should reinstall dependencies before restarting the mobile dev server.
 
 ### Fixed
 
+- The Markdown editor now opens on a fresh page load even when browser storage is unavailable. Split view restores saved pane widths after the page loads.
 - Markdown articles in the client portal now disable record links when the company has no portal address, matching rich text.
 - The Markdown link picker's sizing now applies only to its own suggestions.
 - Mermaid diagrams now load on a hard refresh without a server rendering error and pick up the selected accent when the stylesheet arrives late.

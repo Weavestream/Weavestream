@@ -9,7 +9,14 @@ import { EditorView, keymap } from '@codemirror/view';
 import { indentWithTab, isolateHistory } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
-import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
+import {
+  Group,
+  Panel,
+  Separator,
+  useDefaultLayout,
+  type GroupImperativeHandle,
+  type LayoutStorage,
+} from 'react-resizable-panels';
 import { MERMAID_LANGUAGE } from '@weavestream/shared';
 import { Icon, MenuItem, OverflowMenu } from '../ui';
 import { ImagePickerDialog } from './image-picker-dialog';
@@ -326,7 +333,7 @@ export function MarkdownEditor({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <Icon.image size={12} />
-              <span>Image</span>
+              <span className="sd-md-insert-label">Image</span>
             </span>
           </ToolbarButton>
           <ToolbarButton
@@ -336,7 +343,7 @@ export function MarkdownEditor({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <Icon.link size={12} />
-              <span>Insert link</span>
+              <span className="sd-md-insert-label">Insert link</span>
             </span>
           </ToolbarButton>
           <OverflowMenu
@@ -345,7 +352,7 @@ export function MarkdownEditor({
             trigger={
               <span className="sd-editor-btn" style={{ gap: 6 }}>
                 <Icon.network size={12} />
-                Insert diagram
+                <span className="sd-md-insert-label">Insert diagram</span>
                 <Icon.chevronD size={11} />
               </span>
             }
@@ -417,20 +424,59 @@ export function MarkdownEditor({
   );
 }
 
+const unsavedLayouts = new Map<string, string>();
+const paneStorage: LayoutStorage = {
+  getItem(key) {
+    if (typeof window === 'undefined') return null;
+    const unsaved = unsavedLayouts.get(key);
+    if (unsaved !== undefined) return unsaved;
+    try {
+      return window.localStorage?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
+  },
+  setItem(key, value) {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(key, value);
+      unsavedLayouts.delete(key);
+    } catch {
+      unsavedLayouts.set(key, value);
+    }
+  },
+};
+
 function EditorPanes({ editor, preview }: { editor: React.ReactNode; preview: React.ReactNode }) {
+  const groupRef = useRef<GroupImperativeHandle>(null);
+  const split = Boolean(preview);
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: 'markdown-editor-split',
-    panelIds: preview ? ['editor', 'preview'] : ['editor'],
-    storage: typeof window !== 'undefined' ? window.localStorage : undefined,
+    panelIds: ['editor', 'preview'],
+    storage: paneStorage,
+    onlySaveAfterUserInteractions: true,
   });
+
+  const editorSize = defaultLayout?.editor;
+  const previewSize = defaultLayout?.preview;
+  useEffect(() => {
+    if (!split || editorSize === undefined || previewSize === undefined) return;
+    const frame = requestAnimationFrame(() => {
+      const group = groupRef.current;
+      if (group?.getLayout().preview !== undefined) {
+        group.setLayout({ editor: editorSize, preview: previewSize });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [split, editorSize, previewSize]);
 
   return (
     <div className="sd-md-split-workspace">
       <Group
         orientation="horizontal"
         className="sd-md-panels"
-        defaultLayout={defaultLayout}
-        onLayoutChanged={onLayoutChanged}
+        groupRef={groupRef}
+        onLayoutChanged={split ? onLayoutChanged : undefined}
         style={panelGroupStyle}
       >
         <Panel

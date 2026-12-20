@@ -489,7 +489,19 @@
 
 /* The Markdown toolbar wraps its groups onto a second row on narrow screens. */
 .sd-editor-toolbar-wrap {
+  container: markdown-toolbar / inline-size;
   flex-wrap: wrap;
+}
+
+@container markdown-toolbar (max-width: 560px) {
+  .sd-md-insert-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 .sd-editor-format-control {
@@ -583,6 +595,24 @@
 .sd-editor-btn[disabled] {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+@container markdown-toolbar (max-width: 360px) {
+  .sd-editor-toolbar-group {
+    padding-inline: 0;
+  }
+
+  .sd-editor-btn {
+    padding-inline: 3px;
+  }
+
+  .sd-editor-format-control {
+    margin-left: 0;
+  }
+
+  .sd-editor-format-select {
+    min-width: 0;
+  }
 }
 
 /* Bubble menu */
