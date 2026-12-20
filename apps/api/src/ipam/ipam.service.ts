@@ -276,6 +276,7 @@ export class IpamService {
         JOIN assets a         ON a.id = afv.asset_id AND a.archived_at IS NULL
         JOIN asset_layouts al ON al.id = a.asset_layout_id
         WHERE afv.company_id = ${companyId}::uuid
+          AND (af.options -> 'includeInIpam') IS DISTINCT FROM 'false'::jsonb
           AND afv.value IS NOT NULL
           AND jsonb_typeof(afv.value) = 'string'
           AND (afv.value #>> '{}') ~ '^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}(/[0-9]{1,2})?$'

@@ -48,7 +48,7 @@ Each layout can contain any combination of the following field types:
 | `BOOLEAN` | Yes / No toggle | — |
 | `DROPDOWN` | Single-select from predefined options | Optional free-text "Other…" escape hatch |
 | `MULTISELECT` | Multiple selections from predefined options | Drag-and-drop option reordering |
-| `IP_ADDRESS` | IPv4 or IPv6 address, optional CIDR | Groundwork for IPAM |
+| `IP_ADDRESS` | IPv4 or IPv6 address, optional CIDR | **Include in IPAM** counts IPv4 addresses as assigned to the asset by default |
 | `FILE` | Document or image upload | — |
 | `ASSET_REFERENCE` | Cross-link to another asset | Creates a `Relation` record |
 

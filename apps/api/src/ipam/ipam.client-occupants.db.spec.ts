@@ -25,6 +25,7 @@ const SUBNET = id('5001');
 const F_VISIBLE = id('f001');
 const F_HIDDEN = id('f002');
 const F_ARCHIVED = id('f003');
+const F_GATEWAY = id('f004');
 const A = { visible: id('b001'), hidden: id('b002'), archived: id('b003'), hiddenDuplicate: id('b004') };
 
 function actor(role: 'OPERATOR' | 'CLIENT_USER'): AuthedUser {
@@ -90,6 +91,14 @@ describeIfDb('IPAM occupants for client users (DB integration)', () => {
               position: 2,
               archivedAt: new Date('2026-01-01T00:00:00Z'),
             },
+            {
+              id: F_GATEWAY,
+              name: 'Gateway',
+              slug: 'gateway',
+              fieldType: 'IP_ADDRESS',
+              position: 3,
+              options: { includeInIpam: false },
+            },
           ],
         },
       },
@@ -105,6 +114,8 @@ describeIfDb('IPAM occupants for client users (DB integration)', () => {
     await prisma.assetFieldValue.createMany({
       data: [
         { companyId: COMPANY, assetId: A.visible, assetFieldId: F_VISIBLE, value: '10.99.0.5' },
+        { companyId: COMPANY, assetId: A.visible, assetFieldId: F_GATEWAY, value: '10.99.0.1' },
+        { companyId: COMPANY, assetId: A.hidden, assetFieldId: F_GATEWAY, value: '10.99.0.1' },
         { companyId: COMPANY, assetId: A.hidden, assetFieldId: F_HIDDEN, value: '10.99.0.6' },
         { companyId: COMPANY, assetId: A.archived, assetFieldId: F_ARCHIVED, value: '10.99.0.7' },
         // Same address as the visible host, but in a hidden field: a conflict
@@ -122,7 +133,7 @@ describeIfDb('IPAM occupants for client users (DB integration)', () => {
     await prisma.$disconnect();
   });
 
-  it('staff see every occupant, including hidden and archived fields', async () => {
+  it('staff see hidden and archived fields but no shared gateway references', async () => {
     const detail = await ipam.getSubnetDetail(OPERATOR, COMPANY, SUBNET);
     expect(detail.occupants.map((o) => `${o.ip}:${o.assetId}`).sort()).toEqual(
       [`10.99.0.5:${A.visible}`, `10.99.0.5:${A.hiddenDuplicate}`, `10.99.0.6:${A.hidden}`, `10.99.0.7:${A.archived}`].sort(),
@@ -151,5 +162,17 @@ describeIfDb('IPAM occupants for client users (DB integration)', () => {
     expect(staffRow?.conflictCount).toBe(1);
     expect(clientRow?.utilization.claimed).toBe(1);
     expect(clientRow?.conflictCount).toBe(0);
+  });
+
+  it('counts existing values again when the field is included', async () => {
+    const where = { id: F_GATEWAY, assetLayoutId: LAYOUT };
+    await prisma.assetField.update({ where, data: { options: { includeInIpam: true } } });
+    try {
+      const detail = await ipam.getSubnetDetail(CLIENT, COMPANY, SUBNET);
+      expect(detail.utilization.claimed).toBe(2);
+      expect(detail.conflicts.map((c) => c.ip)).toEqual(['10.99.0.1']);
+    } finally {
+      await prisma.assetField.update({ where, data: { options: { includeInIpam: false } } });
+    }
   });
 });

@@ -47,4 +47,6 @@ Use separate subnet records for separate company networks. An IP address field c
 
 On a subnet detail page, add a reservation for infrastructure that is not yet represented by an asset. A reservation must be a valid IPv4 address inside that subnet and must not duplicate another reservation in that subnet. Give it a useful name or context so the reservation can later be replaced by an asset record.
 
-When two asset IP fields point at the same address, IPAM marks the address as a **Conflict**. Open the affected assets, verify which device owns the address, then correct the asset values or network configuration. A reservation and an asset occupant provide useful overlap context but do not grant a reservation authority over the asset. IPAM records are company-scoped and client portal IPAM is read-only.
+When two fields included in IPAM claim the same address, IPAM marks it as a **Conflict**. Check which device owns the address. If many devices reference the same gateway or DNS server, uncheck **Include in IPAM** on that field in the device layout and save. Leave it checked on the router or server's own address field. The change applies to all assets using the layout.
+
+For genuine duplicate assignments, correct the asset values or network configuration. A reservation and an asset occupant provide useful overlap context but do not grant a reservation authority over the asset. IPAM records are company-scoped and client portal IPAM is read-only.

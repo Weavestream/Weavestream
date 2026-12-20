@@ -216,7 +216,7 @@ export const FIELD_TYPE_CATALOG: readonly FieldTypeMeta[] = [
     composite: false,
     filterable: true,
     hasOptions: true,
-    hint: 'Accepts IPv4 or IPv6. Enable CIDR to store subnets (e.g. 10.0.0.0/24). Powers the upcoming IPAM feature.',
+    hint: 'Accepts IPv4 or IPv6. IPAM tracks IPv4 addresses only.',
   },
   {
     kind: 'URL',

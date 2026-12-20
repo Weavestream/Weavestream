@@ -7,6 +7,7 @@ import {
   type SaveAssetFieldsInput,
   canShowInTable,
   fieldOptionsSchemaFor,
+  ipAddressOptionsSchema,
   saveAssetFieldsSchema,
 } from '@weavestream/shared';
 import type { BuilderAction, BuilderField, BuilderState } from './types';
@@ -63,7 +64,7 @@ function defaultOptionsFor(kind: FieldType): Record<string, unknown> {
     case 'FILE':
       return { maxSizeMb: 25, multiple: false };
     case 'IP_ADDRESS':
-      return { version: 'any', allowCidr: false };
+      return ipAddressOptionsSchema.parse({});
     default:
       return {};
   }
