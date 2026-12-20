@@ -1,6 +1,11 @@
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { BREEZE_SOURCE_ENDPOINTS } from './breeze.schemas.js';
 import type { PresencePlan, ShapeNode } from './breeze-field-presence.js';
 import {
+  BREEZE_SOURCE_PATHS,
+  readBreezeSource,
   ZodSourceReader,
   compareBreezeContract,
   expectedBreezeContract,
@@ -172,6 +177,24 @@ describe('Breeze upstream contract check', () => {
     expect(report.differences[0]!.message).toContain('schemaVersion "2"; Weavestream knows "1"');
   });
 
+  it('keeps upstream version text in one literal summary cell', () => {
+    const files = matchingSource();
+    const version = 'v\\|2\r[link](url)\n<img>&amp;*text*';
+    files.schemas = files.schemas.replace("schemaVersion: z.literal('1')", 'schemaVersion: z.literal(' + JSON.stringify(version) + ')');
+    const report = compare(files);
+    expect(report.failed).toBe(true);
+    const row = formatContractReport(report, 'v1').split('\n').find((line) => line.startsWith('| Schema version changed'));
+    expect(row?.split('|')).toHaveLength(5);
+    expect(row).toContain('`"v\\`&#124;2 `[link](url)` `<img>&amp;*text*";`');
+  });
+
+  it('keeps bare links and backticks literal in the summary', () => {
+    const files = matchingSource();
+    const version = 'new ` https://example.org www.example.org';
+    files.schemas = files.schemas.replace("schemaVersion: z.literal('1')", 'schemaVersion: z.literal(' + JSON.stringify(version) + ')');
+    expect(formatContractReport(compare(files), 'v1')).toContain('&#96; `https://example.org` `www.example.org";`');
+  });
+
   it('reports a removed endpoint and a removed record variant', () => {
     const files = matchingSource();
     files.routes['export.ts'] = files.routes['export.ts']!.replace("routes.get('/scripts'", "routes.post('/scripts'");
@@ -295,5 +318,41 @@ describe('findEnvelopeName', () => {
     expect(findEnvelopeName(routes, 'scripts')).toEqual({ found: false, envelope: null });
     // A route path is matched exactly, not as a prefix.
     expect(findEnvelopeName(routes, 'device')).toEqual({ found: false, envelope: null });
+  });
+});
+
+describe('readBreezeSource', () => {
+  let root: string;
+  let routes: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'breeze-contract-'));
+    routes = join(root, BREEZE_SOURCE_PATHS.partnerApiDir);
+    mkdirSync(routes, { recursive: true });
+    writeFileSync(join(routes, 'schemas.ts'), 'schema');
+  });
+
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('reads regular files and allows missing version info', () => {
+    writeFileSync(join(routes, 'items.ts'), 'route');
+    expect(readBreezeSource(root)).toEqual({ schemas: 'schema', routes: { 'items.ts': 'route' }, versionInfo: null });
+  });
+
+  it('rejects oversized files and non-regular entries', () => {
+    mkdirSync(join(routes, 'dir.ts'));
+    expect(() => readBreezeSource(root)).toThrow();
+    rmSync(join(routes, 'dir.ts'), { recursive: true });
+    writeFileSync(join(routes, 'big.ts'), Buffer.alloc(2 * 1024 * 1024 + 1));
+    expect(() => readBreezeSource(root)).toThrow(/too large/);
+  });
+
+  it('rejects both file and directory symlinks', () => {
+    const link = join(routes, 'alias.ts');
+    symlinkSync(join(routes, 'schemas.ts'), link);
+    expect(() => readBreezeSource(root)).toThrow();
+    rmSync(link);
+    symlinkSync(routes, join(root, 'apps/api/src/services'));
+    expect(() => readBreezeSource(root)).toThrow();
   });
 });

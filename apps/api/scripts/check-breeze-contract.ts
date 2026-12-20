@@ -14,49 +14,16 @@
  * 1 = breaking differences (summary printed), 2 = the checkout could not
  * be read.
  */
-import { appendFileSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { appendFileSync } from 'node:fs';
 import {
-  BREEZE_SOURCE_PATHS,
+  readBreezeSource,
   compareBreezeContract,
   expectedBreezeContract,
   formatContractReport,
   type BreezeSourceFiles,
 } from '../src/integrations/drivers/breeze/breeze-upstream-contract.js';
 
-const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const MAX_ROUTE_FILES = 200;
-const ROUTE_FILE = /^[A-Za-z][A-Za-z0-9_-]*\.ts$/u;
 const REF_LABEL = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
-
-function readSourceFile(root: string, relative: string): string | null {
-  const path = resolve(root, relative);
-  if (!path.startsWith(root + sep)) throw new Error(`Refusing a path outside the checkout: ${relative}`);
-  let stat;
-  try {
-    stat = lstatSync(path);
-  } catch {
-    return null;
-  }
-  if (!stat.isFile()) throw new Error(`Not a regular file: ${relative}`);
-  if (stat.size > MAX_FILE_BYTES) throw new Error(`File too large to check: ${relative}`);
-  return readFileSync(path, 'utf8');
-}
-
-function readBreezeSource(root: string): BreezeSourceFiles {
-  const schemas = readSourceFile(root, BREEZE_SOURCE_PATHS.schemas);
-  if (schemas === null) throw new Error(`Missing ${BREEZE_SOURCE_PATHS.schemas}`);
-  const routes: Record<string, string> = {};
-  const names = readdirSync(resolve(root, BREEZE_SOURCE_PATHS.partnerApiDir))
-    .filter((name) => ROUTE_FILE.test(name) && !name.endsWith('.test.ts') && name !== 'schemas.ts')
-    .sort()
-    .slice(0, MAX_ROUTE_FILES);
-  for (const name of names) {
-    const text = readSourceFile(root, join(BREEZE_SOURCE_PATHS.partnerApiDir, name));
-    if (text !== null) routes[name] = text;
-  }
-  return { schemas, routes, versionInfo: readSourceFile(root, BREEZE_SOURCE_PATHS.versionInfo) };
-}
 
 function main(argv: string[]): number {
   const [checkout, ...rest] = argv;
@@ -81,7 +48,7 @@ function main(argv: string[]): number {
   }
   let files: BreezeSourceFiles;
   try {
-    files = readBreezeSource(resolve(checkout));
+    files = readBreezeSource(checkout);
   } catch (error) {
     console.error(`Could not read the Breeze checkout: ${error instanceof Error ? error.message : String(error)}`);
     return 2;

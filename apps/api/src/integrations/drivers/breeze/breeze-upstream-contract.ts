@@ -1,3 +1,5 @@
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs';
+import { dirname, join, normalize, resolve, sep } from 'node:path';
 import * as ts from 'typescript';
 import {
   BREEZE_SOURCE_ENDPOINTS,
@@ -44,6 +46,61 @@ export interface BreezeSourceFiles {
   routes: Record<string, string>;
   /** Text of `services/versionInfo.ts`, or null when it is absent. */
   versionInfo: string | null;
+}
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_ROUTE_FILES = 200;
+const ROUTE_FILE = /^[A-Za-z][A-Za-z0-9_-]*\.ts$/u;
+
+function readSourceFile(root: string, relative: string): string | null {
+  const path = resolve(root, relative);
+  if (!path.startsWith(root + sep)) throw new Error(`Refusing a path outside the checkout: ${relative}`);
+  let fd: number;
+  try {
+    let parent = root;
+    for (const part of dirname(normalize(relative)).split(sep)) {
+      parent = join(parent, part);
+      if (!lstatSync(parent).isDirectory()) throw new Error(`Not a real directory: ${relative}`);
+    }
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`Not a regular file: ${relative}`);
+    if (stat.size > MAX_FILE_BYTES) throw new Error(`File too large to check: ${relative}`);
+    const bytes = Buffer.alloc(stat.size + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const count = readSync(fd, bytes, used, bytes.length - used, null);
+      if (count === 0) break;
+      used += count;
+    }
+    if (used !== stat.size) throw new Error(`File size changed during check: ${relative}`);
+    return bytes.toString('utf8', 0, used);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function readBreezeSource(checkout: string): BreezeSourceFiles {
+  if (!constants.O_NOFOLLOW) throw new Error('This platform cannot safely open the checkout.');
+  const root = realpathSync(checkout);
+  const schemas = readSourceFile(root, BREEZE_SOURCE_PATHS.schemas);
+  if (schemas === null) throw new Error(`Missing ${BREEZE_SOURCE_PATHS.schemas}`);
+  const routes: Record<string, string> = {};
+  const names = readdirSync(resolve(root, BREEZE_SOURCE_PATHS.partnerApiDir))
+    .filter((name) => ROUTE_FILE.test(name) && !name.endsWith('.test.ts') && name !== 'schemas.ts')
+    .sort()
+    .slice(0, MAX_ROUTE_FILES);
+  for (const name of names) {
+    const text = readSourceFile(root, join(BREEZE_SOURCE_PATHS.partnerApiDir, name));
+    if (text === null) throw new Error('Route file disappeared during check.');
+    routes[name] = text;
+  }
+  return { schemas, routes, versionInfo: readSourceFile(root, BREEZE_SOURCE_PATHS.versionInfo) };
 }
 
 export type ContractProblem =
@@ -730,5 +787,9 @@ export function formatContractReport(report: ContractReport, breezeRef: string):
 }
 
 function escapeCell(value: string): string {
-  return value.replace(/\|/gu, '\\|').replace(/\r?\n/gu, ' ');
+  return value.replace(/[\r\n]+/gu, ' ').replace(/[|`]|[^\s|`]+/gu, (token) => {
+    if (token === '|') return '&#124;';
+    if (token === '`') return '&#96;';
+    return /[\\&<>[\]*_~@#]|:\/\/|www\./iu.test(token) ? `\`${token}\`` : token;
+  });
 }
