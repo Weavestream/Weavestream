@@ -8,5 +8,4 @@
  *    state instead of firing a request that 400s and looks retryable;
  *  - a tampered `?folder=` search param is dropped instead of forwarded.
  */
-export const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export { UUID_RE } from '@weavestream/shared';

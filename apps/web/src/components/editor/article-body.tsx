@@ -26,7 +26,13 @@ export function ArticleBody({
   fallbackCompanyId?: string;
 }) {
   if (editorMode === 'markdown') {
-    return <MarkdownView source={markdownSource ?? ''} className={className} />;
+    return (
+      <MarkdownView
+        source={markdownSource ?? ''}
+        className={className}
+        portalSlugByCompanyId={isAdmin === false ? portalSlugByCompanyId : undefined}
+      />
+    );
   }
   return (
     <RichTextView

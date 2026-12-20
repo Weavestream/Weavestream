@@ -1,4 +1,4 @@
-import { UUID_RE } from './uuid';
+import { parseDesktopRecordLink } from '@weavestream/shared';
 
 /**
  * Recognize a desktop record URL inside stored/generated prose and name
@@ -33,27 +33,8 @@ export interface DesktopRecordLink {
   to: string;
 }
 
-const MOBILE_SECTIONS: Record<string, string> = {
-  articles: '/articles',
-  assets: '/assets',
-  passwords: '/passwords',
-};
-
 export function desktopRecordLink(href: string): DesktopRecordLink | null {
-  if (!href.startsWith('/admin/companies/')) return null;
-  const path = href.split(/[?#]/, 1)[0]!;
-  const segments = path.split('/').filter(Boolean);
-  // ['admin', 'companies', cid, section, id] — exactly; deeper paths
-  // (edit, versions) have no mobile screen.
-  if (segments.length !== 5) return null;
-  const [, , companyId, section, id] = segments as [
-    string,
-    string,
-    string,
-    string,
-    string,
-  ];
-  const base = MOBILE_SECTIONS[section];
-  if (!base || !UUID_RE.test(companyId) || !UUID_RE.test(id)) return null;
-  return { companyId, to: `${base}/${id}` };
+  const record = parseDesktopRecordLink(href);
+  if (!record) return null;
+  return { companyId: record.companyId, to: `/${record.section}/${record.id}` };
 }

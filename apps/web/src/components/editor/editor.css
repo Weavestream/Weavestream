@@ -543,6 +543,12 @@
   height: 30px;
 }
 
+.sd-editor-toolbar-wrap .sd-editor-toolbar-group {
+  height: auto;
+  min-height: 30px;
+  flex-wrap: wrap;
+}
+
 .sd-editor-toolbar-group:last-child {
   border-right: none;
 }
@@ -609,6 +615,11 @@
   max-height: 320px;
   overflow: auto;
   font-family: var(--font-sans);
+}
+
+[role='dialog'] .sd-popover {
+  width: 100%;
+  box-shadow: none;
 }
 
 .sd-popover-head {

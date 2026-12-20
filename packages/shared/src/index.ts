@@ -17,6 +17,7 @@ export * from './password-strength.js';
 export * from './password-access.js';
 export * from './safe-external-href.js';
 export * from './safe-next-path.js';
+export * from './desktop-record-link.js';
 export * from './mermaid-fence.js';
 export * from './date-format.js';
 export * from './field-datetime.js';

@@ -29,10 +29,18 @@ Each article has its own **editor mode** — you are not locked into a workspace
 
 To switch an existing article's format, use the **format toggle** in the article form. A confirmation dialog warns you before running the one-time conversion, because the process can be lossy for complex content. After switching, click **Save** — the format toggle does not autosave.
 
+## Inserting Internal Links
+
+1. In a **Markdown** article, choose **Edit** or **Split** and place the cursor where you want the link.
+2. Click **Insert link** and search for an asset, article or password in the current company. You can enter part of an asset name.
+3. Click a result or use the arrow keys and press **Enter**. The record name becomes the link text and replaces any selected text. Press **Escape** to cancel.
+
+The picker uses the same search as typing `@` in the rich-text editor. Anyone who can read the article can see the link text. Opening the record still requires permission. To show a relationship on both records, use **Linked items** instead.
+
 ## Inserting Mermaid Diagrams
 
 1. In a **Markdown** article, choose **Edit** or **Split** and place the cursor where you want the diagram. If you select text, the diagram replaces it.
-2. Click **Insert diagram** next to **Image** and choose **Network topology**, **Flowchart**, **Sequence diagram**, **Entity relationship diagram**, or **State diagram**.
+2. Click **Insert diagram** and choose **Network topology**, **Flowchart**, **Sequence diagram**, **Entity relationship diagram**, or **State diagram**.
 3. The editor opens **Split** view. Edit the source on the left and check the diagram on the right. For example, change `Server` to `Server[File server]` in the network template.
 4. Click **Save** when you're done.
 

@@ -72,6 +72,10 @@ When an article is in Markdown mode, a plain-text editor replaces the Tiptap too
 
 The raw Markdown is stored in `markdown_source` and rendered to HTML at read time.
 
+### Internal links
+
+In **Edit** or **Split**, use **Insert link** to [link to an asset, article or password](/guides/writing-articles/#inserting-internal-links) in the same company. The editor inserts a standard Markdown link at the cursor.
+
 ### Mermaid diagrams
 
 Use **Insert diagram** in **Edit** or **Split** view to start from a template, or write a fenced code block with the lowercase language name `mermaid`. [Inserting Mermaid Diagrams](/guides/writing-articles/#inserting-mermaid-diagrams) includes a network example you can copy.

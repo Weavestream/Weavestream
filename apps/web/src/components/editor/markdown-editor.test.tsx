@@ -5,7 +5,8 @@ import { undo } from '@codemirror/commands';
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import { EditorView } from '@codemirror/view';
 import { highlightTree, tags as t } from '@lezer/highlight';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { apiFetch } from '../../lib/api';
 import { MarkdownEditor, markdownHighlightStyle, type MarkdownViewMode } from './markdown-editor';
 
 jest.mock('./editor.css', () => ({}));
@@ -27,6 +28,134 @@ jest.mock('react-resizable-panels', () => ({
 jest.mock('./image-picker-dialog', () => ({
   ImagePickerDialog: () => null,
 }));
+
+jest.mock('../../lib/api', () => ({ apiFetch: jest.fn() }));
+
+const mockSearch = jest.mocked(apiFetch);
+const item = {
+  title: 'CW_CORE-SWITCH01',
+  companyName: 'Example',
+  companyId: 'company-1',
+  id: 'item-1',
+  kind: 'asset',
+};
+
+describe('MarkdownEditor internal links', () => {
+  function openPicker() {
+    fireEvent.click(screen.getByRole('button', { name: 'Insert link' }));
+    const input = screen.getByRole('textbox', { name: 'Search this company' });
+    expect(input).toHaveFocus();
+    return input;
+  }
+
+  it.each(['asset', 'article', 'password'])(
+    'inserts a %s link inline and undoes in one step',
+    async (kind) => {
+      mockSearch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: { items: [{ ...item, kind }] },
+      });
+      const { container } = render(<ArticleEditor />);
+      fireEvent.click(screen.getByRole('button', { name: 'Split' }));
+      const editor = EditorView.findFromDOM(container.querySelector('.cm-content')!)!;
+      act(() => editor.dispatch({ selection: { anchor: 6 } }));
+      const input = openPicker();
+      fireEvent.change(input, { target: { value: 'CW_CORE-SW' } });
+      fireEvent.click(await screen.findByRole('option', { name: /CW_CORE-SWITCH01/ }));
+
+      expect(mockSearch).toHaveBeenCalledWith(
+        '/search/mentions?q=CW_CORE-SW&companyId=company-1',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      const href = `/admin/companies/company-1/${kind}s/item-1`;
+      expect(editor.state.doc.toString()).toBe(`Before[CW\\_CORE-SWITCH01](${href})After`);
+      expect(screen.getByRole('link', { name: item.title })).toHaveAttribute('href', href);
+      expect(editor.contentDOM).toHaveFocus();
+      expect(editor.state.selection.main.head).toBe(editor.state.doc.length - 5);
+      act(() => {
+        undo(editor);
+      });
+      expect(editor.state.doc.toString()).toBe('BeforeAfter');
+    },
+  );
+
+  it('navigates with the keyboard and treats markup in the chosen name as text', async () => {
+    const title = 'Rack [A](https://example.org) **one** | \\desk';
+    mockSearch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: { items: [item, { ...item, title, id: 'item-2' }] },
+    });
+    const { container } = render(<ArticleEditor />);
+    fireEvent.click(screen.getByRole('button', { name: 'Split' }));
+    const editor = EditorView.findFromDOM(container.querySelector('.cm-content')!)!;
+    act(() => editor.dispatch({ selection: { anchor: 6, head: 11 } }));
+    const input = openPicker();
+    fireEvent.change(input, { target: { value: 'rack' } });
+    await screen.findByRole('option', { name: /Rack/ });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByRole('link')).toHaveTextContent(title);
+    expect(screen.getByRole('link')).toHaveAttribute(
+      'href',
+      '/admin/companies/company-1/assets/item-2',
+    );
+    expect(editor.state.doc.toString()).not.toContain('After');
+  });
+
+  it('ignores a superseded search and excludes results from another company', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    mockSearch
+      .mockImplementationOnce(async () => {
+        await pending;
+        return { ok: true, status: 200, data: { items: [] } };
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: { items: [item, { ...item, companyId: 'other', title: 'Outside' }] },
+      });
+    render(<ArticleEditor />);
+    const input = openPicker();
+    fireEvent.change(input, { target: { value: 'old query' } });
+    await waitFor(() =>
+      expect(mockSearch).toHaveBeenCalledWith(
+        '/search/mentions?q=old+query&companyId=company-1',
+        expect.anything(),
+      ),
+    );
+    fireEvent.change(input, { target: { value: 'switch' } });
+    const result = await screen.findByRole('option', { name: /CW_CORE-SWITCH01/ });
+    expect(screen.queryByText('Outside')).toBeNull();
+    await act(async () => {
+      finish();
+    });
+    expect(result).toBeInTheDocument();
+  });
+
+  it('distinguishes failure from no matches and cancels without changing the source', async () => {
+    mockSearch.mockRejectedValueOnce(new TypeError()).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: { items: [] },
+    });
+    const { container } = render(<ArticleEditor />);
+    const input = openPicker();
+    fireEvent.change(input, { target: { value: 'server' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Search failed');
+    fireEvent.change(input, { target: { value: 'switch' } });
+    expect(await screen.findByText(/No matches/)).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(container.querySelector('.cm-content')).toHaveTextContent('BeforeAfter');
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(screen.queryByRole('button', { name: 'Insert link' })).toBeNull();
+  });
+});
 
 function ArticleEditor() {
   const [value, setValue] = useState('BeforeAfter');

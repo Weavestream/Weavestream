@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import type { Components } from 'react-markdown';
-import { mermaidSourceFromPre } from '@weavestream/shared';
+import { mermaidSourceFromPre, parseDesktopRecordLink } from '@weavestream/shared';
 import { copyToClipboard } from '@weavestream/shared/browser';
 import { Icon } from '../ui';
+import { mentionHref } from './mention-href';
 import { MermaidBlock } from './mermaid-block';
 
 /**
@@ -24,8 +25,22 @@ import { MermaidBlock } from './mermaid-block';
  * export's own parser — three surfaces that must agree on what counts as
  * a diagram, and previously did not.
  */
-export function markdownComponents(opts: { showDiagramErrors?: boolean }): Components {
+export function markdownComponents(opts: {
+  showDiagramErrors?: boolean;
+  portalSlugByCompanyId?: Record<string, string>;
+}): Components {
+  const slugs = opts.portalSlugByCompanyId;
   return {
+    a: ({ node: _node, href, ...props }) => {
+      const record = slugs && href && !/[?#]/.test(href) ? parseDesktopRecordLink(href) : null;
+      const target = record && slugs?.[record.companyId]
+        ? mentionHref(record, {
+            isAdmin: false,
+            portalSlugForCompany: (id) => slugs[id] ?? null,
+          })
+        : href;
+      return <a {...props} href={target} />;
+    },
     pre: ({ node, children, ...rest }) => {
       const source = mermaidSourceFromPre(node);
       if (source === null) {

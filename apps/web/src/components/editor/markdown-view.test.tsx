@@ -182,3 +182,33 @@ describe('mermaid fence routing', () => {
     expect(container.querySelectorAll('[data-testid="mermaid"]')).toHaveLength(2);
   });
 });
+
+describe('portal record links', () => {
+  const company = '11111111-1111-1111-1111-111111111111';
+  const id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+  it.each(['assets', 'articles', 'passwords'])('opens %s in the reader’s portal', (section) => {
+    const href = `/admin/companies/${company}/${section}/${id}`;
+    const { container } = render(
+      <MarkdownView
+        source={`[Record](${href})`}
+        portalSlugByCompanyId={{ [company]: 'example' }}
+      />,
+    );
+    const path = section === 'articles' ? 'articles/by-id' : section;
+    expect(container.querySelector('a')).toHaveAttribute('href', `/portal/example/${path}/${id}`);
+  });
+
+  it('leaves unrelated links and explicit query strings alone', () => {
+    const href = `/admin/companies/${company}/articles/${id}?rev=2`;
+    const { container } = render(
+      <MarkdownView
+        source={`[Version](${href}) [External](https://example.org/)`}
+        portalSlugByCompanyId={{ [company]: 'example' }}
+      />,
+    );
+    expect(
+      Array.from(container.querySelectorAll('a'), (link) => link.getAttribute('href')),
+    ).toEqual([href, 'https://example.org/']);
+  });
+});

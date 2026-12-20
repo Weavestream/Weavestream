@@ -22,9 +22,11 @@ export function MarkdownView({
   className,
   bodyClassName,
   bodyStyle,
+  portalSlugByCompanyId,
   showDiagramErrors = false,
 }: {
   source: string;
+  portalSlugByCompanyId?: Record<string, string>;
   className?: string;
   /** Extra classes on the `.sd-editor` body element. */
   bodyClassName?: string;
@@ -41,8 +43,8 @@ export function MarkdownView({
   // when `components` changes, which would remount every MermaidBlock on
   // each keystroke in the editor preview.
   const components = useMemo(
-    () => markdownComponents({ showDiagramErrors }),
-    [showDiagramErrors],
+    () => markdownComponents({ showDiagramErrors, portalSlugByCompanyId }),
+    [showDiagramErrors, portalSlugByCompanyId],
   );
 
   return (

@@ -13,6 +13,8 @@ import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panel
 import { MERMAID_LANGUAGE } from '@weavestream/shared';
 import { Icon, MenuItem, OverflowMenu } from '../ui';
 import { ImagePickerDialog } from './image-picker-dialog';
+import { MarkdownLinkDialog } from './markdown-link-dialog';
+import { mentionHref } from './mention-href';
 import { MarkdownView } from './markdown-view';
 import './editor.css';
 
@@ -139,9 +141,9 @@ export function MarkdownEditor({
   const previewScrollRef = useRef<HTMLDivElement | null>(null);
   const [editorScrollEl, setEditorScrollEl] = useState<HTMLElement | null>(null);
   const editorViewRef = useRef<EditorView | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [picker, setPicker] = useState<'image' | 'link' | null>(null);
 
-  const insertAtCursor = useCallback((insert: string) => {
+  const insertAtCursor = useCallback((insert: string, inline = false) => {
     const v = editorViewRef.current;
     if (!v) return;
     const { from, to } = v.state.selection.main;
@@ -150,8 +152,9 @@ export function MarkdownEditor({
       !insert.endsWith('\n') &&
       to < v.state.doc.length &&
       v.state.doc.sliceString(to, to + 1) !== '\n';
-    const finalInsert =
-      (needsLeadingNewline ? '\n' : '') + insert + (needsTrailingNewline ? '\n' : '');
+    const finalInsert = inline
+      ? insert
+      : (needsLeadingNewline ? '\n' : '') + insert + (needsTrailingNewline ? '\n' : '');
     v.dispatch({
       annotations: isolateHistory.of('full'),
       changes: { from, to, insert: finalInsert },
@@ -317,13 +320,23 @@ export function MarkdownEditor({
       {showEditor && (
         <div className="sd-editor-toolbar-group">
           <ToolbarButton
-            onClick={() => setPickerOpen(true)}
+            onClick={() => setPicker('image')}
             title="Insert image"
             aria-label="Insert image"
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <Icon.image size={12} />
               <span>Image</span>
+            </span>
+          </ToolbarButton>
+          <ToolbarButton
+            onClick={() => setPicker('link')}
+            title="Insert link"
+            aria-label="Insert link"
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Icon.link size={12} />
+              <span>Insert link</span>
             </span>
           </ToolbarButton>
           <OverflowMenu
@@ -364,14 +377,30 @@ export function MarkdownEditor({
     <>
       {toolbarPortalTarget ? createPortal(toolbar, toolbarPortalTarget) : toolbar}
 
+      {picker === 'link' && showEditor && (
+        <MarkdownLinkDialog
+          key={companyId}
+          companyId={companyId}
+          onClose={() => {
+            setPicker(null);
+            editorViewRef.current?.focus();
+          }}
+          onPick={(item) => {
+            const label = item.title.replace(/[\r\n]+/g, ' ').replace(/[\\[\]`*_~<>|&]/g, '\\$&');
+            insertAtCursor(`[${label}](${mentionHref(item, { isAdmin: true })})`, true);
+            setPicker(null);
+          }}
+        />
+      )}
+
       <ImagePickerDialog
-        open={pickerOpen}
-        onClose={() => setPickerOpen(false)}
+        open={picker === 'image'}
+        onClose={() => setPicker(null)}
         companyId={companyId}
         currentBody={value}
         onPick={(md) => {
           insertAtCursor(md);
-          setPickerOpen(false);
+          setPicker(null);
         }}
       />
 

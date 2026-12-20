@@ -2,6 +2,8 @@ import Mention, { type MentionNodeAttrs } from '@tiptap/extension-mention';
 import { ReactRenderer } from '@tiptap/react';
 import { Plugin } from '@tiptap/pm/state';
 import tippy, { type Instance as TippyInstance } from 'tippy.js';
+import { mentionHref, type MentionLinkOpts } from './mention-href';
+import { queryMentions, type MentionSuggestionItem } from './mention-search';
 import { MentionList, type MentionListHandle } from './mention-list';
 
 /**
@@ -11,38 +13,6 @@ import { MentionList, type MentionListHandle } from './mention-list';
  * clickable pill that routes into the admin or portal article/asset view
  * depending on where it lives.
  */
-
-export type MentionSuggestionItem = {
-  kind: 'asset' | 'article' | 'password';
-  id: string;
-  title: string;
-  companyId: string;
-  companyName: string;
-  slug?: string | null;
-};
-
-export type MentionLinkOpts = {
-  isAdmin: boolean;
-  portalSlugForCompany?: (companyId: string) => string | null;
-};
-
-async function queryMentions(
-  q: string,
-  companyId: string,
-): Promise<MentionSuggestionItem[]> {
-  if (!q.trim()) return [];
-  const url = `/api/v1/search/mentions?q=${encodeURIComponent(q)}&companyId=${encodeURIComponent(
-    companyId,
-  )}`;
-  try {
-    const res = await fetch(url, { credentials: 'include' });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { items: MentionSuggestionItem[] };
-    return data.items ?? [];
-  } catch {
-    return [];
-  }
-}
 
 export function buildMentionExtension(opts: {
   companyId: string;
@@ -82,7 +52,7 @@ export function buildMentionExtension(opts: {
     suggestion: {
       char: '@',
       allowSpaces: false,
-      items: async ({ query }) => queryMentions(query, opts.companyId),
+      items: async ({ query }) => (await queryMentions(query, opts.companyId)) ?? [],
       render: () => {
         let component: ReactRenderer<MentionListHandle, {
           items: MentionSuggestionItem[];
@@ -195,35 +165,4 @@ export function buildMentionExtension(opts: {
       ];
     },
   });
-}
-
-export function mentionHref(
-  attrs: {
-    id: string;
-    kind: 'asset' | 'article' | 'password';
-    companyId: string;
-    slug?: string | null;
-  },
-  opts: MentionLinkOpts,
-): string {
-  if (opts.isAdmin) {
-    if (attrs.kind === 'asset') {
-      return `/admin/companies/${attrs.companyId}/assets/${attrs.id}`;
-    }
-    if (attrs.kind === 'password') {
-      return `/admin/companies/${attrs.companyId}/passwords/${attrs.id}`;
-    }
-    return `/admin/companies/${attrs.companyId}/articles/${attrs.id}`;
-  }
-  const companySlug = opts.portalSlugForCompany?.(attrs.companyId) ?? null;
-  if (!companySlug) return '#';
-  if (attrs.kind === 'asset') return `/portal/${companySlug}/assets/${attrs.id}`;
-  if (attrs.kind === 'password')
-    return `/portal/${companySlug}/passwords/${attrs.id}`;
-  // Portal article routes are slug-keyed; the mention picker persists
-  // the article's slug on insertion. Legacy mentions without a stored
-  // slug fall back to an in-app id→slug resolver route.
-  if (attrs.slug)
-    return `/portal/${companySlug}/articles/${encodeURIComponent(attrs.slug)}`;
-  return `/portal/${companySlug}/articles/by-id/${attrs.id}`;
 }

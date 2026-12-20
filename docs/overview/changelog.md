@@ -15,6 +15,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Added
 
+- **Insert link** in the Markdown article toolbar searches the current company's assets, articles and passwords, just like typing `@` in the rich-text editor. Pick a result to insert an inline link in Edit or Split view.
 - **Insert diagram** in the Markdown article toolbar offers five editable Mermaid templates for network topologies, flowcharts, sequence diagrams, entity relationship diagrams and state diagrams. Choosing a template opens Split view with a live preview. The **Image** and **Insert diagram** buttons show only in Edit and Split view, because they cannot insert anything in Preview.
 
 ### Fixed
