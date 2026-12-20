@@ -18,9 +18,19 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 - **Insert link** in the Markdown article toolbar searches the current company's assets, articles and passwords, just like typing `@` in the rich-text editor. Pick a result to insert an inline link in Edit or Split view.
 - **Insert diagram** in the Markdown article toolbar offers five editable Mermaid templates for network topologies, flowcharts, sequence diagrams, entity relationship diagrams and state diagrams. Choosing a template opens Split view with a live preview. The **Image** and **Insert diagram** buttons show only in Edit and Split view, because they cannot insert anything in Preview.
 
+### Changed
+
+- **Password strength estimates now account for more repeated words, dates and Unicode characters.** Scores can change when you create a vault entry or edit a password or its scoring context. Existing scores stay in place until recalculated.
+- **The Markdown editor handles links pasted over formatted text more reliably.** This update also includes fixes for resizing the editor and preview panes.
+- **Mobile development now uses Vite 8.4.4.** This includes the [security fix for network-exposed development servers](https://github.com/advisories/GHSA-p4f5-76q4-ffq7). Developers should reinstall dependencies before restarting the mobile dev server.
+
 ### Fixed
 
 - The article link picker finds devices and other assets by partial name, including hyphenated hostnames.
+
+### Security
+
+- **The web app now uses Next.js 16.5.3.** This includes the [December 15 security fixes](https://github.com/vercel/next.js/releases/tag/v16.5.2) for cross-site scripting, information disclosure and denial of service. Rebuild or update the web image to apply the fixes.
 
 ## [1.17.0] - 2026-12-15
 
