@@ -50,7 +50,7 @@ export function MarkdownLinkDialog({
         </Btn>
       }
     >
-      <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'minmax(0, 1fr)' }}>
+      <div className="sd-markdown-link-dialog">
         <Field
           label="Search this company"
           htmlFor={inputId}

@@ -32,14 +32,14 @@ export function markdownComponents(opts: {
   const slugs = opts.portalSlugByCompanyId;
   return {
     a: ({ node: _node, href, ...props }) => {
-      const record = slugs && href && !/[?#]/.test(href) ? parseDesktopRecordLink(href) : null;
-      const target = record && slugs?.[record.companyId]
-        ? mentionHref(record, {
-            isAdmin: false,
-            portalSlugForCompany: (id) => slugs[id] ?? null,
-          })
-        : href;
-      return <a {...props} href={target} />;
+      const record = slugs && href ? parseDesktopRecordLink(href) : null;
+      if (!record || !slugs || !href) return <a {...props} href={href} />;
+      const target = mentionHref(record, {
+        isAdmin: false,
+        portalSlugForCompany: (id) => slugs[id] ?? null,
+      });
+      const preserveSuffix = target !== '#' && /[?#]/.test(href);
+      return <a {...props} href={preserveSuffix ? href : target} />;
     },
     pre: ({ node, children, ...rest }) => {
       const source = mermaidSourceFromPre(node);

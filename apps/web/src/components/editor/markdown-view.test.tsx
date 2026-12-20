@@ -1,7 +1,10 @@
 /** @jest-environment jsdom */
 import '@testing-library/jest-dom';
 import { fireEvent, render, waitFor } from '@testing-library/react';
+import { ArticleBody } from './article-body';
 import { MarkdownView } from './markdown-view';
+
+jest.mock('./rich-text-view', () => ({ RichTextView: jest.fn() }));
 
 const copyToClipboard = jest.fn();
 
@@ -197,6 +200,25 @@ describe('portal record links', () => {
     );
     const path = section === 'articles' ? 'articles/by-id' : section;
     expect(container.querySelector('a')).toHaveAttribute('href', `/portal/example/${path}/${id}`);
+  });
+
+  it.each(['assets', 'articles', 'passwords'])('disables %s links without a portal slug', (section) => {
+    const href = `/admin/companies/${company}/${section}/${id}`;
+    const source = `[Record](${href}) [Version](${href}?rev=2) [Section](${href}#part)`;
+    const { container, rerender } = render(<MarkdownView source={source} portalSlugByCompanyId={{}} />);
+    expect(Array.from(container.querySelectorAll('a'), (link) => link.getAttribute('href'))).toEqual([
+      '#', '#', '#',
+    ]);
+    rerender(<MarkdownView source={source} />);
+    expect(container.querySelector('a')).toHaveAttribute('href', href);
+  });
+
+  it('treats a missing slug map as empty for portal readers', () => {
+    const source = `[Record](/admin/companies/${company}/assets/${id})`;
+    const { container } = render(
+      <ArticleBody isAdmin={false} editorMode="markdown" markdownSource={source} content={null} />,
+    );
+    expect(container.querySelector('a')).toHaveAttribute('href', '#');
   });
 
   it('leaves unrelated links and explicit query strings alone', () => {

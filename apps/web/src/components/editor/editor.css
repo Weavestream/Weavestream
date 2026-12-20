@@ -617,7 +617,13 @@
   font-family: var(--font-sans);
 }
 
-[role='dialog'] .sd-popover {
+.sd-markdown-link-dialog {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.sd-markdown-link-dialog .sd-popover {
   width: 100%;
   box-shadow: none;
 }

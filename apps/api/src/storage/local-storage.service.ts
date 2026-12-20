@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  InternalServerErrorException,
   Logger,
   OnModuleInit,
   PayloadTooLargeException,
@@ -41,13 +42,15 @@ export class LocalStorageService implements OnModuleInit {
   private readonly root: string;
 
   constructor(private readonly env: EnvService) {
+    if (!constants.O_NOFOLLOW) throw new Error('Local storage requires O_NOFOLLOW support.');
     this.root = path.resolve(resolveDataDir(this.env.values.FILE_STORAGE_DIR));
   }
 
   async onModuleInit(): Promise<void> {
+    await this.checkDirectory(this.root, null);
     await fs.mkdir(this.root, { recursive: true });
-    await this.checkDirectory(this.root);
-    this.logger.log(`Local storage configured (root=${this.root})`);
+    await this.checkDirectory(this.root, null);
+    this.logger.log('Local storage configured');
   }
 
   // ------------------------------------------------------------------
@@ -62,7 +65,7 @@ export class LocalStorageService implements OnModuleInit {
   async ensureBucket(companyId: string): Promise<string> {
     this.assertSafeId(companyId, 'companyId');
     const dir = path.join(this.root, companyId);
-    await this.checkDirectory(dir, true);
+    await this.checkDirectory(dir, companyId, true);
     return dir;
   }
 
@@ -84,10 +87,10 @@ export class LocalStorageService implements OnModuleInit {
     ETag: string;
   } | null> {
     const abs = this.resolveKey(companyId, key);
-    await this.checkDirectory(path.dirname(abs));
+    await this.checkDirectory(path.dirname(abs), companyId);
     try {
       const stat = await fs.lstat(abs);
-      if (stat.isSymbolicLink()) throw new BadRequestException('Storage object is a symbolic link');
+      if (stat.isSymbolicLink()) this.rejectStoragePath(companyId, 'symlink');
       if (!stat.isFile()) return null;
       return {
         ContentLength: stat.size,
@@ -108,10 +111,9 @@ export class LocalStorageService implements OnModuleInit {
    * a large upload never lands in the heap.
    */
   async getObjectBody(companyId: string, key: string): Promise<Buffer> {
-    const abs = await this.getObjectPath(companyId, key);
-    const file = await fs.open(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const file = await this.openForRead(companyId, key);
     try {
-      if (!(await file.stat()).isFile()) throw new BadRequestException('Invalid storage object');
+      if (!(await file.stat()).isFile()) this.rejectStoragePath(companyId, 'not_file');
       return await file.readFile();
     } finally {
       await file.close();
@@ -183,11 +185,20 @@ export class LocalStorageService implements OnModuleInit {
     return this.checkedPath(companyId, key, false);
   }
 
-  private async openObject(companyId: string, key: string) {
+  private async openForRead(companyId: string, key: string) {
     const abs = await this.getObjectPath(companyId, key);
+    try {
+      return await fs.open(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ELOOP') this.rejectStoragePath(companyId, 'symlink');
+      throw err;
+    }
+  }
+
+  private async openObject(companyId: string, key: string) {
     let file;
     try {
-      file = await fs.open(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      file = await this.openForRead(companyId, key);
     } catch (err) {
       if (isEnoent(err)) return null;
       throw err;
@@ -205,19 +216,27 @@ export class LocalStorageService implements OnModuleInit {
 
   private async checkedPath(companyId: string, key: string, createParents: boolean): Promise<string> {
     const abs = this.resolveKey(companyId, key);
-    await this.checkDirectory(path.dirname(abs), createParents);
+    await this.checkDirectory(path.dirname(abs), companyId, createParents);
     try {
-      if ((await fs.lstat(abs)).isSymbolicLink()) throw new BadRequestException('Storage object is a symbolic link');
+      if ((await fs.lstat(abs)).isSymbolicLink()) this.rejectStoragePath(companyId, 'symlink');
     } catch (err) {
       if (!isEnoent(err)) throw err;
     }
     return abs;
   }
 
-  private async checkDirectory(dir: string, create = false): Promise<void> {
+  private rejectStoragePath(
+    companyId: string | null,
+    reason: 'symlink' | 'not_directory' | 'not_file' | 'outside_root',
+  ): never {
+    this.logger.warn({ companyId, reason }, 'Storage path rejected');
+    throw new InternalServerErrorException('Storage unavailable');
+  }
+
+  private async checkDirectory(dir: string, companyId: string | null, create = false): Promise<void> {
     const relative = path.relative(this.root, dir);
     if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-      throw new BadRequestException('Directory escapes storage root');
+      this.rejectStoragePath(companyId, 'outside_root');
     }
     let current = this.root;
     for (const part of ['', ...relative.split(path.sep).filter(Boolean)]) {
@@ -235,7 +254,8 @@ export class LocalStorageService implements OnModuleInit {
         }
         stat = await fs.lstat(current);
       }
-      if (!stat.isDirectory()) throw new BadRequestException('Storage path is not a real directory');
+      if (stat.isSymbolicLink()) this.rejectStoragePath(companyId, 'symlink');
+      if (!stat.isDirectory()) this.rejectStoragePath(companyId, 'not_directory');
     }
   }
 
@@ -344,10 +364,10 @@ export class LocalStorageService implements OnModuleInit {
     const abs = path.join(this.root, companyId, 'uploads', uploadId);
     const tenantRoot = path.join(this.root, companyId);
     if (abs !== tenantRoot && !abs.startsWith(`${tenantRoot}${path.sep}`)) {
-      throw new BadRequestException('Upload directory escapes tenant root');
+      this.rejectStoragePath(companyId, 'outside_root');
     }
     try {
-      await this.checkDirectory(abs);
+      await this.checkDirectory(abs, companyId);
       await fs.rmdir(abs);
     } catch (err) {
       if (isEnoent(err) || isEnotEmpty(err)) return;
@@ -372,7 +392,7 @@ export class LocalStorageService implements OnModuleInit {
   async listTenantDirs(): Promise<string[]> {
     let entries;
     try {
-      await this.checkDirectory(this.root);
+      await this.checkDirectory(this.root, null);
       entries = await fs.readdir(this.root, { withFileTypes: true });
     } catch (err) {
       if (isEnoent(err)) return [];
@@ -399,7 +419,7 @@ export class LocalStorageService implements OnModuleInit {
     const uploadsRoot = path.join(this.root, companyId, 'uploads');
     let entries;
     try {
-      await this.checkDirectory(uploadsRoot);
+      await this.checkDirectory(uploadsRoot, companyId);
       entries = await fs.readdir(uploadsRoot, { withFileTypes: true });
     } catch (err) {
       if (isEnoent(err)) return [];
@@ -439,7 +459,7 @@ export class LocalStorageService implements OnModuleInit {
     }
     const abs = path.join(this.root, companyId, 'uploads', uploadId);
 
-    await this.checkDirectory(abs);
+    await this.checkDirectory(abs, companyId);
     let stat;
     try {
       stat = await fs.lstat(abs);
@@ -447,9 +467,8 @@ export class LocalStorageService implements OnModuleInit {
       if (isEnoent(err)) return;
       throw err;
     }
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
-      throw new BadRequestException('Upload directory is not a real directory');
-    }
+    if (stat.isSymbolicLink()) this.rejectStoragePath(companyId, 'symlink');
+    if (!stat.isDirectory()) this.rejectStoragePath(companyId, 'not_directory');
 
     // Containment on the *resolved* path: if any ancestor is a symlink
     // pointing outside the storage root, realpath exposes it and we
@@ -461,7 +480,7 @@ export class LocalStorageService implements OnModuleInit {
       resolved !== resolvedTenantRoot &&
       !resolved.startsWith(`${resolvedTenantRoot}${path.sep}`)
     ) {
-      throw new BadRequestException('Upload directory escapes tenant root');
+      this.rejectStoragePath(companyId, 'outside_root');
     }
 
     await fs.rm(abs, { recursive: true, force: true });

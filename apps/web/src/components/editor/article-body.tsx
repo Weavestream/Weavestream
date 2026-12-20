@@ -2,6 +2,8 @@ import type { ArticleEditorMode } from '@weavestream/shared';
 import { MarkdownView } from './markdown-view';
 import { RichTextView } from './rich-text-view';
 
+const NO_PORTAL_SLUGS: Record<string, string> = {};
+
 /**
  * Render the body of an article in either read-only Tiptap or
  * read-only Markdown depending on `editorMode`. Keeping the branch in
@@ -30,7 +32,7 @@ export function ArticleBody({
       <MarkdownView
         source={markdownSource ?? ''}
         className={className}
-        portalSlugByCompanyId={isAdmin === false ? portalSlugByCompanyId : undefined}
+        portalSlugByCompanyId={isAdmin === false ? portalSlugByCompanyId ?? NO_PORTAL_SLUGS : undefined}
       />
     );
   }

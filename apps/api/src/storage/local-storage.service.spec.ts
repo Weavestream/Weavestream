@@ -1,4 +1,4 @@
-import { PayloadTooLargeException } from '@nestjs/common';
+import { Logger, PayloadTooLargeException } from '@nestjs/common';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -148,7 +148,7 @@ describe('LocalStorageService streaming + bounded reads', () => {
     });
 
     it('rejects a key that escapes or resolves to the tenant directory', async () => {
-      await expect(svc.getObjectPath(cid, '../../etc/passwd')).rejects.toThrow();
+      await expect(svc.getObjectPath(cid, '../../etc/passwd')).rejects.toMatchObject({ status: 400 });
       await expect(svc.getObjectPath(cid, 'uploads/..')).rejects.toThrow();
     });
   });
@@ -193,11 +193,39 @@ describe('LocalStorageService orphan-sweep helpers', () => {
     return dir;
   }
 
-  it('refuses a linked storage root even with a trailing slash', async () => {
+  it('requires a platform with no-follow file opens', () => {
+    jest.isolateModules(() => {
+      const actual = jest.requireActual<typeof import('node:fs')>('node:fs');
+      jest.doMock('node:fs', () => ({ ...actual, constants: { ...actual.constants, O_NOFOLLOW: undefined } }));
+      try {
+        const { LocalStorageService: UnsupportedStorage } = jest.requireActual<typeof import('./local-storage.service.js')>('./local-storage.service.js');
+        expect(() => new UnsupportedStorage({ values: { FILE_STORAGE_DIR: root } } as never)).toThrow(/O_NOFOLLOW/);
+      } finally {
+        jest.dontMock('node:fs');
+      }
+    });
+  });
+
+  it('handles a link detected at open time without exposing its path', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const open = jest.spyOn(fs, 'open').mockRejectedValueOnce(Object.assign(new Error(root), { code: 'ELOOP' }));
+    try {
+      await expect(svc.getObjectBody(COMPANY, 'file')).rejects.toMatchObject({
+        status: 500,
+        message: 'Storage unavailable',
+      });
+      expect(warn).toHaveBeenCalledWith({ companyId: COMPANY, reason: 'symlink' }, 'Storage path rejected');
+    } finally {
+      open.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it.each(['.', 'missing'])('refuses a linked storage root pointing to %s even with a trailing slash', async (target) => {
     const link = join(root, 'files');
-    await fs.symlink(outside, link);
+    await fs.symlink(join(outside, target), link);
     const linked = new LocalStorageService({ values: { FILE_STORAGE_DIR: link + '/' } } as never);
-    await expect(linked.onModuleInit()).rejects.toThrow();
+    await expect(linked.onModuleInit()).rejects.toMatchObject({ status: 500, message: 'Storage unavailable' });
   });
 
   it('refuses a linked tenant directory on creation, enumeration and cleanup', async () => {
@@ -234,8 +262,18 @@ describe('LocalStorageService orphan-sweep helpers', () => {
       await fs.mkdir(parent, { recursive: true });
       await fs.symlink(outside, dir);
     }
-    await expect(svc.headObject(COMPANY, key)).rejects.toThrow();
-    await expect(svc.getObjectHead(COMPANY, key, 8)).rejects.toThrow();
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const failure = { status: 500, message: 'Storage unavailable' };
+      await expect(svc.headObject(COMPANY, key)).rejects.toMatchObject(failure);
+      await expect(svc.getObjectHead(COMPANY, key, 8)).rejects.toMatchObject(failure);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith({ companyId: COMPANY, reason: 'symlink' }, 'Storage path rejected');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(root);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('data.bin');
+    } finally {
+      warn.mockRestore();
+    }
     await expect(svc.getObjectBody(COMPANY, key)).rejects.toThrow();
     await expect(svc.getObjectStream(COMPANY, key)).rejects.toThrow();
     await expect(svc.getObjectPath(COMPANY, key)).rejects.toThrow();

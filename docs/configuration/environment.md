@@ -174,7 +174,7 @@ ${FILE_STORAGE_DIR}/<companyId>/exports/<exportId>.pdf
 
 | Variable | Default | Notes |
 |---|---|---|
-| `FILE_STORAGE_DIR` | `./data/files` | Storage root, defaults to a path under `DATA_DIR` so files sit alongside `./data/postgres` and `./data/redis`. `compose.yml` bind-mounts `${DATA_DIR}/files` into the api+worker containers and sets this env var for you, so leave it unset for the standard install. Browsers never read the directory directly — every access streams through the API. |
+| `FILE_STORAGE_DIR` | `./data/files` | Use a real directory. The root and paths inside it must not be symbolic links. Local storage requires a platform with `O_NOFOLLOW` support. Restrict write access to the API and worker because image processing reopens validated paths. Defaults to a path under `DATA_DIR` so files sit alongside `./data/postgres` and `./data/redis`. `compose.yml` bind-mounts `${DATA_DIR}/files` into the api+worker containers and sets this env var for you, so leave it unset for the standard install. Browsers never read the directory directly — every access streams through the API. |
 
 Every thumbnail, attachment, logo, and export PDF is streamed through the API on the same origin as the web app. A single reverse-proxy virtual host covers the whole application; there is no separate `files.example.com` host to configure.
 

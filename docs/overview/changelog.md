@@ -26,13 +26,15 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Fixed
 
+- Markdown articles in the client portal now disable record links when the company has no portal address, matching rich text.
+- The Markdown link picker's sizing now applies only to its own suggestions.
 - Mermaid diagrams now load on a hard refresh without a server rendering error and pick up the selected accent when the stylesheet arrives late.
 - Fixed an error when pressing Enter or applying block formatting in an empty rich-text paragraph.
 - The article link picker finds devices and other assets by partial name, including hyphenated hostnames.
 
 ### Security
 
-- **Local storage refuses symbolic links** at the configured storage root and within company directories. If your storage root is a symlink, set `FILE_STORAGE_DIR` to the real directory before upgrading.
+- **Local storage refuses symbolic links** at the configured storage root and within company directories. If your storage root is a symlink, set `FILE_STORAGE_DIR` to the real directory before upgrading. The API and worker require `O_NOFOLLOW` support. A rejected link produces an operator warning and a generic server error.
 - **Custom API requests preserve JSON fields and handle header names case-insensitively.** Explicit content types take precedence over the JSON default. Definitions using `__proto__`, `constructor` or `prototype` as header names, or `__proto__` as a POST body key, now fail validation and must be updated.
 - The Breeze contract check rejects linked source files and directories, reads through validated file descriptors and escapes upstream text in its Markdown report.
 - **The web app now uses Next.js 16.5.3.** This includes the [December 15 security fixes](https://github.com/vercel/next.js/releases/tag/v16.5.2) for cross-site scripting, information disclosure and denial of service. Rebuild or update the web image to apply the fixes.
