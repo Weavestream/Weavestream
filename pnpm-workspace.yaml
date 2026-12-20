@@ -129,6 +129,14 @@ overrides:
   # source imports handlebars. Drop once ts-jest's lockfile entry resolves
   # >=4.7.10 on its own. Pinned exactly, for the same reason as postcss.
   handlebars: 4.7.10
+  # Nest CLI, Jest, Workbox and test-exclude request glob 10–13. Their
+  # ranges miss the ignore-pattern fixes in 14.0.6. Drop when they all
+  # resolve >=14.0.6 without an override.
+  "glob@>=10 <14.0.6": 14.0.9
+  # TypeScript ESLint and test-exclude need the matching and escaping
+  # fixes in 11.0.8. Leave the older v3 and v5 APIs used by other tools
+  # alone. Drop when the affected consumers resolve >=11.0.8 themselves.
+  "minimatch@>=7.4.0 <11.0.8": 11.0.19
 
 supportedArchitectures:
   os:
