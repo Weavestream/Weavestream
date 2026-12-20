@@ -6,6 +6,7 @@ import { requireMe } from '../../../../../../lib/server-api/auth';
 import { getSettings } from '../../../../../../lib/server-api/settings';
 import { getCompanyDetail } from '../../../../../../lib/server-api/companies';
 import { getAsset } from '../../../../../../lib/server-api/assets';
+import { getRackLocation } from '@/lib/server-api/racks';
 import {
   forMetadata,
   throwUnlessFound,
@@ -26,6 +27,7 @@ import type { AssetFieldContext } from '../../../../../../components/assets/asse
 import { AssetDetailView } from '../../../../../../components/assets/asset-detail-view';
 import { AssetChatContext } from '../../../../../../components/chat-panel/asset-chat-context';
 import { SidebarActive } from '../../../../../../components/shell/sidebar-active';
+import { PhysicalLocationPanel } from './physical-location-panel';
 import { AssetHeaderActions } from './asset-header-actions';
 import { AssetVersionHistoryPanel } from './asset-version-history-panel';
 import {
@@ -62,9 +64,10 @@ export default async function AssetDetailPage({
   const { id: companyId, assetId } = await params;
   const me = await requireMe();
   const term = buildTerm(await getSettings());
-  const [companyRes, asset] = await Promise.all([
+  const [companyRes, asset, rackResult] = await Promise.all([
     getCompanyDetail(companyId),
     getAsset(companyId, assetId),
+    getRackLocation(companyId, assetId),
   ]);
   const company = throwUnlessFound(companyRes, `/companies/${companyId}`);
   if (!asset) notFound();
@@ -148,7 +151,11 @@ export default async function AssetDetailPage({
             />
           </div>
 
-          <aside style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <aside style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+            <PhysicalLocationPanel
+              baseHref={`/admin/companies/${company.id}`}
+              location={rackResult.ok ? rackResult.data?.location : undefined}
+            />
             <LinkedItemsPanel
               companyId={companyId}
               entityType="asset"

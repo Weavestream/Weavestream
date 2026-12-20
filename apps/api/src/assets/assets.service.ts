@@ -31,6 +31,7 @@ import type { AssetIntegrationSection } from '@weavestream/shared';
 import type { FileFieldEntry } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
+import { prepareAssetPurge, PurgeLocksChanged } from '../racks/rack-purge.js';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import { AuditLogService, type AuditEntry, type PersistedAuditEntry } from '../audit/audit.service.js';
 import { FieldTypesRegistry } from '../field-types/field-types.registry.js';
@@ -2700,14 +2701,7 @@ export class AssetsService {
   ): Promise<{ id: string }> {
     const existing = await this.prisma.asset.findFirst({
       where: { id, companyId },
-      select: {
-        id: true,
-        name: true,
-        assetLayoutId: true,
-        archivedAt: true,
-        externalId: true,
-        externalSource: true,
-      },
+      select: { archivedAt: true },
     });
     if (!existing) throw new NotFoundException();
     // Archive-first is a server-side invariant for every purge path,
@@ -2719,9 +2713,11 @@ export class AssetsService {
       );
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    const purge = () => this.prisma.$transaction(async (tx) => {
+      const { events, archivedAt, assetLayoutId, externalId, externalSource, auditName } =
+        await prepareAssetPurge(tx, companyId, id, actor.id, meta);
       await this.relations.cleanupForAsset({ tx, companyId, assetId: id });
-      await this.searchIndex.removeAsset(tx, id);
+      await this.searchIndex.removeAsset(tx, companyId, id);
       // `archivedAt: { not: null }` re-asserts the archive-first invariant
       // at the delete statement itself, closing the read→delete window in
       // which a concurrent restore could reactivate the asset.
@@ -2743,27 +2739,35 @@ export class AssetsService {
           'Archive the asset before permanently deleting it.',
         );
       }
+      events.push({
+        actorId: actor.id,
+        action: AUDIT_ACTIONS.asset.purge,
+        entityType: 'Asset',
+        entityId: id,
+        companyId,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        // `name` has passed secret detection (§2/§3), and is null when version
+        // history shows it was scrubbed: the append-only audit log must not
+        // keep a copy of a secret that was removed everywhere else.
+        before: { name: auditName, assetLayoutId, archivedAt, externalId, externalSource },
+        after: null,
+      });
+      const committed: PersistedAuditEntry[] = [];
+      for (const event of events) committed.push(await this.audit.logWithClient(tx, event));
+      return committed;
     });
 
-    await this.audit.log({
-      actorId: actor.id,
-      action: 'asset.purge',
-      entityType: 'Asset',
-      entityId: id,
-      companyId,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: {
-        name: existing.name,
-        assetLayoutId: existing.assetLayoutId,
-        archivedAt: existing.archivedAt,
-        externalId: existing.externalId,
-        externalSource: existing.externalSource,
-      },
-      after: null,
-    });
-
-    return { id };
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const events = await purge();
+        for (const event of events) this.audit.dispatch(event);
+        return { id };
+      } catch (err) {
+        if (!(err instanceof PurgeLocksChanged)) throw err;
+        if (attempt >= 3) throw new ConflictException('Asset changed. Refresh and try again.');
+      }
+    }
   }
 
   // --------------------------------------------------------------------

@@ -58,7 +58,8 @@ export async function CredentialsPanel({
     <Panel
       title={
         <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Icon.lock size={14} /> Credentials
+          <Icon.lock size={12} style={{ color: 'var(--accent)' }} />
+          Credentials
           {activeCount > 0 && (
             <Tag tone="outline" style={{ marginLeft: 6 }}>
               {activeCount}

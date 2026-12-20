@@ -24,6 +24,7 @@ export { RadioOption, CheckboxOption } from './choice-option';
 export { Checkbox } from './checkbox';
 export { Kbd } from './kbd';
 export { Panel } from './panel';
+export { PanelItemLink } from './panel-item-link';
 export { ShowMore } from './show-more';
 export { TextAction } from './text-action';
 export { CompanyMark } from './company-mark';

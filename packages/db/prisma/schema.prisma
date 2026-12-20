@@ -326,6 +326,7 @@ model Company {
   articles         Article[]
   assetFieldValues AssetFieldValue[]
   assets           Asset[]
+  racks            Rack[]
   creator          User?             @relation("CompanyCreator", fields: [createdBy], references: [id], onDelete: SetNull)
   folders          Folder[]
   monitoredDomains MonitoredDomain[]
@@ -770,6 +771,7 @@ model Asset {
   integrationSyncRecords IntegrationSyncRecord[]
   // Append-only edit history (0098). Cascades with the asset on purge.
   versions               AssetVersion[]
+  rackPlacements         RackPlacement[]
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
   creator User?   @relation("AssetCreator", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -2277,6 +2279,58 @@ model AlertTrigger {
 enum IpRuleAction {
   ALLOW
   DENY
+}
+
+model Rack {
+  id          String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId   String          @map("company_id") @db.Uuid
+  name        String
+  site        String?
+  room        String?
+  description String?
+  height      Int
+  u1AtTop     Boolean         @default(false) @map("u1_at_top")
+  revision    Int             @default(1)
+  archivedAt  DateTime?       @map("archived_at")
+  createdAt   DateTime        @default(now()) @map("created_at")
+  updatedAt   DateTime        @updatedAt @map("updated_at")
+  company     Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  placements  RackPlacement[]
+
+  @@unique([companyId, id])
+  @@index([companyId, archivedAt])
+  @@map("racks")
+}
+
+model RackPlacement {
+  id          String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId   String          @map("company_id") @db.Uuid
+  rackId      String          @map("rack_id") @db.Uuid
+  kind        String
+  assetId     String?         @map("asset_id") @db.Uuid
+  label       String?
+  color       String?
+  notes       String?
+  bottom      Int?
+  height      Int?
+  face        String?
+  fullDepth   Boolean         @default(false) @map("full_depth")
+  positions   Int?
+  parentId    String?         @map("parent_id") @db.Uuid
+  position    Int?
+  rail        String?
+  railOrder   Int?            @map("rail_order")
+  needsReview Boolean         @default(false) @map("needs_review")
+  archivedAt  DateTime?       @map("archived_at")
+  rack        Rack            @relation(fields: [companyId, rackId], references: [companyId, id], onDelete: Cascade)
+  asset       Asset?          @relation(fields: [assetId], references: [id], onDelete: NoAction)
+  parent      RackPlacement?  @relation("ShelfContents", fields: [companyId, rackId, parentId], references: [companyId, rackId, id], onDelete: NoAction, onUpdate: Cascade)
+  children    RackPlacement[] @relation("ShelfContents")
+
+  @@unique([companyId, rackId, id])
+  @@unique([parentId, position])
+  @@index([companyId, assetId])
+  @@map("rack_placements")
 }
 
 model IpRule {

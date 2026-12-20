@@ -1,9 +1,8 @@
 'use client';
 
-import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { problemMessage } from '@weavestream/shared';
-import { Btn, Icon, Panel, Tag, useToast } from '../ui';
+import { Btn, Icon, Panel, PanelItemLink, Tag, useToast } from '../ui';
 import { apiFetch } from '../../lib/api';
 import { AddLinkModal } from './add-link-modal';
 import type {
@@ -214,85 +213,43 @@ function LinkedRow({
       onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--panel-2)')}
       onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
     >
-      <span
-        aria-hidden
-        style={{
-          width: 20,
-          height: 20,
-          display: 'grid',
-          placeItems: 'center',
-          color:
-            item.color ??
-            (item.kind === 'asset'
-              ? 'var(--accent)'
-              : item.kind === 'password'
-                ? 'var(--warn)'
-                : 'var(--info)'),
-          flexShrink: 0,
-        }}
-      >
-        <KindIcon size={13} />
-      </span>
-      <Link
+      <PanelItemLink
         href={item.href}
-        style={{
-          flex: 1,
-          minWidth: 0,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 1,
-          color: 'var(--text)',
-          textDecoration: 'none',
-        }}
+        title={item.title}
+        icon={KindIcon}
+        iconColor={
+          item.color ??
+          (item.kind === 'asset'
+            ? 'var(--accent)'
+            : item.kind === 'password'
+              ? 'var(--warn)'
+              : 'var(--info)')
+        }
       >
-        <span
-          style={{
-            fontSize: 12.5,
-            fontWeight: 500,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {item.title}
-        </span>
-        <span
-          style={{
-            fontSize: 10.5,
-            color: 'var(--muted)',
-            fontFamily: 'var(--font-mono)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            flexWrap: 'wrap',
-            minWidth: 0,
-          }}
-        >
-          {item.subtitle && (
-            <span
-              style={{
-                flex: '1 1 100%',
-                minWidth: 0,
-                overflowWrap: 'anywhere',
-                display: '-webkit-box',
-                WebkitLineClamp: 2,
-                WebkitBoxOrient: 'vertical',
-                overflow: 'hidden',
-              }}
-            >
-              {item.subtitle}
-            </span>
-          )}
-          {item.relationType && item.relationType !== 'manual' && (
-            <Tag tone={item.isFieldManaged ? 'outline' : 'info'}>{item.relationType}</Tag>
-          )}
-          {item.direction === 'incoming' && (
-            <span title="This item links to the current page" style={{ color: 'var(--dim)' }}>
-              ← incoming
-            </span>
-          )}
-        </span>
-      </Link>
+        {item.subtitle && (
+          <span
+            style={{
+              flex: '1 1 100%',
+              minWidth: 0,
+              overflowWrap: 'anywhere',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+            }}
+          >
+            {item.subtitle}
+          </span>
+        )}
+        {item.relationType && item.relationType !== 'manual' && (
+          <Tag tone={item.isFieldManaged ? 'outline' : 'info'}>{item.relationType}</Tag>
+        )}
+        {item.direction === 'incoming' && (
+          <span title="This item links to the current page" style={{ color: 'var(--dim)' }}>
+            ← incoming
+          </span>
+        )}
+      </PanelItemLink>
       {editable && (
         <button
           type="button"

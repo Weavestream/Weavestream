@@ -1,0 +1,353 @@
+.workspace {
+  container-type: inline-size;
+  --unit-height: 38px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  font-size: 13px;
+}
+.row,
+.between,
+.switcher,
+.sheetHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.between,
+.sheetHeader {
+  justify-content: space-between;
+}
+.clip {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+.stack,
+.stackSmall,
+.find {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.stackSmall {
+  gap: 7px;
+}
+.find {
+  margin: 12px 0;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+}
+.find > .row:first-child {
+  align-items: flex-end;
+}
+.switcher {
+  display: none;
+}
+.faces {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 14px;
+}
+.face {
+  min-width: 0;
+}
+.face h2,
+.sheetHeader h2 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0;
+}
+.face h2 {
+  text-align: center;
+  margin-bottom: 8px;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font: 12px var(--font-mono);
+}
+.grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: 36px 10px minmax(0, 1fr) 10px;
+  isolation: isolate;
+}
+.grid::before,
+.grid::after {
+  content: '';
+  grid-column: 2;
+  grid-row: 1/-1;
+  background: radial-gradient(circle, var(--line-3) 2px, transparent 2.5px) center top/10px
+    calc(var(--unit-height) / 2) repeat-y var(--panel-2);
+  border-radius: 3px;
+}
+.grid::after {
+  grid-column: 4;
+}
+.number {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  font: 11px var(--font-mono);
+  color: var(--muted);
+  grid-column: 1;
+  padding-right: 6px;
+}
+.item,
+.gap {
+  grid-column: 3;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 1px 2px;
+  border-radius: 4px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.item {
+  container-type: inline-size;
+  border: 1px solid color-mix(in oklch, var(--tone) 35%, var(--line));
+  border-left: 4px solid var(--tone);
+  background: color-mix(in oklch, var(--tone) 12%, var(--panel));
+}
+.item[data-kind='reservation'] {
+  border-style: dashed;
+  border-left-style: solid;
+}
+.item[data-highlight='true'],
+.listButton[data-highlight='true'] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.item:hover,
+.gap:is(button):hover,
+.gap[data-fits='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.item:focus-visible,
+.gap:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  z-index: 1;
+}
+.gap {
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  border: 1px dashed var(--line-2);
+  background: var(--bg);
+}
+button.gap,
+.item,
+.child,
+.listButton,
+.positions button {
+  cursor: pointer;
+}
+.depth {
+  margin-left: auto;
+  color: var(--text-2);
+  flex-shrink: 0;
+  font-size: 11px;
+}
+.shelfName {
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text);
+}
+.shelfName > span {
+  max-width: 10ch;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.slots {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.slots span {
+  flex: 1;
+  border-left: 1px solid var(--line-3);
+  padding: 0 5px;
+  font-size: 12px;
+}
+.slots span[data-reserved='true'] {
+  color: var(--warn);
+}
+.slots + .compact {
+  display: none;
+}
+.compact {
+  line-height: 1.2;
+  font-size: 12px;
+  text-wrap: balance;
+}
+@container (max-width:360px) {
+  .slots {
+    display: none;
+  }
+  .slots + .compact,
+  .compact {
+    display: block;
+    min-width: 0;
+    font-size: 11px;
+  }
+  .shelfName > span {
+    display: none;
+  }
+  .depth {
+    display: none;
+  }
+}
+@container (max-width:235px) {
+  .shelfName {
+    white-space: normal;
+    max-width: 36px;
+    line-height: 1.2;
+  }
+}
+@container (max-width:700px) {
+  .faces {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .face[data-current='false'] {
+    display: none;
+  }
+  .face h2 {
+    display: none;
+  }
+  .switcher {
+    display: flex;
+    margin-top: 12px;
+  }
+}
+.inventory,
+.shelfList {
+  margin: 0;
+  list-style: none;
+  padding: 0;
+}
+.inventory {
+  margin-top: 8px;
+}
+.listButton,
+.child,
+.positions button {
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  background: transparent;
+  border: none;
+}
+.listButton,
+.child {
+  width: 100%;
+  padding: 9px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.listButton {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+}
+.listButton:hover,
+.child:hover,
+.positions button:hover {
+  background: var(--panel-2);
+}
+.positions {
+  margin: 0 0 8px 32px;
+  padding-left: 12px;
+  color: var(--muted);
+}
+.positions li {
+  padding: 3px 0;
+}
+.shelfList {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.shelfList li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 10px;
+}
+.shelfList li + li {
+  border-top: 1px solid var(--line);
+}
+.shelfList li > span:first-child {
+  font: 12px var(--font-mono);
+  color: var(--muted);
+}
+.shelfList li > button {
+  margin-left: auto;
+}
+.child {
+  min-width: 0;
+}
+.child .meta {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.sheetHeader {
+  border-bottom: 1px solid var(--line);
+  padding: 14px 18px;
+}
+.sheetBody {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: 18px;
+  gap: 14px;
+  font-size: 13px;
+}
+.sheetBody > * {
+  flex-shrink: 0;
+}
+.sheetBody p {
+  margin: 0;
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 8px;
+}
+.notes {
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .workspace {
+    --unit-height: 46px;
+  }
+  .workspace button,
+  .sheetBody button,
+  .sheetHeader button,
+  .sheetBody a {
+    min-height: 44px;
+  }
+}

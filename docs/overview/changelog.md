@@ -13,6 +13,15 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+
+- In **[Racks](/features/racks/)**, staff can document front and rear equipment, link assets, share shelves and reserve individual positions. Find available space for a new device, open its rack from **Physical location** on the asset page, or print a dated elevation for a site visit. Purging a linked asset leaves its position for review and can retain its name as a rack label. Contractors and operators who work in the portal get a read-only **Racks** page there.
+
+### Changed
+
+- The **Credentials** card on asset details now uses the same accent colour and icon size as **Linked items** and **Attachments**.
+- Rack links in **Physical location** now show a rack icon. You can also click the icons in **Linked items** to open their links.
+
 ## [1.18.0] - 2026-12-20
 
 ### Added

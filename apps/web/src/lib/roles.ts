@@ -34,6 +34,14 @@ export function isOperator(role: UserRole | string | undefined | null): boolean 
   return !!role && OPERATOR_ROLES.includes(role as UserRole);
 }
 
+/**
+ * Racks are internal staff data (the API's `RackStaffGuard`): operators,
+ * super admins and contractors (read-only) can see them, client users never.
+ */
+export function canViewRacks(role: UserRole | string | undefined | null): boolean {
+  return isOperator(role) || role === 'CONTRACTOR';
+}
+
 // ───────────────────────────────────────────────────────────────────
 // Memberships
 // ───────────────────────────────────────────────────────────────────

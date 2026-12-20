@@ -398,34 +398,40 @@ describe('AssetsService purge (archive-first, WS-015)', () => {
   const meta = { ip: '127.0.0.1', userAgent: 'jest' } as never;
   const companyId = 'c1';
 
-  function makePurgeService(rows: Record<string, { archivedAt: Date | null }>) {
+  function makePurgeService(rows: Record<string, { archivedAt: Date | null; name?: string }>) {
     const findFirst = jest.fn(({ where }: { where: { id: string } }) => {
       const row = rows[where.id];
       return Promise.resolve(
         row
           ? {
               id: where.id,
-              name: `Asset ${where.id}`,
+              name: row.name ?? `Asset ${where.id}`,
               assetLayoutId: 'layout-1',
               archivedAt: row.archivedAt,
-              externalId: null,
-              externalSource: null,
+              externalId: `ext-${where.id}`,
+              externalSource: 'breeze',
             }
           : null,
       );
     });
     const deleteMany = jest.fn().mockResolvedValue({ count: 1 });
-    // Post-delete existence probe used only when the guarded delete
-    // matched nothing (count 0) to distinguish gone vs restored.
-    const txFindFirst = jest.fn(({ where }: { where: { id: string } }) =>
-      Promise.resolve(rows[where.id] ? { id: where.id } : null),
-    );
-    const tx = { asset: { deleteMany, findFirst: txFindFirst } };
+    const txFindFirst = jest.fn().mockImplementation(findFirst);
+    const findLinks = jest.fn().mockResolvedValue([]);
+    const findScrubbed = jest.fn().mockResolvedValue(null);
+    const tx = {
+      asset: { deleteMany, findFirst: txFindFirst },
+      rackPlacement: { findMany: findLinks },
+      assetVersion: { findFirst: findScrubbed },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+    };
     const $transaction = jest.fn(
       async (cb: (t: unknown) => Promise<unknown>) => cb(tx),
     );
     const prisma = { asset: { findFirst }, $transaction };
-    const audit = { log: jest.fn().mockResolvedValue(undefined) };
+    const audit = {
+      logWithClient: jest.fn(async (_tx, event) => event),
+      dispatch: jest.fn(),
+    };
     const relations = { cleanupForAsset: jest.fn().mockResolvedValue(undefined) };
     const searchIndex = { removeAsset: jest.fn().mockResolvedValue(undefined) };
     const service = new AssetsService(
@@ -439,12 +445,22 @@ describe('AssetsService purge (archive-first, WS-015)', () => {
       {} as never,
       {} as never,
     );
-    return { service, findFirst, deleteMany, txFindFirst, $transaction, audit };
+    return {
+      service,
+      findFirst,
+      deleteMany,
+      txFindFirst,
+      $transaction,
+      audit,
+      tx,
+      findLinks,
+      findScrubbed,
+    };
   }
 
   describe('purge', () => {
     it('deletes an archived asset and re-asserts archivedAt in the delete predicate', async () => {
-      const { service, deleteMany, audit } = makePurgeService({
+      const { service, deleteMany, audit, tx } = makePurgeService({
         'a-1': { archivedAt: new Date('2026-01-01') },
       });
 
@@ -456,9 +472,68 @@ describe('AssetsService purge (archive-first, WS-015)', () => {
       expect(deleteMany.mock.calls[0][0]).toEqual({
         where: { id: 'a-1', companyId, archivedAt: { not: null } },
       });
-      expect(audit.log).toHaveBeenCalledWith(
-        expect.objectContaining({ action: 'asset.purge', entityId: 'a-1' }),
+      expect(audit.logWithClient).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({
+          action: 'asset.purge',
+          entityId: 'a-1',
+          before: {
+            name: 'Asset a-1',
+            assetLayoutId: 'layout-1',
+            archivedAt: new Date('2026-01-01'),
+            externalId: 'ext-a-1',
+            externalSource: 'breeze',
+          },
+        }),
       );
+      expect(audit.dispatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('runs secret detection on the name before it reaches the audit row', async () => {
+      const { service, audit } = makePurgeService({
+        'a-1': { archivedAt: new Date(), name: 'fw01 password=Hunter2-Secret!' },
+      });
+      await service.purge(actor, companyId, 'a-1', meta);
+      const event = audit.logWithClient.mock.calls.at(-1)![1];
+      expect(event.action).toBe('asset.purge');
+      expect(JSON.stringify(event)).not.toContain('Hunter2-Secret!');
+      expect(event.before.name).toContain('fw01');
+    });
+
+    it('leaves a name scrubbed from version history out of the audit row', async () => {
+      const { service, audit, findScrubbed } = makePurgeService({
+        'a-1': { archivedAt: new Date(), name: 'Asset with a scrubbed past' },
+      });
+      findScrubbed.mockResolvedValue({ id: 'v-1' });
+      await service.purge(actor, companyId, 'a-1', meta);
+      const event = audit.logWithClient.mock.calls.at(-1)![1];
+      expect(event.before.name).toBeNull();
+      expect(JSON.stringify(event)).not.toContain('scrubbed past');
+    });
+
+    it('restarts discovery if a placement moved to a new rack before lock acquisition', async () => {
+      const { service, findLinks, $transaction, deleteMany, audit } = makePurgeService({
+        'a-1': { archivedAt: new Date() },
+      });
+      findLinks.mockResolvedValueOnce([{ rackId: 'old' }]).mockResolvedValueOnce([{ rackId: 'new' }]);
+      await service.purge(actor, companyId, 'a-1', meta);
+      expect($transaction).toHaveBeenCalledTimes(2);
+      expect(deleteMany).toHaveBeenCalledTimes(1);
+      expect(audit.dispatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops a repeatedly contested purge without deleting or dispatching', async () => {
+      const { service, findLinks, $transaction, deleteMany, audit } = makePurgeService({
+        'a-1': { archivedAt: new Date() },
+      });
+      for (let i = 0; i < 3; i++) {
+        findLinks.mockResolvedValueOnce([]).mockResolvedValueOnce([{ rackId: 'new' }]);
+      }
+      const result = await service.purgeMany(actor, companyId, ['a-1'], meta);
+      expect(result.failed[0]?.code).toBe('conflict');
+      expect($transaction).toHaveBeenCalledTimes(3);
+      expect(deleteMany).not.toHaveBeenCalled();
+      expect(audit.dispatch).not.toHaveBeenCalled();
     });
 
     it('rejects an active asset before the delete transaction runs', async () => {
@@ -492,12 +567,12 @@ describe('AssetsService purge (archive-first, WS-015)', () => {
         'a-1': { archivedAt: new Date('2026-01-01') },
       });
       deleteMany.mockResolvedValue({ count: 0 });
-      txFindFirst.mockResolvedValue({ id: 'a-1' });
+      txFindFirst.mockResolvedValueOnce({ archivedAt: new Date(), name: 'Asset a-1' }).mockResolvedValueOnce({ id: 'a-1' });
 
       await expect(service.purge(actor, companyId, 'a-1', meta)).rejects.toThrow(
         /archive the asset before/i,
       );
-      expect(audit.log).not.toHaveBeenCalled();
+      expect(audit.logWithClient).not.toHaveBeenCalled();
     });
 
     it('rejects with NotFound when a concurrent request already purged the row', async () => {
@@ -508,12 +583,12 @@ describe('AssetsService purge (archive-first, WS-015)', () => {
         'a-1': { archivedAt: new Date('2026-01-01') },
       });
       deleteMany.mockResolvedValue({ count: 0 });
-      txFindFirst.mockResolvedValue(null);
+      txFindFirst.mockResolvedValueOnce({ archivedAt: new Date(), name: 'Asset a-1' }).mockResolvedValueOnce(null);
 
       await expect(service.purge(actor, companyId, 'a-1', meta)).rejects.toThrow(
         NotFoundException,
       );
-      expect(audit.log).not.toHaveBeenCalled();
+      expect(audit.logWithClient).not.toHaveBeenCalled();
     });
   });
 
