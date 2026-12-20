@@ -401,6 +401,16 @@ describe('IpAddressStrategy', () => {
     expect(schema.safeParse('2001:db8::1').success).toBe(false);
   });
 
+  it('keeps IP family and CIDR validation when excluded from IPAM', () => {
+    const strategy = registry.get('IP_ADDRESS');
+    const options = { version: 'v4', allowCidr: true, includeInIpam: false };
+    const schema = strategy.valueSchema(options);
+    expect(schema.safeParse('10.0.0.1/24').success).toBe(true);
+    expect(schema.safeParse('10.0.0.1/33').success).toBe(false);
+    expect(schema.safeParse('2001:db8::1').success).toBe(false);
+    expect(strategy.normalize(' 10.0.0.1/24 ', options)).toBe('10.0.0.1/24');
+  });
+
   it('accepts CIDR only when allowCidr is true', () => {
     const s = registry.get('IP_ADDRESS');
     expect(s.valueSchema(any).safeParse('10.0.0.0/24').success).toBe(false);

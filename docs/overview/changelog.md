@@ -13,10 +13,13 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-20
+
 ### Added
 
+- **Include in IPAM** is on by default for new and existing IP address fields. Uncheck it in an asset layout for shared references such as gateways or DNS servers. IPAM excludes those values from occupancy, utilization and conflicts for staff and portal users. The fields still validate and store addresses.
 - **Insert link** in the Markdown article toolbar searches the current company's assets, articles and passwords, just like typing `@` in the rich-text editor. Pick a result to insert an inline link in Edit or Split view.
-- **Insert diagram** in the Markdown article toolbar offers five editable Mermaid templates for network topologies, flowcharts, sequence diagrams, entity relationship diagrams and state diagrams. Choosing a template opens Split view with a live preview. The **Image** and **Insert diagram** buttons show only in Edit and Split view, because they cannot insert anything in Preview.
+- **Insert diagram** in the Markdown article toolbar offers five editable Mermaid templates for network topologies, flowcharts, sequence diagrams, entity relationship diagrams and state diagrams. Choosing a template opens Split view with a live preview. Image, Insert link and Insert diagram appear in Edit and Split views.
 
 ### Changed
 
@@ -36,10 +39,16 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Security
 
-- **Local storage refuses symbolic links** at the configured storage root and within company directories. If your storage root is a symlink, set `FILE_STORAGE_DIR` to the real directory before upgrading. The API and worker require `O_NOFOLLOW` support. A rejected link produces an operator warning and a generic server error.
-- **Custom API requests preserve JSON fields and handle header names case-insensitively.** Explicit content types take precedence over the JSON default. Definitions using `__proto__`, `constructor` or `prototype` as header names, or `__proto__` as a POST body key, now fail validation and must be updated.
+- **Local storage refuses symbolic links** at the configured storage root and within company directories. A rejected link produces an operator warning and a generic server error.
+- **Custom API requests preserve JSON fields and handle header names case-insensitively.** Explicit content types take precedence over the JSON default.
 - The Breeze contract check rejects linked source files and directories, reads through validated file descriptors and escapes upstream text in its Markdown report.
 - **The web app now uses Next.js 16.5.3.** This includes the [December 15 security fixes](https://github.com/vercel/next.js/releases/tag/v16.5.2) for cross-site scripting, information disclosure and denial of service. Rebuild or update the web image to apply the fixes.
+
+### Upgrade notes
+
+- **Local storage.** If you use symbolic links for storage, point `FILE_STORAGE_DIR` at the real directory and replace links inside it with real files or directories before upgrading. The API and worker require `O_NOFOLLOW` support. Standard Linux Docker installations already provide it.
+- **Custom API integrations.** Rename any headers called `__proto__`, `constructor` or `prototype` in any letter case. Remove or rename `__proto__` keys at every level of a POST body. Definitions using these reserved names now fail validation.
+- **Upgrading from 1.10.0 or earlier.** Start 1.16.1 once before upgrading to 1.18.0 so it can remove legacy scheduled jobs from Redis. Skipping this step can cause jobs to run twice.
 
 ## [1.17.0] - 2026-12-15
 

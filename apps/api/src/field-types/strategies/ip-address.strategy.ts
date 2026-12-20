@@ -62,9 +62,7 @@ function detectVersion(host: string): 'v4' | 'v6' | null {
 
 function withResolvedOptions(options: Record<string, unknown>): IpOptions {
   const parsed = ipAddressOptionsSchema.safeParse(options);
-  return parsed.success
-    ? parsed.data
-    : { version: 'any', allowCidr: false };
+  return parsed.success ? parsed.data : ipAddressOptionsSchema.parse({});
 }
 
 /**

@@ -33,8 +33,12 @@ Each subnet enforces normalized IPv4 CIDR input and uniqueness within the same c
 
 The subnet detail view combines two data sources:
 
-1. **Occupants (auto-discovered):** assets whose `IP_ADDRESS` field falls inside the subnet range
+1. **Occupants (auto-discovered):** assets with an IPv4 address in the subnet on a field with **Include in IPAM** enabled
 2. **Reservations (manual):** named IP holds for devices or services not modeled as assets yet
+
+**Include in IPAM** is on by default for new and existing IP address fields. If many devices use the same gateway, open their asset layout, select the **Gateway** field, uncheck **Include in IPAM**, and save the layout. Leave it checked on the router's own IP address field.
+
+This excludes the field from occupancy, utilization, and conflicts for all assets using the layout, including in the client portal. The field still validates and stores IP addresses. Checking the box again includes existing values without editing any assets.
 
 Reservation writes are validated in real time and server-side:
 

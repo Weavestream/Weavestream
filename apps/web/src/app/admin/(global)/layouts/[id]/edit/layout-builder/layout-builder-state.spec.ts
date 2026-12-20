@@ -322,7 +322,7 @@ describe('fieldsFromTemplate', () => {
       makeKey,
     );
     expect(rows.map((r) => r.isPrimary)).toEqual([false, true]);
-    expect(rows[1]!.options).toEqual({ version: 'any', allowCidr: true });
+    expect(rows[1]!.options).toEqual({ version: 'any', allowCidr: true, includeInIpam: true });
   });
 
   it('never marks a non-tabular type as a table column', () => {

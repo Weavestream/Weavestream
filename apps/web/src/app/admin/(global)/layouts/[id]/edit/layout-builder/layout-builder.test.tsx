@@ -236,6 +236,37 @@ describe('LayoutBuilder field state wiring', () => {
     expect(header().queryByText('unsaved')).not.toBeInTheDocument();
   });
 
+  it('includes legacy IP fields by default and saves an opt-out without changing IP validation', async () => {
+    const gateway = {
+      ...serialField,
+      name: 'Gateway',
+      slug: 'gateway',
+      fieldType: 'IP_ADDRESS',
+      options: { version: 'v4', allowCidr: true },
+    };
+    render(
+      <LayoutBuilder
+        layout={{ ...layout, fields: [nameField, gateway] } as unknown as LayoutSummary}
+        stats={null}
+        canEdit
+        allLayouts={[]}
+      />,
+    );
+    expect(screen.queryByRole('checkbox', { name: /Include in IPAM/ })).toBeNull();
+    fireEvent.click(screen.getByText('Gateway'));
+    const checkbox = screen.getByRole('checkbox', { name: /Include in IPAM/ });
+    expect(checkbox).toBeChecked();
+    fireEvent.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(header().getByRole('button', { name: 'Save layout' }));
+    await waitFor(() => expect(toast.push).toHaveBeenCalledWith('Layout saved', 'ok'));
+    const body = jest.mocked(apiFetch).mock.calls[0]![1]!.body;
+    expect(JSON.parse(String(body)).fields[1].options).toEqual({
+      ...gateway.options,
+      includeInIpam: false,
+    });
+  });
+
   it('opens the selected field in the inspector', () => {
     renderWithFields();
 

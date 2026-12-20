@@ -53,7 +53,7 @@ Choose a field type based on the value’s structure and how it should behave:
 | **Multi-select** | capabilities, services, compliance classifications | Multiple configured choices; not a flat field filter. |
 | **Email** | device contact or service owner address | Validated email; displayed as an email link. |
 | **Phone** | support number or circuit contact | Phone-oriented text input. |
-| **IP address** | IPv4/IPv6 host or subnet | Validated IP; participates in IPAM occupancy discovery. |
+| **IP address** | IPv4/IPv6 host or subnet | IPAM counts IPv4 addresses by default. |
 | **URL** | management portal, vendor page, support URL | Validated URL and clickable link. |
 | **Asset** | primary user, parent device, related switch | Picks an asset from a target layout and creates a navigable relation. |
 | **Vault link** | external Vaultwarden/Bitwarden item URL or identifier | A link field for an external vault; it does not import or reveal that vault’s secret. |
@@ -69,7 +69,7 @@ Configure these options in the selected field’s inspector:
 - **Date** and **Date-time**: turn on **Expiry tracking** to include values in **Admin → Expirations**. Optionally set **Warn within days** for that field. Use for warranty, license renewal, certificates, or contract deadlines.
 - **Dropdown**: add at least one named choice. Each choice has a stable slug; change the label instead of deleting/recreating a choice when possible. Turn on **Allow Other** only when operators need a controlled free-text exception.
 - **Multi-select**: add at least one choice and optionally set **Maximum selections**. Use maximums for bounded classifications, such as up to two redundancy roles.
-- **IP address**: choose IPv4 only, IPv6 only, or either family. Turn on **Allow CIDR** only if a value may be a subnet such as `10.0.0.0/24`, rather than a host address.
+- For **IP address**, choose IPv4 only, IPv6 only, or either family. Enable **Allow CIDR suffix** for entries such as `10.0.0.0/24`. Uncheck **Include in IPAM** for shared references such as gateways or DNS servers. IP validation still applies.
 - **Asset**: select the target asset layout, choose one or multiple targets, and optionally set the relation type. Use a singular reference for “Primary user” and a multiple reference for “Connected devices.” Only assets in the same company can be selected.
 - **File**: optionally restrict accepted file types, set a per-file maximum (up to 1024 MB), and allow multiple files. The field maximum works in addition to the deployment’s overall upload limit.
 

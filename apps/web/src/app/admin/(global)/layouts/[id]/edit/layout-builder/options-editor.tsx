@@ -1,6 +1,7 @@
 'use client';
 
 import type { LayoutSummary } from '@weavestream/shared';
+import { Checkbox } from '../../../../../../../components/ui';
 import { ChoicesEditor } from './choices-editor';
 import {
   InspectorField,
@@ -155,45 +156,49 @@ export function OptionsEditor({
     }
     case 'IP_ADDRESS':
       return (
-        <InspectorField
-          label="IP options"
-          hint="Restrict the accepted family and decide whether CIDR suffixes (e.g. /24) are allowed."
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <InspectorField label="Version">
-              <select
-                value={
-                  (field.options as { version?: 'v4' | 'v6' | 'any' }).version ??
-                  'any'
-                }
-                disabled={readOnly}
-                onChange={(e) =>
-                  onChange({
-                    options: {
-                      ...field.options,
-                      version: e.target.value as 'v4' | 'v6' | 'any',
-                    },
-                  })
-                }
-                className="inp"
-                style={inspectorInputStyle}
-              >
-                <option value="any">Any (IPv4 or IPv6)</option>
-                <option value="v4">IPv4 only</option>
-                <option value="v6">IPv6 only</option>
-              </select>
-            </InspectorField>
-            <ToggleRow
-              label="Allow CIDR suffix"
-              value={!!(field.options as { allowCidr?: boolean }).allowCidr}
-              onChange={(v) =>
-                onChange({ options: { ...field.options, allowCidr: v } })
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <InspectorField label="Version">
+            <select
+              value={
+                (field.options as { version?: 'v4' | 'v6' | 'any' }).version ??
+                'any'
               }
               disabled={readOnly}
-              help="Enables subnet entries like 10.0.0.0/24 alongside host addresses."
-            />
-          </div>
-        </InspectorField>
+              onChange={(e) =>
+                onChange({
+                  options: {
+                    ...field.options,
+                    version: e.target.value as 'v4' | 'v6' | 'any',
+                  },
+                })
+              }
+              className="inp"
+              style={inspectorInputStyle}
+            >
+              <option value="any">Any (IPv4 or IPv6)</option>
+              <option value="v4">IPv4 only</option>
+              <option value="v6">IPv6 only</option>
+            </select>
+          </InspectorField>
+          <Checkbox
+            label="Allow CIDR suffix"
+            checked={field.options.allowCidr === true}
+            onChange={(v) =>
+              onChange({ options: { ...field.options, allowCidr: v } })
+            }
+            disabled={readOnly}
+            hint="Allow subnet entries like 10.0.0.0/24 alongside host addresses."
+          />
+          <Checkbox
+            label="Include in IPAM"
+            checked={field.options.includeInIpam !== false}
+            onChange={(includeInIpam) =>
+              onChange({ options: { ...field.options, includeInIpam } })
+            }
+            disabled={readOnly}
+            hint="Count this address as assigned to the asset. Uncheck for references such as gateways or DNS servers."
+          />
+        </div>
       );
     case 'FILE':
       return (

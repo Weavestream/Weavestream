@@ -113,10 +113,6 @@ export const fileOptionsSchema = z
  * Shape of an `IP_ADDRESS` field's options. Stored on `AssetField.options`
  * and consumed by the API strategy to pick the right regex + by the web
  * form/detail view to drive affordances (placeholder, monospace, chips).
- *
- * The IPAM feature shipping in a later phase will additionally read these
- * options to decide whether a field participates in subnet grouping
- * (`allowCidr`) or conflict detection (`version`).
  */
 export const ipAddressOptionsSchema = z
   .object({
@@ -128,6 +124,7 @@ export const ipAddressOptionsSchema = z
      * subnet (`10.0.0.0/24`).
      */
     allowCidr: z.boolean().default(false),
+    includeInIpam: z.boolean().default(true),
   })
   .strict();
 
