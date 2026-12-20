@@ -13,6 +13,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+
+- **Insert diagram** in the Markdown article toolbar offers five editable Mermaid templates for network topologies, flowcharts, sequence diagrams, entity relationship diagrams and state diagrams. Choosing a template opens Split view with a live preview. The **Image** and **Insert diagram** buttons show only in Edit and Split view, because they cannot insert anything in Preview.
+
 ### Fixed
 
 - The article link picker finds devices and other assets by partial name, including hyphenated hostnames.

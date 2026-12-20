@@ -72,6 +72,12 @@ When an article is in Markdown mode, a plain-text editor replaces the Tiptap too
 
 The raw Markdown is stored in `markdown_source` and rendered to HTML at read time.
 
+### Mermaid diagrams
+
+Use **Insert diagram** in **Edit** or **Split** view to start from a template, or write a fenced code block with the lowercase language name `mermaid`. [Inserting Mermaid Diagrams](/guides/writing-articles/#inserting-mermaid-diagrams) includes a network example you can copy.
+
+Diagrams render in the editor preview, desktop article viewer, client portal and mobile reader. If the mobile reader is offline and cannot load Mermaid, it shows the source. Company PDF exports include the diagram source with a caption.
+
 ## Search
 
 Article content is indexed in the `SearchIndex` table for full-text search via PostgreSQL `tsvector`. Titles are weighted higher than body content. Results are scoped to the requesting user's accessible tenants.

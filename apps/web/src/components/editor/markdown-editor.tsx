@@ -6,11 +6,12 @@ import CodeMirror, { type Extension } from '@uiw/react-codemirror';
 import { markdown } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { EditorView, keymap } from '@codemirror/view';
-import { indentWithTab } from '@codemirror/commands';
+import { indentWithTab, isolateHistory } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import { Icon } from '../ui';
+import { MERMAID_LANGUAGE } from '@weavestream/shared';
+import { Icon, MenuItem, OverflowMenu } from '../ui';
 import { ImagePickerDialog } from './image-picker-dialog';
 import { MarkdownView } from './markdown-view';
 import './editor.css';
@@ -40,6 +41,52 @@ export type MarkdownEditorProps = {
 };
 
 export type MarkdownViewMode = 'edit' | 'split' | 'preview';
+
+const diagramTemplates = [
+  {
+    label: 'Network topology',
+    icon: Icon.network,
+    source: `flowchart TD
+    Internet --> Firewall
+    Firewall --> Switch
+    Switch --> Server
+    Switch --> AP[Access point]`,
+  },
+  {
+    label: 'Flowchart',
+    icon: Icon.list,
+    source: `flowchart TD
+    Alert --> Check{Service online?}
+    Check -->|Yes| Resolve[Close alert]
+    Check -->|No| Escalate[Notify on-call team]`,
+  },
+  {
+    label: 'Sequence diagram',
+    icon: Icon.chat,
+    source: `sequenceDiagram
+    Client->>Resolver: Look up hostname
+    Resolver->>DNS: Request address
+    DNS-->>Resolver: IP address
+    Resolver-->>Client: IP address`,
+  },
+  {
+    label: 'Entity relationship diagram',
+    icon: Icon.grid,
+    source: `erDiagram
+    COMPANY ||--o{ SITE : operates
+    SITE ||--o{ DEVICE : houses`,
+  },
+  {
+    label: 'State diagram',
+    icon: Icon.sync,
+    source: `stateDiagram-v2
+    [*] --> Open
+    Open --> Assigned
+    Assigned --> Resolved
+    Resolved --> Open : Reopened
+    Resolved --> [*]`,
+  },
+];
 
 /* Markdown syntax theme. Colors come from the design-token CSS variables so
  * the editor stays consistent with the rest of the app — and tracks the
@@ -100,10 +147,13 @@ export function MarkdownEditor({
     const { from, to } = v.state.selection.main;
     const needsLeadingNewline = from > 0 && v.state.doc.sliceString(from - 1, from) !== '\n';
     const needsTrailingNewline =
-      to < v.state.doc.length && v.state.doc.sliceString(to, to + 1) !== '\n';
+      !insert.endsWith('\n') &&
+      to < v.state.doc.length &&
+      v.state.doc.sliceString(to, to + 1) !== '\n';
     const finalInsert =
       (needsLeadingNewline ? '\n' : '') + insert + (needsTrailingNewline ? '\n' : '');
     v.dispatch({
+      annotations: isolateHistory.of('full'),
       changes: { from, to, insert: finalInsert },
       selection: { anchor: from + finalInsert.length },
       scrollIntoView: true,
@@ -252,7 +302,7 @@ export function MarkdownEditor({
   );
 
   const toolbar = (
-    <div className="sd-editor-toolbar">
+    <div className="sd-editor-toolbar sd-editor-toolbar-wrap">
       <div className="sd-editor-toolbar-group">
         <ToolbarButton active={view === 'edit'} onClick={() => onViewChange('edit')}>
           Edit
@@ -264,18 +314,47 @@ export function MarkdownEditor({
           Preview
         </ToolbarButton>
       </div>
-      <div className="sd-editor-toolbar-group">
-        <ToolbarButton
-          onClick={() => setPickerOpen(true)}
-          title="Insert image"
-          aria-label="Insert image"
-        >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <Icon.image size={12} />
-            <span>Image</span>
-          </span>
-        </ToolbarButton>
-      </div>
+      {showEditor && (
+        <div className="sd-editor-toolbar-group">
+          <ToolbarButton
+            onClick={() => setPickerOpen(true)}
+            title="Insert image"
+            aria-label="Insert image"
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Icon.image size={12} />
+              <span>Image</span>
+            </span>
+          </ToolbarButton>
+          <OverflowMenu
+            label="Insert diagram"
+            align="start"
+            trigger={
+              <span className="sd-editor-btn" style={{ gap: 6 }}>
+                <Icon.network size={12} />
+                Insert diagram
+                <Icon.chevronD size={11} />
+              </span>
+            }
+          >
+            {(close) =>
+              diagramTemplates.map(({ label, icon, source }) => (
+                <MenuItem
+                  key={label}
+                  icon={icon}
+                  onClick={() => {
+                    close();
+                    insertAtCursor(['```' + MERMAID_LANGUAGE, source, '```', ''].join('\n'));
+                    onViewChange('split');
+                  }}
+                >
+                  {label}
+                </MenuItem>
+              ))
+            }
+          </OverflowMenu>
+        </div>
+      )}
       <div style={{ flex: 1 }} />
       {toolbarEnd}
     </div>
@@ -297,12 +376,8 @@ export function MarkdownEditor({
       />
 
       <div className="sd-md-shell" data-view={view} style={shellStyle}>
-        {showEditor && showPreview ? (
-          <SplitPanes editor={editorPane} preview={previewPane} />
-        ) : showEditor ? (
-          <div className="sd-md-pane sd-md-pane-solo" style={soloPaneStyle}>
-            {editorPane}
-          </div>
+        {showEditor ? (
+          <EditorPanes editor={editorPane} preview={showPreview ? previewPane : null} />
         ) : (
           <div className="sd-md-pane sd-md-pane-solo" style={soloPaneStyle}>
             {previewPane}
@@ -313,10 +388,10 @@ export function MarkdownEditor({
   );
 }
 
-function SplitPanes({ editor, preview }: { editor: React.ReactNode; preview: React.ReactNode }) {
+function EditorPanes({ editor, preview }: { editor: React.ReactNode; preview: React.ReactNode }) {
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: 'markdown-editor-split',
-    panelIds: ['editor', 'preview'],
+    panelIds: preview ? ['editor', 'preview'] : ['editor'],
     storage: typeof window !== 'undefined' ? window.localStorage : undefined,
   });
 
@@ -331,28 +406,34 @@ function SplitPanes({ editor, preview }: { editor: React.ReactNode; preview: Rea
       >
         <Panel
           id="editor"
-          defaultSize="50%"
+          defaultSize={preview ? '50%' : '100%'}
           minSize="20%"
           className="sd-md-pane"
           style={panelContentStyle}
         >
           {editor}
         </Panel>
-        <Separator className="sd-md-resize-handle" style={separatorStyle} />
-        <Panel
-          id="preview"
-          defaultSize="50%"
-          minSize="20%"
-          className="sd-md-pane"
-          style={panelContentStyle}
-        >
-          {preview}
-        </Panel>
+        {preview && (
+          <>
+            <Separator className="sd-md-resize-handle" style={separatorStyle} />
+            <Panel
+              id="preview"
+              defaultSize="50%"
+              minSize="20%"
+              className="sd-md-pane"
+              style={panelContentStyle}
+            >
+              {preview}
+            </Panel>
+          </>
+        )}
       </Group>
-      <div className="sd-md-preview-pill">
-        <Icon.eye size={11} />
-        <span>Preview</span>
-      </div>
+      {preview && (
+        <div className="sd-md-preview-pill">
+          <Icon.eye size={11} />
+          <span>Preview</span>
+        </div>
+      )}
     </div>
   );
 }

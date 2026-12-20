@@ -25,9 +25,30 @@ Each article has its own **editor mode** — you are not locked into a workspace
 | Format | Best for |
 |---|---|
 | **WYSIWYG (Tiptap)** | Mixed content with tables, embedded images, and interactive task lists |
-| **Markdown** | Technical runbooks, code-heavy docs, or content you want to manage as plain text |
+| **Markdown** | Technical runbooks, Mermaid diagrams, code-heavy docs, or content you want to manage as plain text |
 
 To switch an existing article's format, use the **format toggle** in the article form. A confirmation dialog warns you before running the one-time conversion, because the process can be lossy for complex content. After switching, click **Save** — the format toggle does not autosave.
+
+## Inserting Mermaid Diagrams
+
+1. In a **Markdown** article, choose **Edit** or **Split** and place the cursor where you want the diagram. If you select text, the diagram replaces it.
+2. Click **Insert diagram** next to **Image** and choose **Network topology**, **Flowchart**, **Sequence diagram**, **Entity relationship diagram**, or **State diagram**.
+3. The editor opens **Split** view. Edit the source on the left and check the diagram on the right. For example, change `Server` to `Server[File server]` in the network template.
+4. Click **Save** when you're done.
+
+You can also paste a Mermaid code block directly into the article. Keep the language name `mermaid` lowercase and both lines of backticks intact.
+
+````markdown
+```mermaid
+flowchart TD
+    Internet --> Firewall
+    Firewall --> Switch
+    Switch --> Server
+    Switch --> AP[Access point]
+```
+````
+
+If the diagram stops updating, check the preview for a syntax error. It can keep showing the last valid diagram while you edit.
 
 ## Importing Markdown Files
 
@@ -46,7 +67,7 @@ The result reports imported, failed, not imported, and uncertain files. A lost c
 
 ## Editor Toolbar
 
-The toolbar provides quick access to all formatting options:
+The rich-text toolbar provides quick access to formatting options.
 
 | Button | What it does |
 |---|---|

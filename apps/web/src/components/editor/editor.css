@@ -487,6 +487,11 @@
   z-index: 2;
 }
 
+/* The Markdown toolbar wraps its groups onto a second row on narrow screens. */
+.sd-editor-toolbar-wrap {
+  flex-wrap: wrap;
+}
+
 .sd-editor-format-control {
   position: relative;
   display: inline-flex;
