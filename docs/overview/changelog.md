@@ -13,6 +13,12 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- **Password strength estimates now account for more repeated words, dates and Unicode characters.** Scores can change when you create a vault entry or edit a password or its scoring context. Existing scores stay in place until recalculated.
+- **The Markdown editor handles links pasted over formatted text more reliably.** This update also includes fixes for resizing the editor and preview panes.
+- **Mobile development now uses Vite 8.4.4.** This includes the [security fix for network-exposed development servers](https://github.com/advisories/GHSA-p4f5-76q4-ffq7). Developers should reinstall dependencies before restarting the mobile dev server.
+
 ### Fixed
 
 - The article link picker finds devices and other assets by partial name, including hyphenated hostnames.
