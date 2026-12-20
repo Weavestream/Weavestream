@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import {
   AssetsService,
@@ -417,11 +418,11 @@ describe('AssetsService purge (archive-first, WS-015)', () => {
     const deleteMany = jest.fn().mockResolvedValue({ count: 1 });
     const txFindFirst = jest.fn().mockImplementation(findFirst);
     const findLinks = jest.fn().mockResolvedValue([]);
-    const findScrubbed = jest.fn().mockResolvedValue(null);
+    const findScrubbed = jest.fn().mockResolvedValue([]);
     const tx = {
       asset: { deleteMany, findFirst: txFindFirst },
       rackPlacement: { findMany: findLinks },
-      assetVersion: { findFirst: findScrubbed },
+      assetVersion: { groupBy: findScrubbed },
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
     const $transaction = jest.fn(
@@ -490,13 +491,14 @@ describe('AssetsService purge (archive-first, WS-015)', () => {
     });
 
     it('runs secret detection on the name before it reaches the audit row', async () => {
+      const sensitive = randomBytes(12).toString('hex');
       const { service, audit } = makePurgeService({
-        'a-1': { archivedAt: new Date(), name: 'fw01 password=Hunter2-Secret!' },
+        'a-1': { archivedAt: new Date(), name: `fw01 password=${sensitive}` },
       });
       await service.purge(actor, companyId, 'a-1', meta);
       const event = audit.logWithClient.mock.calls.at(-1)![1];
       expect(event.action).toBe('asset.purge');
-      expect(JSON.stringify(event)).not.toContain('Hunter2-Secret!');
+      expect(JSON.stringify(event)).not.toContain(sensitive);
       expect(event.before.name).toContain('fw01');
     });
 
@@ -504,7 +506,7 @@ describe('AssetsService purge (archive-first, WS-015)', () => {
       const { service, audit, findScrubbed } = makePurgeService({
         'a-1': { archivedAt: new Date(), name: 'Asset with a scrubbed past' },
       });
-      findScrubbed.mockResolvedValue({ id: 'v-1' });
+      findScrubbed.mockResolvedValue([{ assetId: 'a-1' }]);
       await service.purge(actor, companyId, 'a-1', meta);
       const event = audit.logWithClient.mock.calls.at(-1)![1];
       expect(event.before.name).toBeNull();

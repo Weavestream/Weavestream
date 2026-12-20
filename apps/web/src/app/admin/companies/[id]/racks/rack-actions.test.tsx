@@ -89,39 +89,62 @@ it('avoids an unchanged write and sends the original revision when editing', asy
   });
 });
 
-it('requires confirmation before converting conflicting links on restore', async () => {
-  const archived = {
-    ...rack,
+it('requires fresh confirmation when restore conflicts change without a revision change', async () => {
+  const link = (id: string, bottom: number, name: string, conflict: boolean) => ({
+    ...draftFor({ bottom, face: 'front', height: 1, assetId: id + '-asset' }),
+    id,
+    rackId: rack.id,
+    companyId: rack.companyId,
     archivedAt: date,
-    placements: [
-      {
-        ...draftFor({ bottom: 0, face: 'front', height: 1, assetId: 'server' }),
-        id: 'link',
-        rackId: rack.id,
-        companyId: rack.companyId,
-        archivedAt: date,
-        conflict: true,
-        needsReview: false,
-        asset: {
-          id: 'server',
-          name: 'HV-01',
-          archivedAt: null,
-          layoutName: 'Servers',
-          layoutColor: null,
-        },
-      },
-    ],
+    conflict,
+    needsReview: false,
+    asset: {
+      id: id + '-asset',
+      name,
+      archivedAt: null,
+      layoutName: 'Servers',
+      layoutColor: null,
+    },
+  });
+  const view = (first: boolean, second: boolean) => {
+    const detail = {
+      ...rack,
+      archivedAt: date,
+      placements: [link('link', 0, 'HV-01', first), link('other', 1, 'HV-02', second)],
+    };
+    return (
+      <ToastProvider>
+        <RackActions companyId="company" rack={detail} racks={[rack]} canWrite />
+      </ToastProvider>
+    );
   };
-  show(archived);
+  const ui = render(view(true, false));
   click('Restore rack');
   const dialog = within(screen.getByRole('dialog'));
-  expect(dialog.getByRole('button', { name: 'Restore rack' })).toBeDisabled();
+  const restore = dialog.getByRole('button', { name: 'Restore rack' });
+  expect(restore).toBeDisabled();
   expect(dialog.getByText(/HV-01/)).toBeVisible();
+  expect(dialog.queryByText(/HV-02/)).toBeNull();
+  fireEvent.click(dialog.getByRole('checkbox'));
+  apiFetch.mockResolvedValueOnce({ ok: false, status: 409 });
+  submit('Restore rack');
+  fireEvent.click(await dialog.findByRole('button', { name: 'Refresh rack' }));
+  expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ revision: 4, detachIds: ['link'] });
+  expect(dialog.getByRole('checkbox')).not.toBeChecked();
+  ui.rerender(view(true, true));
+  expect(dialog.getByText(/HV-02/)).toBeVisible();
+  expect(restore).toBeDisabled();
+  fireEvent.click(dialog.getByRole('checkbox'));
+  expect(restore).toBeEnabled();
+
+  ui.rerender(view(false, true));
+  expect(dialog.getByRole('checkbox')).not.toBeChecked();
+  expect(restore).toBeDisabled();
   fireEvent.click(dialog.getByRole('checkbox'));
   apiFetch.mockResolvedValueOnce({ ok: true, data: rack });
   submit('Restore rack');
-  await waitFor(() => expect(refresh).toHaveBeenCalled());
-  expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ revision: 4, detachIds: ['link'] });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(JSON.parse(apiFetch.mock.calls[1][1].body)).toEqual({ revision: 4, detachIds: ['other'] });
 });
 
 it('filters by archive state, site and name and links to the selected rack', () => {

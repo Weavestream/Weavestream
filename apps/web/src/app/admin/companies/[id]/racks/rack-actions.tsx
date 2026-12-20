@@ -84,7 +84,7 @@ function RackDialog({
   const [refreshing, refresh] = useTransition();
   const [error, setError] = useState<string>();
   const [conflict, setConflict] = useState(false);
-  const [detach, setDetach] = useState(false);
+  const [confirmedIds, setConfirmedIds] = useState<string[]>([]);
   const [draft, setDraft] = useState({
     name: rack?.name ?? '',
     height: String(rack?.height ?? 42),
@@ -95,6 +95,11 @@ function RackDialog({
   });
   const editing = action === 'create' || action === 'edit';
   const conflicts = rack?.placements.filter((p) => p.conflict) ?? [];
+  const conflictIds = conflicts.map((p) => p.id).sort();
+  const confirmed =
+    confirmedIds.length === conflictIds.length &&
+    conflictIds.every((id, index) => id === confirmedIds[index]);
+  if (confirmedIds.length && !confirmed) setConfirmedIds([]);
   const minHeight = Math.max(
     1,
     ...(rack?.placements ?? []).map((p) => (p.bottom ?? 0) + (p.height ?? 0)),
@@ -113,7 +118,7 @@ function RackDialog({
     Object.entries(data).every(([k, v]) => rack[k as keyof typeof data] === v);
   const stale = rack?.revision !== initial?.revision;
   const needsConfirmation = action === 'restore' && conflicts.length > 0;
-  const disabled = busy || refreshing || unchanged || stale || (needsConfirmation && !detach);
+  const disabled = busy || refreshing || unchanged || stale || (needsConfirmation && !confirmed);
   const suggestions = (key: 'site' | 'room') =>
     [
       ...new Set(
@@ -137,7 +142,7 @@ function RackDialog({
       ? { ...data, revision: rack?.revision }
       : {
           revision: rack?.revision,
-          detachIds: action === 'restore' ? conflicts.map((p) => p.id) : undefined,
+          detachIds: action === 'restore' ? confirmedIds : undefined,
         };
     setError(undefined);
     setConflict(false);
@@ -149,6 +154,7 @@ function RackDialog({
       });
       if (!result.ok || !result.data) {
         setConflict(result.status === 409);
+        if (result.status === 409) setConfirmedIds([]);
         setError(problemMessage(result.problem) ?? 'Unable to save the rack.');
         return;
       }
@@ -301,8 +307,8 @@ function RackDialog({
             ))}
             <Checkbox
               label="Restore with these links converted to labels"
-              checked={detach}
-              onChange={setDetach}
+              checked={confirmed}
+              onChange={(checked) => setConfirmedIds(checked ? conflictIds : [])}
             />
           </>
         ) : (

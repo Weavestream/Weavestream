@@ -3,6 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 import { AuditLogService } from '../audit/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { lockAssets, lockRacks } from '../racks/rack-locks.js';
+import { RacksService } from '../racks/racks.service.js';
 import { RelationsService } from '../relations/relations.service.js';
 import { SearchIndexService } from '../search/search-index.service.js';
 import { AssetsService } from './assets.service.js';
@@ -114,8 +115,46 @@ describeDb('rack placement integrity during asset purge', () => {
     expect(hook.mock.calls.map(([entry]) => entry.action)).toEqual([
       'rack.placement.detach', 'rack.placement.detach', 'asset.purge',
     ]);
-    expect(JSON.stringify(hook.mock.calls)).not.toContain('Core switch');
+    const events = hook.mock.calls.map(([entry]) => entry);
+    for (const { id, rackId } of [first, other]) {
+      const entry = events.find((event) => event.entityId === id);
+      expect(entry.before).toEqual({ rackId, assetId });
+      expect(entry.after).toEqual({ rackId, assetId: null });
+    }
+    expect(events[2]).toMatchObject({ entityId: assetId, before: { name: 'Core switch' } });
     expect(JSON.stringify(hook.mock.calls)).not.toContain('Rack label');
+  });
+
+  it('does not retain a scrubbed name when a restore detaches a link before purge', async () => {
+    const racks = new RacksService(prisma, audit);
+    const archived = await rack(true);
+    const active = await rack();
+    const { id: assetId, name } = await prisma.asset.create({
+      data: { companyId, assetLayoutId, name: 'Device with redacted history' },
+    });
+    const data = { ...mounted, assetId, kind: 'equipment' };
+    const oldLink = await prisma.rackPlacement.create({
+      data: { ...data, rackId: archived.id, archivedAt },
+    });
+    const current = await prisma.rackPlacement.create({ data: { ...data, rackId: active.id } });
+    await prisma.assetVersion.create({ data: { companyId, assetId, version: 1, name } });
+    await service.redactVersions(actor, companyId, assetId, { version: 1 }, meta);
+    hook.mockClear();
+
+    const restored = await racks.restore(
+      actor, companyId, archived.id, { revision: archived.revision, detachIds: [oldLink.id] }, meta,
+    );
+    const detached = { assetId: null, label: 'Unlinked equipment', needsReview: true };
+    expect(restored.placements[0]).toMatchObject(detached);
+    expect((await placement(current.id)).assetId).toBe(assetId);
+
+    await prisma.asset.updateMany({
+      where: { companyId, id: assetId, archivedAt: null }, data: { archivedAt },
+    });
+    await service.purge(actor, companyId, assetId, meta);
+    expect(await placement(oldLink.id)).toMatchObject(detached);
+    expect(await placement(current.id)).toMatchObject(detached);
+    expect(JSON.stringify(hook.mock.calls)).not.toContain(name);
   });
 
   it('protects redacted names and oversized labels during bulk purge', async () => {

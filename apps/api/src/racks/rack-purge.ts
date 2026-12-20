@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import type { AuditEntry } from '../audit/audit.service.js';
 import { redactSensitiveText } from '../integrations/sensitive-material.js';
-import { detachedLabel } from './rack-label.js';
+import { detachedLabel, scrubbedAssetIds } from './rack-label.js';
 import { lockAssets, lockRacks } from './rack-locks.js';
 
 export class PurgeLocksChanged extends Error {}
@@ -44,10 +44,7 @@ export async function prepareAssetPurge(
 
   // A version whose name was scrubbed means the name once held a secret:
   // it must not survive the purge as a rack label or in the audit row.
-  const nameScrubbed = !!(await tx.assetVersion.findFirst({
-    where: { ...where, redactedAt: { not: null }, name: '' },
-    select: { id: true },
-  }));
+  const nameScrubbed = (await scrubbedAssetIds(tx, companyId, [assetId])).has(assetId);
   const events: AuditEntry[] = [];
   const revisions = new Map<string, number>();
   for (const link of links) {

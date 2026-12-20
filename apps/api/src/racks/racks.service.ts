@@ -20,7 +20,7 @@ import type { AuthedUser } from '../common/current-user.decorator.js';
 import type { RequestMeta } from '../common/request-meta.js';
 import { isUniqueConstraintError } from '../prisma/prisma-errors.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { detachedLabel } from './rack-label.js';
+import { detachedLabel, scrubbedAssetIds } from './rack-label.js';
 import { lockAssets, lockRacks } from './rack-locks.js';
 import { applyMutation, type RackAudit } from './rack-mutation.js';
 import {
@@ -217,8 +217,10 @@ export class RacksService {
             conflictingPlacementIds: conflicts.map((row) => row.id),
           });
         }
+        const scrubbed = await scrubbedAssetIds(tx, companyId, linkedIds(conflicts));
         for (const row of conflicts) {
           if (!row.asset) throw new NotFoundException();
+          const name = scrubbed.has(row.asset.id) ? '' : row.asset.name;
           const result = await tx.rackPlacement.updateMany({
             where: {
               companyId,
@@ -229,7 +231,7 @@ export class RacksService {
             },
             data: {
               assetId: null,
-              label: detachedLabel(row.label, row.asset.name, row.notes),
+              label: detachedLabel(row.label, name, row.notes),
               needsReview: true,
             },
           });

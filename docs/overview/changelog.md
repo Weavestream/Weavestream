@@ -15,7 +15,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Added
 
-- In **[Racks](/features/racks/)**, staff can document front and rear equipment, link assets, share shelves and reserve individual positions. Find available space for a new device, open its rack from **Physical location** on the asset page, or print a dated elevation for a site visit. Purging a linked asset leaves its position for review and can retain its name as a rack label. Contractors and operators who work in the portal get a read-only **Racks** page there.
+- In **[Racks](/features/racks/)**, staff can document front and rear equipment, link assets, share shelves and reserve individual positions. Find available space for a new device, open its rack from **Physical location** on the asset page, or print a dated elevation for a site visit. Purging a linked asset leaves its position for review and can retain its name as a rack label, unless that name was scrubbed from the asset's history. Restoring a rack whose assets are now mounted elsewhere asks you to confirm converting those links to labels. Contractors and operators who work in the portal get a read-only **Racks** page there.
 
 ### Changed
 

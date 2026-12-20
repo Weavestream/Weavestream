@@ -48,7 +48,7 @@ export async function loadRack(tx: Tx, companyId: string, id: string): Promise<L
   return rack;
 }
 
-export function linkedIds(rows: Placement[]): string[] {
+export function linkedIds(rows: Pick<Placement, 'assetId'>[]): string[] {
   return rows.flatMap(({ assetId }) => (assetId ? [assetId] : []));
 }
 
