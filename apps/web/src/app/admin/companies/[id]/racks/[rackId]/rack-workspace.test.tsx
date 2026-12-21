@@ -4,10 +4,16 @@ import { TextEncoder } from 'node:util';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { rackLargestOpening, type RackDetail, type RackPlacement } from '@weavestream/shared';
 import { ToastProvider } from '@/components/ui';
+import { makePhoto } from '@/components/photos/test-photo';
+import { uploadFile } from '@/lib/upload-client';
 import { draftFor } from './placement';
 import { RackWorkspace } from './rack-workspace';
 
 jest.mock('./rack.module.css', () => ({}));
+jest.mock('@/lib/upload-client', () => ({
+  ...jest.requireActual('@/lib/upload-client'),
+  uploadFile: jest.fn(),
+}));
 const apiFetch = jest.fn();
 const refresh = jest.fn();
 const push = jest.fn();
@@ -93,8 +99,108 @@ beforeAll(() => {
 });
 beforeEach(() => {
   apiFetch.mockReset();
+  jest.mocked(uploadFile).mockReset();
   refresh.mockClear();
   push.mockClear();
+});
+
+const photo = makePhoto({
+  companyId: rack.companyId,
+  attachedToType: 'rack',
+  attachedToId: rack.id,
+  caption: 'Rear shelf',
+});
+const gallery = (items = [photo]) => ({ ok: true, data: { items, nextCursor: null } });
+
+it.each([false, true])(
+  'opens originals in a new tab without edits for readers or archived racks (archived=%s)',
+  async (archived) => {
+    apiFetch.mockResolvedValueOnce(gallery());
+    show(
+      { ...rack, photoCount: 1, archivedAt: archived ? '2026-12-01' : null },
+      undefined,
+      archived,
+    );
+    click('Photos (1)');
+    const link = await screen.findByRole('link', { name: 'Rear shelf' });
+    expect(link).toHaveAttribute('href', photo.downloadUrl);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(apiFetch.mock.calls[0][0]).toBe(
+      `/companies/${rack.companyId}/photos?attachedToType=rack&attachedToId=${rack.id}`,
+    );
+    expect(screen.queryByRole('button', { name: /Add photos|Delete this rack/ })).toBeNull();
+  },
+);
+
+it('loads on demand, retries errors, uploads a caption and removes a photo after confirmation', async () => {
+  apiFetch.mockRejectedValueOnce(new Error()).mockResolvedValueOnce(gallery([]));
+  show({ ...rack, photoCount: 0 });
+  expect(apiFetch).not.toHaveBeenCalled();
+  click('Photos (0)');
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('No photos on this rack yet.')).toBeVisible();
+  const file = new File(['fixture'], 'rack.jpg', { type: 'image/jpeg' });
+  fireEvent.change(screen.getByLabelText('Choose photos'), { target: { files: [file] } });
+  change('Caption (optional)', 'Rear shelf');
+  apiFetch.mockResolvedValueOnce(gallery());
+  jest.mocked(uploadFile).mockResolvedValueOnce(photo);
+  click('Upload photo');
+  expect(await screen.findByRole('link', { name: 'Rear shelf' })).toBeVisible();
+  expect(uploadFile).toHaveBeenCalledWith(
+    expect.objectContaining({
+      file,
+      companyId: rack.companyId,
+      attachTo: { type: 'rack', id: rack.id },
+      rackCaption: 'Rear shelf',
+    }),
+  );
+  click('Delete this rack image');
+  apiFetch.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce(gallery([]));
+  click('Delete');
+  expect(await screen.findByText('No photos on this rack yet.')).toBeVisible();
+  expect(apiFetch).toHaveBeenCalledWith(`/companies/${rack.companyId}/photos/${photo.id}`, {
+    method: 'DELETE',
+  });
+  expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it('keeps only the failed photo for retry when a batch has an oversized caption', async () => {
+  apiFetch.mockResolvedValueOnce(gallery([])).mockResolvedValueOnce(gallery());
+  show({ ...rack, photoCount: 0 });
+  click('Photos (0)');
+  await screen.findByText('No photos on this rack yet.');
+  const files = ['rear.jpg', 'front.jpg'].map(
+    (name) => new File(['fixture'], name, { type: 'image/jpeg' }),
+  );
+  fireEvent.change(screen.getByLabelText('Choose photos'), { target: { files } });
+  fireEvent.change(screen.getAllByLabelText('Caption (optional)')[1]!, {
+    target: { value: 'é'.repeat(257) },
+  });
+  jest.mocked(uploadFile).mockResolvedValue(photo);
+  click('Upload 2 photos');
+  expect(await screen.findByText(/512 UTF-8 bytes/)).toBeVisible();
+  expect(uploadFile).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText('rear.jpg')).toBeNull();
+  change('Caption (optional)', 'Front');
+  apiFetch.mockResolvedValueOnce(gallery());
+  click('Upload photo');
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+  expect(uploadFile).toHaveBeenLastCalledWith(
+    expect.objectContaining({ file: files[1], rackCaption: 'Front' }),
+  );
+});
+
+it('rejects a HEIC photo before it uploads', async () => {
+  apiFetch.mockResolvedValueOnce(gallery([]));
+  show({ ...rack, photoCount: 0 });
+  click('Photos (0)');
+  await screen.findByText('No photos on this rack yet.');
+  const file = new File(['fixture'], 'IMG_0001.HEIC', { type: '' });
+  fireEvent.change(screen.getByLabelText('Choose photos'), { target: { files: [file] } });
+  click('Upload photo');
+  expect(await screen.findByText(/HEIC and HEIF photos are not supported/)).toBeVisible();
+  expect(uploadFile).not.toHaveBeenCalled();
+  expect(screen.getByText('IMG_0001.HEIC')).toBeVisible();
 });
 
 it('installs into one reserved shelf position, preserving the adjacent device and opposite face', async () => {

@@ -26,6 +26,7 @@ import {
   type Selection,
 } from './placement';
 import { PlacementSheet } from './placement-sheet';
+import { RackPhotos } from './rack-photos';
 import styles from './rack.module.css';
 
 type Props = {
@@ -312,19 +313,22 @@ export function RackWorkspace({
             </Btn>
             <span className={styles.meta}>Largest full-depth opening · {rack.largestOpening}U</span>
           </div>
-          {!rack.archivedAt && (
-            <Btn
-              icon={Icon.search}
-              kind={find ? 'primary' : 'outline'}
-              aria-pressed={!!find}
-              onClick={() => {
-                setList(false);
-                setFind(find ? null : { height: 1, depth: 'both' });
-              }}
-            >
-              Find space
-            </Btn>
-          )}
+          <div className={styles.row}>
+            <RackPhotos key={serverRack.id} rack={serverRack} canWrite={editable} />
+            {!rack.archivedAt && (
+              <Btn
+                icon={Icon.search}
+                kind={find ? 'primary' : 'outline'}
+                aria-pressed={!!find}
+                onClick={() => {
+                  setList(false);
+                  setFind(find ? null : { height: 1, depth: 'both' });
+                }}
+              >
+                Find space
+              </Btn>
+            )}
+          </div>
         </div>
         {find && (
           <div className={styles.find}>

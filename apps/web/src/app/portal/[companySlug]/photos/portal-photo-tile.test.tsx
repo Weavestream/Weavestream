@@ -7,6 +7,11 @@ import { PortalPhotoTile } from './portal-photo-tile';
 const ARTICLE = { id: 'art-1', slug: 'how to/reset', title: 'How to reset' };
 
 describe('PortalPhotoTile', () => {
+  it('links a rack photo back to the read-only portal rack', () => {
+    render(<PortalPhotoTile companySlug="acme" photo={makePhoto({ attachedToType: 'rack' })} />);
+    expect(screen.getByRole('link', { name: 'Open rack' })).toHaveAttribute('href', '/portal/acme/racks/a1');
+  });
+
   it('opens an article image by its encoded slug on the portal', () => {
     render(
       <PortalPhotoTile

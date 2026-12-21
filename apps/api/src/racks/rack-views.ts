@@ -111,7 +111,10 @@ export async function rackDetail(tx: Tx, rack: LoadedRack): Promise<RackDetail> 
         : null,
     };
   });
-  return { ...summarize(rack), placements };
+  const photoCount = await tx.upload.count({
+    where: { companyId, attachedToType: 'rack', attachedToId: rack.id, deletedAt: null, isImage: true },
+  });
+  return { ...summarize(rack), placements, photoCount };
 }
 
 export async function rackLocation(

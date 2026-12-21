@@ -69,6 +69,7 @@ export default async function CompanyPhotosPage({
       <PageBody>
         <Panel noPad>
           <PhotoFilterBar
+            showRacks
             basePath={basePath}
             attachedToType={attachedToType}
             attachedToId={attachedToId}
@@ -78,7 +79,11 @@ export default async function CompanyPhotosPage({
           {page.items.length === 0 ? (
             <PhotoEmptyState
               message="No photos yet for the current filter."
-              hint="Attach an image to any asset or article and it will appear here."
+              hint={
+                attachedToType === 'rack'
+                  ? 'Open a rack and choose Photos to add images.'
+                  : 'Images attached to assets, articles and racks appear here.'
+              }
             />
           ) : (
             <PhotoGrid>

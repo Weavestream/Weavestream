@@ -263,6 +263,7 @@ describe('CompanyExportDataService reconstruction export', () => {
             where: {
               companyId: ids.company,
               deletedAt: null,
+              AND: [{ OR: [{ attachedToType: null }, { attachedToType: { not: 'rack' } }] }],
               OR: [
                 { attachedToType: null },
                 { attachedToType: { not: 'password' } },

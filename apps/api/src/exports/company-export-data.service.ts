@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { excludeRackPhotos } from '../uploads/rack-photos.js';
 import {
   integrationProvenanceSchema,
   ipInCidr,
@@ -765,6 +766,7 @@ export class CompanyExportDataService {
               companyId,
               deletedAt: null,
               id: { in: Array.from(imageIds) },
+              ...excludeRackPhotos,
             },
             select: {
               id: true,
@@ -959,6 +961,7 @@ export class CompanyExportDataService {
       where: {
         companyId,
         deletedAt: null,
+        AND: [excludeRackPhotos],
         OR: [
           { attachedToType: null },
           { attachedToType: { not: 'password' } },

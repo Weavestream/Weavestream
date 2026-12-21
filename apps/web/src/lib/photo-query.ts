@@ -70,6 +70,8 @@ export function buildPhotosHref(
  */
 export function attachmentLabel(attachedToType: string): string {
   switch (attachedToType) {
+    case 'rack':
+      return 'Rack';
     case 'asset':
       return 'Attachment';
     case 'asset_field':

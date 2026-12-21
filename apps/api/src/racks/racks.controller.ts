@@ -28,6 +28,7 @@ import { requestMetaOf } from '../common/request-meta.js';
 import { ZodBody, ZodParam } from '../common/zod-validation.pipe.js';
 import { RequirePermission } from '../rbac/require-permission.decorator.js';
 import { RacksService } from './racks.service.js';
+import { canAccessRacks } from './rack-access.js';
 
 /**
  * Racks are internal staff data: they show every device, label and free
@@ -42,8 +43,7 @@ export class RackStaffGuard implements CanActivate {
     const { user, method } = context
       .switchToHttp()
       .getRequest<Request & { user?: AuthedUser }>();
-    if (user?.role === 'SUPER_ADMIN' || user?.role === 'OPERATOR') return true;
-    return user?.role === 'CONTRACTOR' && (method === 'GET' || method === 'HEAD');
+    return canAccessRacks(user, method !== 'GET' && method !== 'HEAD');
   }
 }
 

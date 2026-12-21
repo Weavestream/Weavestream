@@ -162,6 +162,8 @@ function sourceHref(
   attachedToId: string,
 ): string | null {
   switch (attachedToType) {
+    case 'rack':
+      return `/admin/companies/${companyId}/racks/${encodeURIComponent(attachedToId)}`;
     case 'asset':
     case 'asset_field':
       return `/admin/companies/${companyId}/assets/${encodeURIComponent(attachedToId)}`;

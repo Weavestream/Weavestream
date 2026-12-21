@@ -45,9 +45,15 @@ Weavestream checks documented occupancy. Verify physical clearance, weight and p
 
 Select a device to open its asset. On the asset page, **Physical location** takes you back to the placement. An asset can occupy only one active position. Use **Edit / Move** to change its location within the same company or **Replace device** to keep the position and change the asset. Removing a placement leaves the asset intact.
 
+## Rack photos
+
+Select **Photos** next to **Find space** to see the rack’s photos. The number on the button shows how many photos are attached. Choose **Add photos**, select one or more images, add an optional caption to each and choose **Upload photo** or **Upload photos**. HEIC and HEIF photos are not supported. Save them as JPEG or PNG first. Check for visible passwords or access codes before uploading.
+
+The same images appear under **Photos → Racks** in the company. Select a thumbnail in either view to open the original in a new tab. Deleting a photo from the rack removes it from both views. Photos are read-only in the portal and on archived racks.
+
 ## Print a site copy
 
-Open **Print / PDF** and choose **Print / Save as PDF** to use the browser’s print dialog. The dated elevation includes both faces, a numbered key for shelf contents and any 0U items. It omits private notes and credentials. Check the preview before sharing because equipment labels and site details are visible.
+Open **Print / PDF** and choose **Print / Save as PDF** to use the browser’s print dialog. The dated elevation includes both faces, a numbered key for shelf contents and any 0U items. It omits rack photos, private notes and credentials. Check the preview before sharing because equipment labels and site details are visible.
 
 ## Archive, restore and purge
 

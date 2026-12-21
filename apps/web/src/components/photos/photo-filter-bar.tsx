@@ -8,6 +8,7 @@ const KINDS: Array<{ value?: string; label: string }> = [
   { value: 'asset', label: 'Attachments' },
   { value: 'article', label: 'Articles' },
   { value: 'asset_field', label: 'Assets' },
+  { value: 'rack', label: 'Racks' },
 ];
 
 /**
@@ -25,12 +26,14 @@ export function PhotoFilterBar({
   attachedToId,
   count,
   nonLatest,
+  showRacks = false,
 }: {
   basePath: string;
   attachedToType?: string;
   attachedToId?: string;
   count: number;
   nonLatest?: { included: boolean };
+  showRacks?: boolean;
 }) {
   const includeNonLatest = nonLatest?.included;
   return (
@@ -53,7 +56,7 @@ export function PhotoFilterBar({
           minWidth: 0,
         }}
       >
-        {KINDS.map((k) => (
+        {KINDS.filter((k) => showRacks || k.value !== 'rack').map((k) => (
           <Link
             key={k.label}
             href={buildPhotosHref(basePath, {

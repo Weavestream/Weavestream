@@ -38,6 +38,7 @@ export async function uploadFile(opts: {
   companyId: string;
   file: File;
   attachTo?: { type: UploadAttachmentType; id?: string };
+  rackCaption?: string;
   onProgress?: (p: UploadProgress) => void;
   signal?: AbortSignal;
 }): Promise<ConfirmUploadResponse> {
@@ -85,6 +86,7 @@ export async function uploadFile(opts: {
       signal: opts.signal,
       body: JSON.stringify({
         uploadId: init.uploadId,
+        rackCaption: opts.rackCaption,
         attachedToType: opts.attachTo?.type,
         attachedToId: opts.attachTo?.id,
       }),

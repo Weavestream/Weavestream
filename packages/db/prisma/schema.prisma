@@ -1031,6 +1031,7 @@ model Upload {
   width           Int?
   height          Int?
   thumbnailKey    String?   @map("thumbnail_key")
+  caption         String?
   attachedToType  String?   @map("attached_to_type")
   attachedToId    String?   @map("attached_to_id") @db.Uuid
   // True once an asset save put this upload in a FILE field; never cleared.

@@ -53,7 +53,7 @@ export function PhotoTile({
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={photo.thumbnailUrl}
-            alt={photo.filename}
+            alt={photo.caption || photo.filename}
             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
           />
         ) : (
@@ -79,6 +79,14 @@ export function PhotoTile({
           gap: 4,
         }}
       >
+        {photo.caption && (
+          <div
+            title={photo.caption}
+            style={{ fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          >
+            {photo.caption}
+          </div>
+        )}
         <div
           title={photo.filename}
           style={{

@@ -11,6 +11,7 @@ import type { AuthedUser } from '../common/current-user.decorator.js';
 import { escapeLikePattern } from '../common/like-pattern.js';
 import { entityHrefFor } from './entity-href.js';
 import { clientReadableUploadSql } from '../uploads/client-upload-visibility.js';
+import { canAccessRacks } from '../racks/rack-access.js';
 
 export type MentionKind = 'asset' | 'article' | 'password';
 
@@ -277,6 +278,13 @@ export class SearchService {
             )
         ))`,
       );
+    }
+
+    if (!isClient && !canAccessRacks(actor)) {
+      whereParts.push(Prisma.sql`(si.entity_type <> 'upload' OR NOT EXISTS (
+        SELECT 1 FROM uploads u
+        WHERE u.id = si.entity_id AND u.company_id = si.company_id AND u.attached_to_type = 'rack'
+      ))`);
     }
 
     const where = Prisma.join(whereParts, ' AND ');

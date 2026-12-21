@@ -137,6 +137,7 @@ export interface RackPlacement extends RackPlacementInput {
 
 export interface RackDetail extends RackSummary {
   placements: RackPlacement[];
+  photoCount?: number;
 }
 
 export interface RackLocation {

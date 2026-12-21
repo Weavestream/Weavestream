@@ -30,7 +30,7 @@ async function fileTypeFromBuffer(
   const mod = await import('file-type');
   return mod.fileTypeFromBuffer(buffer);
 }
-import { MAX_IMAGE_DECODE_PIXELS } from '@weavestream/shared';
+import { MAX_IMAGE_DECODE_PIXELS, rackPhotoMimeError } from '@weavestream/shared';
 import type {
   ConfirmUploadInput,
   FileFieldEntry,
@@ -53,6 +53,9 @@ import { startsWithTextBom } from './text-bom.js';
 import { sanitizeUploadFilename } from './filename-sanitize.js';
 import { canReadPassword } from '../passwords/password-access-policy.js';
 import { pendingKey, bodyKey } from './upload-session-keys.js';
+import { canAccessRacks } from '../racks/rack-access.js';
+import { validateRackText } from '../racks/rack-views.js';
+import { excludeRackPhotos, writeRackPhoto } from './rack-photos.js';
 import { Semaphore } from '../common/semaphore.js';
 
 export interface AuditMeta {
@@ -86,6 +89,7 @@ export interface UploadSourceArticle {
 export type ArticleLinkState = 'live' | 'versioned' | 'archived' | 'orphan';
 
 export interface SerializedUpload {
+  caption?: string | null;
   id: string;
   companyId: string;
   filename: string;
@@ -243,6 +247,11 @@ export class UploadsService {
     // `Upload.filename` — the storage key, pending session, DB row and
     // audit entry below must all see the same header-safe string.
     const filename = sanitizeUploadFilename(input.filename);
+    if (input.attachedToType === 'rack') {
+      const mimeError = rackPhotoMimeError(mime);
+      if (mimeError) throw new UnsupportedMediaTypeException(mimeError);
+      validateRackText(filename);
+    }
     if (!this.allowedMimes.has(mime)) {
       throw new UnsupportedMediaTypeException({
         error: 'MimeNotAllowed',
@@ -342,6 +351,9 @@ export class UploadsService {
         error: 'CompanyScopeMismatch',
         message: 'Pending upload belongs to a different company.',
       });
+    }
+    if (pending.attachedToType === 'rack' && !canAccessRacks(actor, true)) {
+      throw new NotFoundException();
     }
     // Only the user who created the pending session may PUT against it.
     // The init endpoint already gated on `upload.create`, so this is a
@@ -488,6 +500,18 @@ export class UploadsService {
     // we spend any work fetching/hashing/thumbnailing the body (WS-013).
     const attachedToType = input.attachedToType ?? pending.attachedToType;
     const attachedToId = input.attachedToId ?? pending.attachedToId;
+    if (attachedToType === 'rack' || pending.attachedToType === 'rack') {
+      if (
+        attachedToType !== pending.attachedToType ||
+        attachedToId?.toLowerCase() !== pending.attachedToId?.toLowerCase()
+      ) {
+        throw new BadRequestException('The rack must match the original upload.');
+      }
+      validateRackText(input.rackCaption ?? null, pending.filename);
+      if (input.rackCaption) validateRackText(pending.filename, input.rackCaption);
+    } else if (input.rackCaption !== undefined) {
+      throw new BadRequestException('A rack caption requires a rack photo.');
+    }
     await this.assertAttachmentParent(
       actor,
       companyId,
@@ -603,6 +627,8 @@ export class UploadsService {
     for await (const chunk of obj.body) hash.update(chunk);
     const sha256 = hash.digest('hex');
     const isImage = finalMime.startsWith('image/');
+    const rackMimeError = attachedToType === 'rack' ? rackPhotoMimeError(finalMime) : null;
+    if (rackMimeError) throw new UnsupportedMediaTypeException(rackMimeError);
 
     let width: number | null = null;
     let height: number | null = null;
@@ -652,6 +678,9 @@ export class UploadsService {
           });
         }
       } catch (err) {
+        if (attachedToType === 'rack') {
+          throw new BadRequestException('Unable to process this photo. Choose a different image or try again.');
+        }
         // Log uploadId/companyId rather than the filename-bearing storage
         // key: headers beyond sharp's own metadata limit land here as
         // expected attack traffic (WS-027), and some sharp errors embed
@@ -665,8 +694,12 @@ export class UploadsService {
       }
     }
 
+    if (attachedToType === 'rack' && !thumbnailKey) {
+      throw new BadRequestException('Unable to create a thumbnail. Choose a smaller or different image.');
+    }
     const data = {
       id: input.uploadId,
+      ...(attachedToType === 'rack' ? { caption: input.rackCaption ?? null } : {}),
       companyId,
       uploaderId: pending.uploaderId,
       filename: pending.filename,
@@ -686,8 +719,9 @@ export class UploadsService {
     // created with the flag the committed field values give, under the lock
     // that makes any save still running commit first; a save that starts
     // later sees the row and flags it itself (`lockFileFieldUploads`).
-    const upload =
-      data.attachedToType === 'asset'
+    const upload = data.attachedToType === 'rack'
+      ? await writeRackPhoto(this.prisma, this.audit, actor, companyId, { kind: 'create', photo: data }, meta)
+      : data.attachedToType === 'asset'
         ? await this.prisma.$transaction(async (tx) => {
             await lockFileFieldUploads(tx, [data.id], 'confirm');
             const refs = await this.fileFieldReferences(companyId, [data.id], tx);
@@ -699,24 +733,26 @@ export class UploadsService {
 
     await this.redis.client.del(pendingKey(input.uploadId)).catch(() => undefined);
 
-    await this.audit.log({
-      actorId: actor.id,
-      action: AUDIT_ACTIONS.upload.create,
-      entityType: 'Upload',
-      entityId: upload.id,
-      companyId,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      after: {
-        filename: upload.filename,
-        mimeType: upload.mimeType,
-        sizeBytes: upload.sizeBytes,
-        isImage: upload.isImage,
-        attachedToType: upload.attachedToType,
-        attachedToId: upload.attachedToId,
-      },
-    });
+    if (upload.attachedToType !== 'rack') {
+      await this.audit.log({
+        actorId: actor.id,
+        action: AUDIT_ACTIONS.upload.create,
+        entityType: 'Upload',
+        entityId: upload.id,
+        companyId,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        after: {
+          filename: upload.filename,
+          mimeType: upload.mimeType,
+          sizeBytes: upload.sizeBytes,
+          isImage: upload.isImage,
+          attachedToType: upload.attachedToType,
+          attachedToId: upload.attachedToId,
+        },
+      });
+    }
 
     // Browsers always render uploaded media through the API streaming
     // endpoint (`…/image[?v=thumb]`). The client just sees a stable,
@@ -998,6 +1034,11 @@ export class UploadsService {
     if (upload.deletedAt) {
       return this.scrubForRole(this.serialize(upload), actor.role);
     }
+    if (upload.attachedToType === 'rack') {
+      return this.serialize(await writeRackPhoto(
+        this.prisma, this.audit, actor, companyId, { kind: 'delete', photo: upload }, meta,
+      ));
+    }
     await this.prisma.upload.updateMany({
       where: { id: upload.id, companyId },
       data: { deletedAt: new Date() },
@@ -1044,6 +1085,10 @@ export class UploadsService {
     },
   ): Promise<void> {
     const type = upload.attachedToType;
+    if (type === 'rack') {
+      if (!canAccessRacks(actor, true)) throw new NotFoundException();
+      return this.assertReadable(companyId, upload, actor);
+    }
     if (actor.role === 'CLIENT_USER') {
       if (type === 'article' && !upload.attachedToId && upload.uploaderId === actor.id) {
         return;
@@ -1175,6 +1220,9 @@ export class UploadsService {
     blockedReason: UploadRestoreBlockedReason | null;
   }> {
     const { attachedToType, attachedToId, companyId } = row;
+    if (attachedToType === 'rack' && !attachedToId) {
+      return { restorable: false, blockedReason: 'parent_missing' };
+    }
     if (!attachedToType || !attachedToId) {
       return { restorable: true, blockedReason: null };
     }
@@ -1190,6 +1238,10 @@ export class UploadsService {
     };
 
     switch (attachedToType) {
+      case 'rack':
+        return classify(await this.prisma.rack.findFirst({
+          where: { id: attachedToId, companyId }, select: { archivedAt: true },
+        }));
       case 'asset':
         return classify(
           await this.prisma.asset.findFirst({
@@ -1241,7 +1293,7 @@ export class UploadsService {
   ): Promise<UploadRestoreInfo> {
     this.assertRestoreAdmin(actor);
     const row = await this.prisma.upload.findFirst({
-      where: { id: uploadId, companyId },
+      where: { id: uploadId, companyId, ...(!canAccessRacks(actor) ? excludeRackPhotos : {}) },
       select: {
         deletedAt: true,
         attachedToType: true,
@@ -1278,7 +1330,7 @@ export class UploadsService {
   ): Promise<{ storagePath: string }> {
     this.assertRestoreAdmin(actor);
     const row = await this.prisma.upload.findFirst({
-      where: { id: uploadId, companyId },
+      where: { id: uploadId, companyId, ...(!canAccessRacks(actor) ? excludeRackPhotos : {}) },
       select: { storageKey: true },
     });
     if (!row) throw new NotFoundException();
@@ -1312,7 +1364,7 @@ export class UploadsService {
   ): Promise<SerializedUpload> {
     this.assertRestoreAdmin(actor);
     const upload = await this.prisma.upload.findFirst({
-      where: { id: uploadId, companyId },
+      where: { id: uploadId, companyId, ...(!canAccessRacks(actor) ? excludeRackPhotos : {}) },
     });
     if (!upload) throw new NotFoundException();
     if (!upload.deletedAt) {
@@ -1333,6 +1385,12 @@ export class UploadsService {
             ? 'The parent this file was attached to is archived — restore it first.'
             : 'The parent this file was attached to no longer exists.',
       });
+    }
+
+    if (upload.attachedToType === 'rack') {
+      return this.serialize(await writeRackPhoto(
+        this.prisma, this.audit, actor, companyId, { kind: 'restore', photo: upload }, meta,
+      ));
     }
 
     // Conditional clear scoped to a still-deleted row: if the reaper hard-
@@ -1447,9 +1505,11 @@ export class UploadsService {
     },
   ): Promise<{ items: SerializedUpload[]; nextCursor: string | null }> {
     const limit = Math.min(Math.max(opts.limit ?? 60, 1), 200);
+    const rackAccess = canAccessRacks(opts.actor);
     const where = {
       companyId,
       deletedAt: null,
+      ...(!rackAccess ? excludeRackPhotos : {}),
       ...(opts.onlyImages ? { isImage: true } : {}),
       ...(opts.attachedToType ? { attachedToType: opts.attachedToType } : {}),
       ...(opts.attachedToId ? { attachedToId: opts.attachedToId } : {}),
@@ -1526,6 +1586,13 @@ export class UploadsService {
     // before. A staff page can be short when the gallery filter drops rows;
     // every id it can carry is one staff may list.
     if (opts.actor?.role !== 'CLIENT_USER') {
+      if (opts.cursor && !rackAccess) {
+        const cursor = await this.prisma.upload.findFirst({
+          where: { companyId, id: opts.cursor, deletedAt: null, ...excludeRackPhotos },
+          select: { id: true },
+        });
+        if (!cursor) return { items: [], nextCursor: null };
+      }
       const rows = await this.prisma.upload.findMany({
         where,
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
@@ -1730,8 +1797,18 @@ export class UploadsService {
     );
     const assetFieldOk = new Set(visibleAssetFields.map((r) => r.id));
 
+    const rackIds = serialized.flatMap((p) =>
+      p.attachedToType === 'rack' && p.attachedToId ? [p.attachedToId] : [],
+    );
+    const rackOk = new Set(rackIds.length && canAccessRacks(actor)
+      ? (await this.prisma.rack.findMany({
+          where: { companyId, id: { in: rackIds } }, select: { id: true },
+        })).map((rack) => rack.id)
+      : []);
     return serialized.filter((p) => {
       switch (p.attachedToType) {
+        case 'rack':
+          return p.isImage && !!p.attachedToId && rackOk.has(p.attachedToId);
         case 'asset':
           if (actor.role !== 'CLIENT_USER') return true;
           return readableAssetUploads.has(p.id);
@@ -1966,7 +2043,7 @@ export class UploadsService {
   async findManyByIds(companyId: string, ids: string[]): Promise<SerializedUpload[]> {
     if (ids.length === 0) return [];
     const rows = await this.prisma.upload.findMany({
-      where: { id: { in: ids }, companyId, deletedAt: null },
+      where: { id: { in: ids }, companyId, deletedAt: null, ...excludeRackPhotos },
     });
     return rows.map((r) => this.serialize(r));
   }
@@ -1987,7 +2064,7 @@ export class UploadsService {
     if (entries.length === 0) return [];
     const ids = Array.from(new Set(entries.map((e) => e.uploadId)));
     const rows = await this.prisma.upload.findMany({
-      where: { id: { in: ids }, companyId, deletedAt: null },
+      where: { id: { in: ids }, companyId, deletedAt: null, ...excludeRackPhotos },
       select: { id: true, thumbnailKey: true },
     });
     const byId = new Map(rows.map((r) => [r.id, r]));
@@ -2036,6 +2113,15 @@ export class UploadsService {
     attachedToType: UploadAttachmentType | null,
     attachedToId: string | null,
   ): Promise<void> {
+    if (attachedToType === 'rack') {
+      if (!canAccessRacks(actor, true)) throw new NotFoundException();
+      if (!attachedToId) throw new BadRequestException('A rack is required.');
+      const rack = await this.prisma.rack.findFirst({
+        where: { companyId, id: attachedToId, archivedAt: null }, select: { id: true },
+      });
+      if (!rack) throw new NotFoundException();
+      return;
+    }
     if (!attachedToType || !attachedToId) return;
 
     const isClient = actor.role === 'CLIENT_USER';
@@ -2255,6 +2341,14 @@ export class UploadsService {
     },
     actor?: AuthedUser,
   ): Promise<void> {
+    if (upload.attachedToType === 'rack') {
+      if (!canAccessRacks(actor) || !upload.attachedToId) throw new NotFoundException();
+      const rack = await this.prisma.rack.findFirst({
+        where: { companyId, id: upload.attachedToId }, select: { id: true },
+      });
+      if (!rack) throw new NotFoundException();
+      return;
+    }
     if (!actor) return;
 
     const deny = () => {
@@ -2331,6 +2425,7 @@ export class UploadsService {
   }
 
   private serialize(row: {
+    caption?: string | null;
     id: string;
     companyId: string;
     filename: string;
@@ -2349,6 +2444,7 @@ export class UploadsService {
       id: row.id,
       companyId: row.companyId,
       filename: row.filename,
+      ...(row.attachedToType === 'rack' ? { caption: row.caption ?? null } : {}),
       mimeType: row.mimeType,
       sizeBytes: row.sizeBytes,
       sha256: row.sha256,

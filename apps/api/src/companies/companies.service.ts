@@ -1,3 +1,4 @@
+import { excludeRackPhotos } from '../uploads/rack-photos.js';
 import {
   BadRequestException,
   ConflictException,
@@ -396,7 +397,7 @@ export class CompaniesService {
       const logoUploadId = input.logoUploadId;
       const upload = await runInCompanyScope([id], () =>
         this.prisma.upload.findFirst({
-          where: { id: logoUploadId, companyId: id },
+          where: { id: logoUploadId, companyId: id, ...excludeRackPhotos },
           select: { id: true, isImage: true, deletedAt: true },
         }),
       );

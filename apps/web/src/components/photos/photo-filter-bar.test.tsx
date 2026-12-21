@@ -12,6 +12,13 @@ function hrefOf(name: string | RegExp) {
 }
 
 describe('PhotoFilterBar — portal (no audit toggle)', () => {
+  it('shows the rack category only for rack readers', () => {
+    const { rerender } = render(<PhotoFilterBar basePath={PORTAL} count={1} />);
+    expect(screen.queryByRole('link', { name: 'Racks' })).toBeNull();
+    rerender(<PhotoFilterBar basePath={PORTAL} count={1} showRacks />);
+    expect(hrefOf('Racks')).toBe(`${PORTAL}?attachedToType=rack`);
+  });
+
   it('renders no toggle and no includeNonLatest on any link', () => {
     render(
       <PhotoFilterBar
