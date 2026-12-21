@@ -21,9 +21,11 @@ import type { UploadSummary } from '../../../../../lib/server-api/uploads';
 export function PhotoDeleteChip({
   photo,
   state,
+  onDeleted,
 }: {
   photo: UploadSummary;
-  state: 'orphan' | 'archived';
+  state: 'orphan' | 'archived' | 'rack';
+  onDeleted?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -38,17 +40,24 @@ export function PhotoDeleteChip({
 
   const handleConfirm = async () => {
     setBusy(true);
-    const res = await apiFetch(
-      `/companies/${photo.companyId}/photos/${photo.id}`,
-      { method: 'DELETE' },
-    );
-    setBusy(false);
-    if (!res.ok) {
-      toast.push(problemMessage(res.problem) ?? 'Could not delete photo.', 'danger');
+    try {
+      const res = await apiFetch(
+        `/companies/${photo.companyId}/photos/${photo.id}`,
+        { method: 'DELETE' },
+      );
+      if (!res.ok) {
+        toast.push(problemMessage(res.problem) ?? 'Could not delete photo.', 'danger');
+        return;
+      }
+    } catch {
+      toast.push('Unable to reach the server. Refresh and try again.', 'danger');
       return;
+    } finally {
+      setBusy(false);
     }
     setOpen(false);
     toast.push('Photo deleted.', 'default');
+    onDeleted?.();
     startTransition(() => router.refresh());
   };
 
@@ -91,7 +100,7 @@ export function PhotoDeleteChip({
         }
       >
         <p style={{ margin: 0, fontSize: 13, color: 'var(--text)' }}>
-          Permanently remove{' '}
+          {state === 'rack' ? 'Remove' : 'Permanently remove'}{' '}
           <strong style={{ wordBreak: 'break-all' }}>{photo.filename}</strong>?
         </p>
         <p
@@ -102,8 +111,9 @@ export function PhotoDeleteChip({
             lineHeight: 1.5,
           }}
         >
-          This image is {stateCopy}. The upload row will be soft-deleted —
-          the file bytes stay on disk until the storage reaper runs.
+          {state === 'rack'
+            ? 'This removes the photo from the rack and the company Photos page.'
+            : `This image is ${stateCopy}. The upload row will be soft-deleted — the file bytes stay on disk until the storage reaper runs.`}
         </p>
       </Dialog>
     </>

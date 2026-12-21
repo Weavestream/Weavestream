@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { Me } from '../../lib/server-api/auth';
 import type { CompanyListItem } from '../../lib/server-api/companies';
 import type { LayoutSummary } from '@weavestream/shared';
-import { canAccessAdminShell, initialsFromName } from '../../lib/roles';
+import { canAccessAdminShell, canViewRacks, initialsFromName } from '../../lib/roles';
 import { companyShellNav } from '../../lib/company-shell-nav';
 import { LayoutSwatch } from '../ui';
 import { Sidebar, type SidebarSection } from './sidebar';
@@ -215,6 +215,11 @@ export function CompanyShell({
                     : undefined,
               },
             ]
+          : []),
+        // Staff only, in both modes: the portal view is read-only for
+        // contractors and membership-only operators. Never client users.
+        ...(canViewRacks(me.role)
+          ? [{ id: 'racks', label: 'Racks', icon: 'server' as const, href: `${base}/racks` }]
           : []),
         ...(showPasswords
           ? [

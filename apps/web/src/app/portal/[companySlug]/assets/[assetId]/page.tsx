@@ -19,6 +19,9 @@ import { AssetDetailView } from '../../../../../components/assets/asset-detail-v
 import { SidebarActive } from '../../../../../components/shell/sidebar-active';
 import { recentRelative as relative } from '../../../../../lib/relative-time';
 import { getEffectiveTimezone } from '../../../../../lib/date-format';
+import { canViewRacks } from '../../../../../lib/roles';
+import { getRackLocation } from '../../../../../lib/server-api/racks';
+import { PhysicalLocationPanel } from '../../../../admin/companies/[id]/assets/[assetId]/physical-location-panel';
 
 /**
  * Portal asset detail (read-only mirror of the admin page).
@@ -34,6 +37,8 @@ import { getEffectiveTimezone } from '../../../../../lib/date-format';
  * - read-only Attachments panel (download-only for clients).
  * - ASSET_REFERENCE chips link to the portal path
  *   (`/portal/<slug>/assets/<id>`), never the admin one.
+ * - Physical location (rack) only for staff (`canViewRacks`), linking to
+ *   the read-only portal rack view; client users never get the lookup.
  */
 export async function generateMetadata({
   params,
@@ -62,7 +67,11 @@ export default async function PortalAssetDetailPage({
   const me = await requireMe();
   const company = await resolvePortalCompany(me, companySlug);
 
-  const asset = await getAsset(company.id, assetId);
+  // Racks are staff data: client users get no lookup and no panel.
+  const [asset, rackResult] = await Promise.all([
+    getAsset(company.id, assetId),
+    canViewRacks(me.role) ? getRackLocation(company.id, assetId) : null,
+  ]);
   if (!asset) notFound();
 
   const portalBase = `/portal/${companySlug}`;
@@ -120,7 +129,13 @@ export default async function PortalAssetDetailPage({
         >
           <AssetDetailView asset={asset} context={fieldContext} />
 
-          <aside style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <aside style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+            {rackResult && (
+              <PhysicalLocationPanel
+                baseHref={portalBase}
+                location={rackResult.ok ? rackResult.data?.location : undefined}
+              />
+            )}
             <CredentialsPanel
               companyId={company.id}
               assetId={asset.id}

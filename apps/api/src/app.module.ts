@@ -53,6 +53,7 @@ import { ExportsModule } from './exports/exports.module.js';
 import { IntegrationsModule } from './integrations/integrations.module.js';
 import { IpamModule } from './ipam/ipam.module.js';
 import { IpamController } from './ipam/ipam.controller.js';
+import { RacksModule } from './racks/racks.module.js';
 import { UiModule } from './ui/ui.module.js';
 import { CryptoModule } from './crypto/crypto.module.js';
 import { EmailModule } from './email/email.module.js';
@@ -170,6 +171,7 @@ import { httpSerializers } from './common/http-log-serializers.js';
     ExportsModule,
     IntegrationsModule,
     IpamModule,
+    RacksModule,
     EmailModule,
     AiModule,
     ChatModule,

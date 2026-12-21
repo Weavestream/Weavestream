@@ -34,6 +34,7 @@ function upload(over: Partial<Upload> & { id: string }): Upload {
     attachedToType: 'article',
     attachedToId: 'parent-1',
     fileFieldUpload: false,
+    caption: null,
     deletedAt: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     ...over,

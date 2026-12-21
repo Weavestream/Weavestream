@@ -26,6 +26,7 @@ export * from './integration-matching.js';
 export * from './custom-api.js';
 export * from './alert.js';
 export * from './subnet.js';
+export * from './rack.js';
 export * from './ip-rule.js';
 export * from './backup.js';
 export * from './cloudflare.js';

@@ -9,6 +9,8 @@ import { AI_TOOL_SPECS } from '../tool-specs.js';
 import type { AiReadTool, AiToolExecutionContext } from '../tool-registry.js';
 import type { Action } from '../../rbac/permissions.js';
 import { clientReadableUploadSql } from '../../uploads/client-upload-visibility.js';
+import { canAccessRacks } from '../../racks/rack-access.js';
+import { excludeRackPhotos } from '../../uploads/rack-photos.js';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -80,7 +82,9 @@ export class GetCompanySummaryAiTool implements AiReadTool {
       (await allowed('upload.read'))
         ? isClient
           ? this.clientReadableUploadCount(companyId, ctx.actor.id)
-          : this.prisma.upload.count({ where: { companyId, deletedAt: null } })
+          : this.prisma.upload.count({
+              where: { companyId, deletedAt: null, ...(!canAccessRacks(ctx.actor) ? excludeRackPhotos : {}) },
+            })
         : null,
       (await allowed('audit.read'))
         ? this.prisma.auditLog.count({

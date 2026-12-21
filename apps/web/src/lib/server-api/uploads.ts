@@ -11,6 +11,7 @@ export type UploadSummary = {
   companyId: string;
   uploaderId: string | null;
   filename: string;
+  caption?: string | null;
   mimeType: string;
   sizeBytes: number;
   isImage: boolean;

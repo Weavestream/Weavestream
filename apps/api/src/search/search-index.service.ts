@@ -204,13 +204,12 @@ export class SearchIndexService {
    */
   async removeAsset(
     tx: Prisma.TransactionClient | PrismaService,
+    companyId: string,
     assetId: string,
   ): Promise<void> {
-    const client = tx as PrismaService;
-    await client.$executeRaw`
-      DELETE FROM "search_index"
-      WHERE "entity_type" = 'asset' AND "entity_id" = ${assetId}::uuid;
-    `;
+    await tx.searchIndex.deleteMany({
+      where: { companyId, entityType: 'asset', entityId: assetId },
+    });
   }
 
   /**

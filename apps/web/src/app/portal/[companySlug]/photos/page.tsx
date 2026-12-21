@@ -1,4 +1,5 @@
 import { requireMe } from '../../../../lib/server-api/auth';
+import { canViewRacks } from '../../../../lib/roles';
 import { listPhotos } from '../../../../lib/server-api/uploads';
 import { resolvePortalCompany } from '../../../../lib/portal-company';
 import { readPhotoQuery } from '../../../../lib/photo-query';
@@ -52,11 +53,14 @@ export default async function PortalPhotosPage({
         ]}
         leading={<LayoutSwatch icon="image" color="var(--accent)" size={48} />}
         title="Photos"
-        description="Images stored against this workspace's assets and articles."
+        description={canViewRacks(me.role)
+          ? "Images stored against this workspace's assets, articles and racks."
+          : "Images stored against this workspace's assets and articles."}
       />
       <PageBody>
         <Panel noPad>
           <PhotoFilterBar
+            showRacks={canViewRacks(me.role)}
             basePath={basePath}
             attachedToType={attachedToType}
             attachedToId={attachedToId}

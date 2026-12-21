@@ -45,6 +45,15 @@ beforeEach(() => {
 });
 
 describe('uploadFile', () => {
+  it('preserves the rack target and sends the caption on confirm', async () => {
+    apiFetch.mockResolvedValueOnce(ok(INIT)).mockResolvedValueOnce(ok(CONFIRM));
+    const id = 'a0000000-0000-4000-8000-0000000000b9';
+    await uploadFile({ companyId: COMPANY, file: jpgFile(), attachTo: { type: 'rack', id }, rackCaption: 'Front' });
+    const target = { attachedToType: 'rack', attachedToId: id };
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toMatchObject({ ...target, filename: 'rack.jpg' });
+    expect(JSON.parse(apiFetch.mock.calls[1][1].body)).toEqual({ ...target, uploadId: INIT.uploadId, rackCaption: 'Front' });
+  });
+
   it('runs init → PUT → confirm with the signal on every step and no attachedToId', async () => {
     apiFetch.mockResolvedValueOnce(ok(INIT)).mockResolvedValueOnce(ok(CONFIRM));
 

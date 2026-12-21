@@ -176,6 +176,7 @@ export const AUDIT_ACTIONS = {
     update: 'asset.update',
     archive: 'asset.archive',
     restore: 'asset.restore',
+    purge: 'asset.purge',
     // Copy into a company (entityId = the copy; after.sourceAssetId).
     clone: 'asset.clone',
     // CSV export of one layout's list (entityId = the layout; after
@@ -307,6 +308,18 @@ export const AUDIT_ACTIONS = {
     reservationUpdate: 'subnet.reservation.update',
     reservationDelete: 'subnet.reservation.delete',
   },
+  rack: {
+    create: 'rack.create',
+    update: 'rack.update',
+    archive: 'rack.archive',
+    restore: 'rack.restore',
+    placementCreate: 'rack.placement.create',
+    placementUpdate: 'rack.placement.update',
+    placementRemove: 'rack.placement.remove',
+    placementMove: 'rack.placement.move',
+    placementDetach: 'rack.placement.detach',
+    shelfConvert: 'rack.shelf.convert',
+  },
   // Security Center actions. `session.revoke` is written when an
   // admin holding `user.manage` ends another user's session via
   // `DELETE /security/sessions/:id`. The targeted session id lands in
@@ -425,6 +438,7 @@ export const ALL_AUDIT_ACTIONS: string[] = [
   ...Object.values(AUDIT_ACTIONS.article),
   ...Object.values(AUDIT_ACTIONS.integration),
   ...Object.values(AUDIT_ACTIONS.subnet),
+  ...Object.values(AUDIT_ACTIONS.rack),
   ...Object.values(AUDIT_ACTIONS.security),
   ...Object.values(AUDIT_ACTIONS.backup),
   ...Object.values(AUDIT_ACTIONS.upload),

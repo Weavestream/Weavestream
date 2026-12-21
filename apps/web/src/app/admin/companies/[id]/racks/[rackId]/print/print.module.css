@@ -1,0 +1,134 @@
+.document {
+  width: min(100%, 210mm);
+  margin-inline: auto;
+  padding: 16px;
+}
+.actions,
+.stamp {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sheet {
+  margin: 16px auto;
+  padding: 10mm;
+  background: white;
+  color: black;
+  font:
+    10pt/1.3 Arial,
+    sans-serif;
+  --unit: 4.65mm;
+}
+.sheet h1 {
+  margin: 1mm 0;
+  font-size: 15pt;
+  font-weight: 600;
+}
+.sheet h2 {
+  margin: 4mm 0;
+  font-size: 12pt;
+  font-weight: 600;
+}
+.clip {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.headings,
+.grid {
+  display: grid;
+  grid-template-columns: 11mm repeat(2, minmax(0, 1fr));
+  column-gap: 2mm;
+}
+.headings {
+  text-align: center;
+  font-weight: 600;
+  margin: 3mm 0 1mm;
+}
+.grid {
+  grid-auto-rows: var(--unit);
+  position: relative;
+  isolation: isolate;
+}
+.grid::before,
+.grid::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  grid-column: 2;
+  border: 1px solid #666;
+  z-index: -1;
+}
+.grid::after {
+  grid-column: 3;
+}
+.unit,
+.item {
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  font-size: 8.5pt;
+  line-height: 1.15;
+}
+.unit {
+  font-variant-numeric: tabular-nums;
+  padding-right: 1mm;
+  text-align: right;
+  border-bottom: 0.2mm solid #999;
+}
+.item {
+  border: 0.25mm solid black;
+  padding: 0 1.4mm;
+  font-weight: 600;
+}
+.legend {
+  margin-top: 2mm;
+  font-size: 9pt;
+}
+.entry {
+  font-size: 9pt;
+  display: grid;
+  grid-template-columns: 38% minmax(0, 1fr);
+  gap: 3mm;
+  border-top: 1px solid #888;
+  padding: 1.5mm 0;
+  overflow-wrap: anywhere;
+  break-inside: avoid;
+}
+@media screen and (max-width: 640px) {
+  .document,
+  .sheet {
+    padding: 8px;
+  }
+  .headings,
+  .grid {
+    column-gap: 1mm;
+  }
+}
+@media print {
+  :global(body):has(.document),
+  :global(body) *:has(.document) {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+  }
+  :global(body):has(.document) > :not(:has(.document), .document),
+  :global(body) *:has(.document) > :not(:has(.document), .document),
+  .actions {
+    display: none !important;
+  }
+  .document,
+  .sheet {
+    padding: 0;
+    margin: 0;
+    width: 100%;
+  }
+  .sheet + .sheet {
+    break-before: page;
+  }
+}

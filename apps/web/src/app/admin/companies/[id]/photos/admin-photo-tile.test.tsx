@@ -21,6 +21,18 @@ function renderTile(photo: Parameters<typeof makePhoto>[0]) {
 }
 
 describe('AdminPhotoTile', () => {
+  it('links rack photos to their source and related photos', () => {
+    renderTile({ attachedToType: 'rack', attachedToId: 'rack-id', caption: 'U10 rear' });
+    expect(screen.getByText('Rack')).toBeVisible();
+    expect(screen.getByText('U10 rear')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Open source rack' })).toHaveAttribute(
+      'href', '/admin/companies/c1/racks/rack-id',
+    );
+    expect(screen.getByRole('link', { name: /View all photos/ })).toHaveAttribute(
+      'href', '/admin/companies/c1/photos?attachedToType=rack&attachedToId=rack-id',
+    );
+  });
+
   it.each(['asset', 'asset_field'])(
     'links a %s upload to its asset and to related photos',
     (type) => {

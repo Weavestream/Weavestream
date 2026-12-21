@@ -80,6 +80,7 @@ const U = {
   embeddedInJson: id('e01a'),
   inBothFields: id('e01b'),
   formerFieldFile: id('e01c'),
+  rack: id('e01d'),
 };
 /** A company 2 file; never in the client's scope, nor in a company 1 pinned search. */
 const OTHER_CO_UPLOAD = id('e0f0');
@@ -277,12 +278,27 @@ describeIfDb('search: client upload visibility (DB integration)', () => {
       attachedToId: ASSET,
       ...over,
     });
+    const rack = await prisma.rack.create({
+      data: { companyId: CO, name: 'Cabinet', height: 12 },
+    });
     await prisma.upload.createMany({
       data: [
+        file(U.rack, 'cabinet photo', {
+          attachedToType: 'rack',
+          attachedToId: rack.id,
+          isImage: true,
+          mimeType: 'image/png',
+          filename: `${WORD} rack.png`,
+        }),
         file(U.inVisibleField, 'in visible field'),
         file(U.inHiddenField, 'in hidden field'),
         file(U.inHiddenFieldUpperCase, 'in hidden field, upper case'),
-        file(U.panel, 'panel attachment'),
+        file(U.panel, 'panel attachment', {
+          isImage: true,
+          mimeType: 'image/png',
+          filename: `${WORD} panel.png`,
+          createdAt: new Date('2024-01-01T00:00:00Z'),
+        }),
         file(U.visibleArticle, 'visible article', { attachedToType: 'article', attachedToId: ART_VISIBLE }),
         file(U.hiddenArticle, 'hidden article', { attachedToType: 'article', attachedToId: ART_HIDDEN }),
         file(U.embeddedUnlinkedArticle, 'embedded unlinked', { attachedToType: 'article', attachedToId: null }),
@@ -346,6 +362,25 @@ describeIfDb('search: client upload visibility (DB integration)', () => {
 
   it('a file in a visible and a hidden field is shown', async () => {
     expect(await ids(CLIENT)).toContain(U.inBothFields);
+  });
+
+  it('keeps rack photos out of client and programmatic search and gallery results', async () => {
+    for (const user of [
+      CLIENT,
+      { ...OPERATOR, apiKeyId: id('a010') },
+      { ...OPERATOR, mcpConnectionId: id('a011') },
+    ]) {
+      expect(await ids(user)).not.toContain(U.rack);
+      await expect(uploads.get(CO, U.rack, user)).rejects.toThrow(NotFoundException);
+      const page = await uploads.listPhotos(CO, { actor: user });
+      expect(page.items.map((p) => p.id)).toEqual([U.panel]);
+      expect(await uploads.listPhotos(CO, { actor: user, cursor: U.rack })).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+    }
+    const photos = await uploads.listPhotos(CO, { actor: OPERATOR, attachedToType: 'rack' });
+    expect(photos.items.map((p) => p.id)).toEqual([U.rack]);
   });
 
   it('hidden article, hidden password and restricted hidden password files are hidden', async () => {

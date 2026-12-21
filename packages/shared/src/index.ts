@@ -42,4 +42,5 @@ export * from './strip-trailing-slashes.js';
 export * from './problem.js';
 export * from './file-format.js';
 export * from './image-limits.js';
+export * from './rack-geometry.js';
 export type { TenantContext } from './tenant-context.js';

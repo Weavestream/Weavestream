@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -33,6 +34,7 @@ type Props = {
   currentAssetId?: string;
   /** Target layout, sourced from the field's `options.targetLayoutId`. */
   targetLayoutId: string | null;
+  allLayouts?: boolean;
   multiple: boolean;
   /** String id (single mode) or string[] (multiple mode). null / "" = unset. */
   value: unknown;
@@ -54,12 +56,14 @@ export function AssetReferencePicker({
   companyId,
   currentAssetId,
   targetLayoutId,
+  allLayouts = false,
   multiple,
   value,
   onChange,
   disabled,
   controlStyle,
 }: Props) {
+  const listId = useId();
   const selectedIds = useMemo<string[]>(() => {
     // Asset-reference values always round-trip through the API as an
     // array, even for single-target fields (see AssetReferenceStrategy
@@ -81,7 +85,10 @@ export function AssetReferencePicker({
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<AssetRow[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [failedLabels, setFailedLabels] = useState<string[]>([]);
   const [cache, setCache] = useState<Map<string, AssetRow>>(() => new Map());
+  const missingLabel = selectedIds.some((id) => failedLabels.includes(id) && !cache.has(id));
   const [activeIndex, setActiveIndex] = useState(0);
   const [popoverRect, setPopoverRect] = useState<
     { left: number; top: number; width: number } | null
@@ -91,38 +98,51 @@ export function AssetReferencePicker({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
+  function beginSearch(value: string) {
+    setOpen(true);
+    setQuery(value);
+    setLoading(true);
+    setFailed(false);
+    setItems([]);
+  }
+
   // Fetch candidates when the picker opens or the query changes. Debounced
   // so every keystroke in the search box doesn't fan out a request.
   useEffect(() => {
-    if (!open || !targetLayoutId) return;
+    if (!open || (!targetLayoutId && !allLayouts)) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
-      setLoading(true);
-      const params = new URLSearchParams({
-        layout: targetLayoutId,
-        limit: String(PAGE_LIMIT),
-      });
-      if (query.trim()) params.set('q', query.trim());
-      const res = await apiFetch<{ items: AssetSummary[] }>(
-        `/companies/${companyId}/assets?${params.toString()}`,
-      );
-      if (cancelled) return;
-      const raw = (res.data?.items ?? []) as AssetRow[];
-      const filtered = raw.filter((a) => a.id !== currentAssetId);
-      setItems(filtered);
-      setCache((cur) => {
-        const next = new Map(cur);
-        for (const a of filtered) next.set(a.id, a);
-        return next;
-      });
-      setActiveIndex(0);
-      setLoading(false);
+      try {
+        const params = new URLSearchParams({ limit: String(PAGE_LIMIT) });
+        if (targetLayoutId) params.set('layout', targetLayoutId);
+        if (query.trim()) params.set('q', query.trim());
+        const res = await apiFetch<{ items: AssetSummary[] }>(
+          `/companies/${companyId}/assets?${params.toString()}`,
+        );
+        if (cancelled) return;
+        if (!res.ok || !res.data) {
+          setFailed(true);
+          return;
+        }
+        const filtered = res.data.items.filter((a) => a.id !== currentAssetId);
+        setItems(filtered);
+        setCache((cur) => {
+          const next = new Map(cur);
+          for (const a of filtered) next.set(a.id, a);
+          return next;
+        });
+        setActiveIndex(0);
+      } catch {
+        if (!cancelled) setFailed(true);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
     }, DEBOUNCE_MS);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, query, targetLayoutId, companyId, currentAssetId]);
+  }, [open, query, targetLayoutId, allLayouts, companyId, currentAssetId]);
 
   // Backfill the label cache for any already-selected ids that haven't
   // been seen in a search result yet (common after page load in edit
@@ -133,15 +153,21 @@ export function AssetReferencePicker({
     if (missing.length === 0) return;
     let cancelled = false;
     (async () => {
-      const loaded = await Promise.all(
+      const loaded = await Promise.allSettled(
         missing.map((id) =>
           apiFetch<AssetSummary>(`/companies/${companyId}/assets/${id}`),
         ),
       );
       if (cancelled) return;
+      setFailedLabels(missing.filter((_, index) => {
+        const result = loaded[index];
+        return result?.status !== 'fulfilled' || !result.value.data;
+      }));
       setCache((cur) => {
         const next = new Map(cur);
-        for (const r of loaded) if (r.data) next.set(r.data.id, r.data);
+        for (const r of loaded) {
+          if (r.status === 'fulfilled' && r.value.data) next.set(r.value.data.id, r.value.data);
+        }
         return next;
       });
     })();
@@ -159,10 +185,12 @@ export function AssetReferencePicker({
     if (!open || !anchorRef.current) return;
     const measure = () => {
       const rect = anchorRef.current!.getBoundingClientRect();
+      const width = Math.min(Math.max(rect.width, 280), window.innerWidth - 16);
+      const above = rect.top > window.innerHeight - rect.bottom && window.innerHeight - rect.bottom < 300;
       setPopoverRect({
-        left: rect.left,
-        top: rect.bottom + 4,
-        width: Math.max(rect.width, 280),
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+        top: above ? Math.max(8, rect.top - 364) : rect.bottom + 4,
+        width,
       });
     };
     measure();
@@ -229,13 +257,25 @@ export function AssetReferencePicker({
 
   const onAnchorKey = (e: React.KeyboardEvent) => {
     if (disabled) return;
+    if (open && e.key === 'Escape') {
+      e.stopPropagation();
+      setOpen(false);
+      return;
+    }
     if (!open && (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown')) {
       e.preventDefault();
-      setOpen(true);
+      beginSearch(query);
     }
   };
 
   const onPopoverKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      setOpen(false);
+      anchorRef.current?.focus();
+      return;
+    }
+    if (e.key === 'Enter') e.preventDefault();
     if (items.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -251,7 +291,7 @@ export function AssetReferencePicker({
   };
 
   // ── empty-state: field isn't configured yet ────────────────────
-  if (!targetLayoutId) {
+  if (!targetLayoutId && !allLayouts) {
     return (
       <div
         style={{
@@ -275,9 +315,16 @@ export function AssetReferencePicker({
       <div
         ref={anchorRef}
         role="combobox"
+        aria-label={multiple ? 'Choose assets' : 'Choose asset'}
+        aria-controls={open ? listId : undefined}
         tabIndex={disabled ? -1 : 0}
         aria-disabled={disabled || undefined}
-        onClick={() => !disabled && setOpen((v) => !v)}
+        onClick={() => {
+          if (!disabled) {
+            if (open) setOpen(false);
+            else beginSearch(query);
+          }
+        }}
         onKeyDown={onAnchorKey}
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -341,10 +388,12 @@ export function AssetReferencePicker({
         />
       </div>
 
+      {missingLabel && <span role="alert" style={{ color: 'var(--danger)' }}>Could not load the selected asset.</span>}
       {open && popoverRect && typeof document !== 'undefined'
         ? createPortal(
             <div
               ref={popoverRef}
+              id={listId}
               role="listbox"
               onKeyDown={onPopoverKey}
               tabIndex={-1}
@@ -376,8 +425,9 @@ export function AssetReferencePicker({
                 <Icon.search size={12} style={{ color: 'var(--dim)' }} />
                 <input
                   ref={searchRef}
+                  aria-label="Search assets by name or field"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => beginSearch(e.target.value)}
                   placeholder="Search assets by name or field"
                   style={{
                     flex: 1,
@@ -408,7 +458,8 @@ export function AssetReferencePicker({
                   padding: 4,
                 }}
               >
-                {!loading && items.length === 0 && (
+                {failed && <div role="alert" style={{ padding: 10, color: 'var(--danger)' }}>Asset search failed. Try again.</div>}
+                {!loading && !failed && items.length === 0 && (
                   <div
                     style={{
                       padding: '10px 12px',
@@ -418,7 +469,7 @@ export function AssetReferencePicker({
                   >
                     {query.trim()
                       ? 'No assets match that search.'
-                      : 'No assets of this type exist yet.'}
+                      : allLayouts ? 'No active assets yet.' : 'No assets of this type exist yet.'}
                   </div>
                 )}
                 {items.map((row, i) => {
@@ -427,6 +478,7 @@ export function AssetReferencePicker({
                   return (
                     <button
                       key={row.id}
+                      title={`${row.name} · ${row.layoutName}`}
                       type="button"
                       role="option"
                       aria-selected={isSelected}
@@ -492,6 +544,10 @@ export function AssetReferencePicker({
                           fontFamily: 'var(--font-mono)',
                           fontSize: 10.5,
                           color: 'var(--dim)',
+                          maxWidth: '40%',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
                         }}
                       >
                         {row.layoutName}

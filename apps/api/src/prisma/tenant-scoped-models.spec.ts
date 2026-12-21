@@ -226,6 +226,8 @@ describe('TENANT_SCOPED_MODELS (Phase 3+4 registry)', () => {
     'Asset',
     'AssetFieldValue',
     'AssetVersion',
+    'Rack',
+    'RackPlacement',
     'Relation',
     'Article',
     'Folder',
@@ -283,7 +285,7 @@ describe('TENANT_SCOPED_MODELS (Phase 3+4 registry)', () => {
     ).toThrow(TenantScopeViolationError);
   });
 
-  it.each(['Article', 'Folder', 'Upload', 'MonitoredDomain', 'DomainCheck'])(
+  it.each(['Article', 'Folder', 'Upload', 'MonitoredDomain', 'DomainCheck', 'Rack', 'RackPlacement'])(
     'requires a companyId filter for %s (no global carve-out)',
     (model) => {
       expect(() =>
