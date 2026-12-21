@@ -13,10 +13,12 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-20
+
 ### Added
 
 - In **[Racks](/features/racks/)**, staff can document front and rear equipment, link assets, share shelves and reserve individual positions. Find available space for a new device, open its rack from **Physical location** on the asset page, or print a dated elevation for a site visit. Purging a linked asset leaves its position for review and can retain its name as a rack label, unless that name was scrubbed from the asset's history. Restoring a rack whose assets are now mounted elsewhere asks you to confirm converting those links to labels. Contractors and operators who work in the portal get a read-only **Racks** page there.
-- Add photos with optional captions to a rack. The same images appear under **Photos → Racks** for the company. Select a thumbnail in either view to open the original in a new tab.
+- Add photos with optional captions to a rack. The same images appear under **Photos → Racks** for the company. Select a thumbnail in either view to open the original in a new tab. If you select a HEIC or HEIF file, Weavestream asks you to save it as JPEG or PNG before uploading.
 
 ### Changed
 
