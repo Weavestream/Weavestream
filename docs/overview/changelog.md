@@ -13,6 +13,14 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- **The Cloudflare domain sync now archives expired domains that are gone.** When Cloudflare drops the registration of a domain that had expired, the domain is archived, even if its DNS zone is still on the account. You can restore it. Domains transferred away while active are still only flagged.
+
+### Fixed
+
+- An expired domain at Cloudflare Registrar no longer shows as **OK** because the registry added a year to its public WHOIS date. Domain checks use Cloudflare's expiry date, and a renewal triggers a new check right away.
+
 ## [1.19.0] - 2026-12-20
 
 ### Added

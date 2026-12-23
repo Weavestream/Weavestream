@@ -309,7 +309,7 @@ export async function runDomainCheck(
   // DNS's MX answer before we can dispatch the email check (auto-skip
   // depends on it), and we need WHOIS's `secureDns` before the
   // DNSSEC fallback knows whether RDAP gave us authoritative data.
-  const [whois, dns, tlsRaw] = await Promise.all([
+  const [publicWhois, dns, tlsRaw] = await Promise.all([
     opts.checkWhois
       ? runWhoisWithFallback(ports, opts.hostname, opts.timeoutMs, rdapCacheMs)
       : Promise.resolve(SKIP_WHOIS),
@@ -323,6 +323,14 @@ export async function runDomainCheck(
         })
       : Promise.resolve(SKIP_TLS),
   ]);
+  const whois: SubCheckResult<WhoisSubResult> =
+    opts.registrarExpiresAt && publicWhois.data
+      ? {
+          status: 'OK',
+          data: { ...publicWhois.data, expiresAt: opts.registrarExpiresAt },
+          error: null,
+        }
+      : publicWhois;
 
   // A parked domain: DNS answered, but the name has no web address. The
   // TLS/HTTP probes have nothing to talk to, so their failures are not

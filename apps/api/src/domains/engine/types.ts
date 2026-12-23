@@ -130,6 +130,12 @@ export interface EngineRunOptions {
    * Empty / undefined → defaults only.
    */
   dkimSelectorOverride?: string[];
+  /**
+   * Expiry reported by the registrar itself (Cloudflare Registrar sync).
+   * Used in place of the public WHOIS date: a registry adds a year on its own
+   * the day a registration lapses, so WHOIS reads as renewed for weeks.
+   */
+  registrarExpiresAt?: Date | null;
 }
 
 export interface SubCheckResult<T> {

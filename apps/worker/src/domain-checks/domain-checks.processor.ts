@@ -172,6 +172,8 @@ export class DomainChecksWorker implements OnModuleDestroy {
       dkimSelectorOverride: parseDkimSelectorOverride(
         domain.dkimSelectorOverride,
       ),
+      // Not once the domain has left the account: the stored date is then stale.
+      registrarExpiresAt: domain.registrarMissingSince ? null : domain.registrarExpiresAt,
     });
     const status = deriveDomainStatus(result, domain.alertThresholdDays);
 

@@ -118,6 +118,31 @@ beforeEach(() => {
   __resetRdapCacheForTests();
 });
 
+describe('runDomainCheck: registrar expiry', () => {
+  const rdapBody = { events: [{ eventAction: 'expiration', eventDate: '2027-01-01T00:00:00Z' }] };
+  const run = (registrarExpiresAt: Date | null, checkWhois = true) =>
+    runDomainCheck(makePorts({ rdapBody }), {
+      hostname: 'example.com',
+      checkWhois,
+      checkDns: false,
+      checkTls: false,
+      timeoutMs: 1000,
+      registrarExpiresAt,
+    });
+
+  it('reports a lapsed domain as expired although the registry already added a year', async () => {
+    const lapsed = new Date('2025-12-01T00:00:00Z');
+    const res = await run(lapsed);
+    expect(res.whois.data?.expiresAt).toEqual(lapsed);
+    expect(deriveDomainStatus(res, 30)).toBe('EXPIRED');
+  });
+
+  it('uses public WHOIS without a registrar date, and respects a disabled WHOIS check', async () => {
+    expect(deriveDomainStatus(await run(null), 30)).toBe('OK');
+    expect((await run(new Date('2025-12-01T00:00:00Z'), false)).whois.status).toBe('SKIP');
+  });
+});
+
 describe('runDomainCheck — WHOIS (RDAP first)', () => {
   it('returns OK when RDAP yields an expiry date', async () => {
     const ports = makePorts({

@@ -16,6 +16,12 @@ function row(p: Partial<MonitoredDomain>): MonitoredDomain {
     integrationId: null,
     archivedAt: null,
     registrarMissingSince: null,
+    registrarExpiresAt: null,
+    registrarStatuses: [],
+    workspaceRole: null,
+    workspaceMissingSince: null,
+    microsoftDefault: null,
+    microsoftMissingSince: null,
     ...p,
   } as MonitoredDomain;
 }
@@ -303,7 +309,7 @@ describe('CloudflareRegistrarSyncService.sync', () => {
 
     const res = await svc.sync(INT, 'u-1');
 
-    expect(res).toEqual({ enabled: true, created: 1, updated: 1, adopted: 1, missing: 0, skipped: 0 });
+    expect(res).toEqual({ enabled: true, created: 1, updated: 1, adopted: 1, missing: 0, skipped: 0, archived: 0 });
     expect(moved.companyId).toBe('co-client');
     expect(manual).toMatchObject({ source: 'CLOUDFLARE', integrationId: INT, registrarAutoRenew: true });
     const created = rows.find((r) => r.hostname === 'new.example.org');
@@ -311,7 +317,13 @@ describe('CloudflareRegistrarSyncService.sync', () => {
   });
 
   it('queues a first check for each newly created domain, and only those', async () => {
-    const existing = row({ id: 'old', hostname: 'old.com', source: 'CLOUDFLARE', integrationId: INT });
+    const existing = row({
+      id: 'old',
+      hostname: 'old.com',
+      source: 'CLOUDFLARE',
+      integrationId: INT,
+      registrarExpiresAt: new Date('2027-01-01'),
+    });
     const { svc, rows, enqueueDomainCheck } = harness({ rows: [existing], cfDomains: [cf('old.com'), cf('new.com')] });
     await svc.sync(INT, 'u-1');
     const created = rows.find((r) => r.hostname === 'new.com')!;
@@ -331,6 +343,80 @@ describe('CloudflareRegistrarSyncService.sync', () => {
     // A later sweep must not move the date forward.
     await expect(svc.sync(INT, null)).resolves.toMatchObject({ missing: 0 });
     expect(gone.registrarMissingSince).toBe(stamped);
+  });
+
+  it('checks a renewed domain at once instead of leaving it Expired until the nightly sweep', async () => {
+    const renewed = row({
+      id: 'renewed',
+      hostname: 'renewed.com',
+      source: 'CLOUDFLARE',
+      integrationId: INT,
+      registrarExpiresAt: new Date('2026-01-01'),
+      registrarStatuses: ['expired'],
+    });
+    const { svc, enqueueDomainCheck } = harness({
+      rows: [renewed],
+      cfDomains: [cf('renewed.com', { registryStatuses: ['active'] })],
+    });
+    await svc.sync(INT, null);
+    expect(enqueueDomainCheck).toHaveBeenCalledWith({ kind: 'single', domainId: 'renewed', actorId: null });
+
+    enqueueDomainCheck.mockClear();
+    await svc.sync(INT, null);
+    expect(enqueueDomainCheck).not.toHaveBeenCalled();
+  });
+
+  describe('a registration Cloudflare no longer has', () => {
+    const synced = (p: Partial<MonitoredDomain>) =>
+      row({ hostname: 'old.com', source: 'CLOUDFLARE', integrationId: INT, registrarExpiresAt: new Date('2026-01-01'), ...p });
+    const zoneOnly = cf('old.com', {
+      cloudflareRegistration: false,
+      registrar: null,
+      expiresAt: null,
+      registryStatuses: [],
+    });
+
+    it.each([
+      ['its DNS zone is still there', [zoneOnly]],
+      ['the zone is gone too', []],
+    ])('archives a lapsed domain when %s, and audits it on its company', async (_name, cfDomains) => {
+      const lapsed = synced({ id: 'lapsed', companyId: 'co-client', registrarStatuses: ['expired'] });
+      const { svc, audit } = harness({ rows: [lapsed], cfDomains });
+      await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1, missing: 0, updated: 0 });
+      expect(lapsed.archivedAt).toBeInstanceOf(Date);
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'domain.archive', entityId: 'lapsed', companyId: 'co-client' }),
+      );
+
+      // Restored by hand: the next sweep must not archive it again.
+      lapsed.archivedAt = null;
+      await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0 });
+      expect(lapsed.archivedAt).toBeNull();
+    });
+
+    it('keeps an expired domain that is still registered', async () => {
+      const expired = synced({ registrarStatuses: ['expired'] });
+      const { svc } = harness({ rows: [expired], cfDomains: [cf('old.com', { registryStatuses: ['expired'] })] });
+      await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, updated: 1 });
+      expect(expired.archivedAt).toBeNull();
+    });
+
+    it('keeps a domain that was active, since it was transferred rather than lost', async () => {
+      const moved = synced({ registrarStatuses: ['active'] });
+      const { svc } = harness({ rows: [moved], cfDomains: [zoneOnly] });
+      await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, updated: 1 });
+      expect(moved.archivedAt).toBeNull();
+    });
+
+    it.each([
+      ['Google Workspace', { workspaceRole: 'PRIMARY' as const }],
+      ['Microsoft 365', { microsoftDefault: false }],
+    ])('keeps a lapsed domain %s still lists', async (_name, feed) => {
+      const kept = synced({ registrarStatuses: ['expired'], ...feed });
+      const { svc } = harness({ rows: [kept], cfDomains: [] });
+      await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 1 });
+      expect(kept.archivedAt).toBeNull();
+    });
   });
 
   it('clears the missing stamp when the domain comes back', async () => {

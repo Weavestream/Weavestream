@@ -319,6 +319,8 @@ export const cloudflareDomainSyncResultSchema = z.object({
   missing: z.number().int().nonnegative(),
   /** Domains left alone: archived, another company's manual row, another integration's. */
   skipped: z.number().int().nonnegative().default(0),
+  /** Domains archived because their lapsed registration is gone. Older runs predate it. */
+  archived: z.number().int().nonnegative().default(0),
 });
 export type CloudflareDomainSyncResult = z.infer<typeof cloudflareDomainSyncResultSchema>;
 
