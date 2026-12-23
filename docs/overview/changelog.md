@@ -17,6 +17,11 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 - An expired domain at Cloudflare Registrar no longer shows as **OK** because the registry added a year to its public WHOIS date. Domain checks use Cloudflare's expiry date and status, also when the WHOIS lookup fails, and a renewal triggers a new check right away. The domain stays listed as **Expired** after Cloudflare drops the registration, until you archive it. ([#186](https://github.com/Weavestream/Weavestream/issues/186))
 
+### Security
+
+- **Dependency updates clear 4 new advisories.** None could be exploited through Weavestream. `es-toolkit` 1.54.0 (used by Mermaid diagrams) fixes [GHSA-mc5p-3gj7-h877](https://github.com/advisories/GHSA-mc5p-3gj7-h877), `hono` 4.13.27 (used by the MCP SDK) fixes [GHSA-fchq-xxfc-3c5m](https://github.com/advisories/GHSA-fchq-xxfc-3c5m), and `parse5` 8.1.1 (used only in tests) fixes [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84). `koa` moves to 3.3.1, outside the range listed for [GHSA-hmmp-q352-cg4j](https://github.com/advisories/GHSA-hmmp-q352-cg4j). Weavestream already ignores the `Host` header that issue depends on.
+- Updated React, NestJS, Tiptap, BullMQ, Helmet and the API logger to their current releases.
+
 ## [1.19.0] - 2026-12-20
 
 ### Added

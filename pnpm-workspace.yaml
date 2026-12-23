@@ -68,7 +68,7 @@ overrides:
   # "cannot be named without a reference to .pnpm/@types+react@..."
   # during `next build`. Forcing one copy is the only fix that holds as
   # both apps' ranges drift; bump both together.
-  "@types/react": 19.3.0
+  "@types/react": 19.3.4
   "@types/react-dom": 19.3.0
   # CodeMirror extensions, view plugins and syntax trees rely on object
   # identity. Keep one copy of each core package across the React wrapper,
@@ -113,8 +113,10 @@ overrides:
   # GHSA-4m76-xfj5-7975, GHSA-h7mg-cq63-vhpq, GHSA-46wx-v44x-9hh2,
   # GHSA-4h7h-rv7c-7m2v (moderate) and GHSA-3gg2-335m-rxc6 (low): mount,
   # router, csrf, form validator and css helper bypasses (fixed in
-  # 4.13.16). Via the MCP SDK (^4.11.4) and @hono/node-server (peer ^4).
-  hono: 4.13.23
+  # 4.13.16). GHSA-fchq-xxfc-3c5m (low): AWS Lambda adapter Host header
+  # path confusion (fixed in 4.13.26). Via the MCP SDK (^4.11.4) and
+  # @hono/node-server (peer ^4).
+  hono: 4.13.27
   # GHSA-jpvv-r467-5p4w (backslash read as a path separator) and
   # GHSA-qv5m-9pm6-hqp3 (ECONNRESET during a WebSocket upgrade crashes the
   # process), both moderate, fixed in 2.1.6. Via the MCP SDK (^2.0.5).
@@ -128,6 +130,25 @@ overrides:
   # throws on hostile array elements, fixed in 6.16.1. Via express 5
   # (^6.14.0) under Nest and the MCP SDK.
   qs: 6.16.2
+  # 2026-12-22 transitive advisories.
+  # GHSA-mc5p-3gj7-h877 (high): `template` in es-toolkit/compat compiles
+  # caller options into source, fixed in 1.53.1. Scope limiter: mermaid
+  # declares ^1.45.1. Drop once the lockfile resolves >=1.53.1 on its own.
+  es-toolkit: 1.54.0
+  # GHSA-hmmp-q352-cg4j (low): a Host header with URL delimiters passes a
+  # `hostname` allowlist. The advisory lists <=3.3.0, but 3.3.1 has the same
+  # `hostname` code, so this pin is not a fix. Not reachable here:
+  # `pinPublicOrigin` in apps/api/src/mcp-oauth sets the forwarded host from
+  # APP_URL before each provider call. 3.3.1 does fix GHSA-xg89-7mxm-hc49
+  # (denial of service on HEAD). Scope limiter: oidc-provider declares
+  # ^3.2.1. Drop once the lockfile resolves >=3.3.1 on its own.
+  koa: 3.3.1
+  # GHSA-wp8c-jm64-5g84 (high): 2 low surrogates in a row throw a
+  # RangeError, fixed in 8.1.1. Tests only, via jsdom. Out-of-range force:
+  # jsdom 26 and @types/jsdom 21 declare ^7, and no 7.x carries the fix.
+  # 8.x ships ES modules only, which Node 24 can `require`. Drop once
+  # jest-environment-jsdom moves to a jsdom that declares parse5 ^8.1.1.
+  parse5: 8.1.1
   # Security advisories in handlebars 4.7.9, fixed in 4.7.10. Scope
   # limiter: ts-jest 29.4.14 declares handlebars
   # ^4.7.9, so the range admits the fix, but `pnpm update handlebars -r`
