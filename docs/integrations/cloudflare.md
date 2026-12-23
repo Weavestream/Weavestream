@@ -105,7 +105,9 @@ Keep **Domains** in step with every domain on the Cloudflare account: Cloudflare
 
 Weavestream reads Cloudflare's [Registrar registrations API](https://developers.cloudflare.com/api/resources/registrar/subresources/registrations/methods/list/). The older `/registrar/domains` endpoints reached end of life on September 27, 2026 and are not used. The registrations API only knows domains that Cloudflare Registrar holds, so a zone whose registration is at another registrar shows no registrar facts; the domain's WHOIS check still reports its expiry.
 
-For a domain Cloudflare Registrar holds, the domain check uses Cloudflare's expiry date instead of public WHOIS. When a registration lapses, many registries add a year on their own and take it back later, so WHOIS can read as renewed for weeks when nobody paid. A changed expiry date queues a check at once, so a renewed domain does not stay **Expired** until the nightly run.
+For a domain Cloudflare Registrar holds, Cloudflare is the source of truth for the expiry, not public WHOIS. When a registration lapses, many registries add a year on their own and take it back later, so WHOIS can read as renewed for weeks when nobody paid. The domain check uses Cloudflare's date even when the WHOIS lookup fails, and shows **Expired** when Cloudflare reports `expired`, `redemption_period` or `pending_delete`. A changed expiry date or lapse queues a check at once, so a renewed domain does not stay **Expired** until the nightly run.
+
+Pausing the integration does not change this. WHOIS supplies the expiry only when Cloudflare has none (the domain is registered elsewhere), when a domain leaves the account while its registration is active, or when the integration is deleted.
 
 Weavestream owns everything else on the row: the company it belongs to, the monitoring toggles and client visibility. The sync only rewrites the registrar fields above.
 
@@ -121,8 +123,8 @@ Weavestream owns everything else on the row: the company it belongs to, the moni
 - **New domains** (e.g. a domain you just bought) are created in the configured company.
 - **Moved domains**: if you move a synced domain to a client company, it stays there; later syncs update it in place.
 - **Existing manual entries** with the same hostname **in the configured company** are taken over (they turn into synced rows). Manual entries in other companies are left alone and the domain is skipped rather than duplicated.
-- **Expired domains are archived once they are gone.** An expired domain stays listed as **Expired** while Cloudflare still holds the registration, because you may be able to renew it. When Cloudflare drops the registration, the domain is archived, even if its DNS zone is still on the account. The audit log records it, and you can restore it. A domain that Google Workspace or Microsoft 365 still lists is not archived.
-- **Nothing is deleted.** A domain that leaves the account while its registration is active (transferred out, moved to another Cloudflare account) is flagged *not on account since …* and keeps its history; archive it yourself when you are done with it.
+- **Nothing is deleted or archived.** A domain that leaves the account (transferred out, expired, moved to another Cloudflare account) is flagged *not on account since …* and keeps its history; archive it yourself when you are done with it.
+- **Expired domains stay listed as Expired**, also after Cloudflare drops the registration and whether or not the DNS zone is still on the account. If you registered the domain again somewhere else, archive the synced entry and add the domain by hand to go back to WHOIS.
 - **Archiving is respected.** An archived synced domain is not updated or recreated, even while it is still on the Cloudflare account.
 - **Recreating the integration** for the same Cloudflare account reclaims the domains the old one synced.
 - A synced domain's hostname cannot be edited, because the sync matches on it.

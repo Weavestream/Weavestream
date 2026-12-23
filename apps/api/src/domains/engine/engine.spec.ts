@@ -4,7 +4,7 @@ import {
   runDomainCheck,
 } from './engine.js';
 import { __resetRdapCacheForTests } from './rdap.js';
-import type { EnginePorts } from './types.js';
+import type { EnginePorts, RegistrarExpiry } from './types.js';
 
 /**
  * Phase 8 — DomainCheckEngine unit tests.
@@ -119,27 +119,49 @@ beforeEach(() => {
 });
 
 describe('runDomainCheck: registrar expiry', () => {
-  const rdapBody = { events: [{ eventAction: 'expiration', eventDate: '2027-01-01T00:00:00Z' }] };
-  const run = (registrarExpiresAt: Date | null, checkWhois = true) =>
-    runDomainCheck(makePorts({ rdapBody }), {
+  const LAPSED = new Date('2025-12-01T00:00:00Z');
+  const renewedByRegistry = {
+    events: [{ eventAction: 'expiration', eventDate: '2027-01-01T00:00:00Z' }],
+  };
+  const run = (registrar: RegistrarExpiry | null, stub: StubOptions = {}, checkWhois = true) =>
+    runDomainCheck(makePorts({ rdapBody: renewedByRegistry, ...stub }), {
       hostname: 'example.com',
       checkWhois,
       checkDns: false,
       checkTls: false,
       timeoutMs: 1000,
-      registrarExpiresAt,
+      registrar,
     });
 
   it('reports a lapsed domain as expired although the registry already added a year', async () => {
-    const lapsed = new Date('2025-12-01T00:00:00Z');
-    const res = await run(lapsed);
-    expect(res.whois.data?.expiresAt).toEqual(lapsed);
+    const res = await run({ expiresAt: LAPSED, lapsed: true });
+    expect(res.whois.data?.expiresAt).toEqual(LAPSED);
     expect(deriveDomainStatus(res, 30)).toBe('EXPIRED');
   });
 
-  it('uses public WHOIS without a registrar date, and respects a disabled WHOIS check', async () => {
+  it('uses the registrar date when the WHOIS lookup fails', async () => {
+    const failed = { rdapStatus: 404, whoisThrows: true };
+    expect(deriveDomainStatus(await run(null, failed), 30)).toBe('FAIL');
+
+    const gone = await run({ expiresAt: LAPSED, lapsed: true }, failed);
+    expect(gone.whois.data?.expiresAt).toEqual(LAPSED);
+    expect(deriveDomainStatus(gone, 30)).toBe('EXPIRED');
+
+    const live = await run({ expiresAt: new Date('2027-01-01T00:00:00Z'), lapsed: false }, failed);
+    expect(deriveDomainStatus(live, 30)).toBe('OK');
+  });
+
+  it('shows a lapsed domain on registry hold as expired, and any other hold as failed', async () => {
+    const held = { rdapBody: { ...renewedByRegistry, status: ['client hold'] } };
+    expect(deriveDomainStatus(await run({ expiresAt: LAPSED, lapsed: true }, held), 30)).toBe('EXPIRED');
+    expect(deriveDomainStatus(await run(null, held), 30)).toBe('FAIL');
+  });
+
+  it('uses public WHOIS without registrar data, and respects a disabled WHOIS check', async () => {
     expect(deriveDomainStatus(await run(null), 30)).toBe('OK');
-    expect((await run(new Date('2025-12-01T00:00:00Z'), false)).whois.status).toBe('SKIP');
+    const off = await run({ expiresAt: LAPSED, lapsed: true }, {}, false);
+    expect(off.whois.status).toBe('SKIP');
+    expect(deriveDomainStatus(off, 30)).not.toBe('EXPIRED');
   });
 });
 
@@ -316,6 +338,7 @@ describe('deriveDomainStatus', () => {
     http: { status: 'SKIP' as const, data: null, error: null },
     score: null,
     noSite: false,
+    registrationLapsed: false,
   };
 
   it('returns EXPIRED when whois expiry is in the past', () => {

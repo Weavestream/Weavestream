@@ -17,10 +17,9 @@ const SHOW_REFRESH_PROBLEM_AFTER = 2;
 
 /** One-line counts of a domain sync, shared with the Run history tab. */
 export function domainSyncSummary(r: CloudflareDomainSyncResult): string {
-  let summary = `${r.created} new, ${r.updated} updated, ${r.adopted} taken over, ${r.missing} no longer on the account`;
-  // Older runs predate both counts. The audit row names each domain.
-  if (r.archived) summary += `, ${r.archived} archived after expiring`;
-  return r.skipped ? `${summary}, ${r.skipped} skipped (see the audit log)` : summary;
+  const base = `${r.created} new, ${r.updated} updated, ${r.adopted} taken over, ${r.missing} no longer on the account`;
+  // Older runs predate the count. The audit row names each skipped domain and why.
+  return r.skipped ? `${base}, ${r.skipped} skipped (see the audit log)` : base;
 }
 
 /**

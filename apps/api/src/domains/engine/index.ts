@@ -9,6 +9,7 @@ export type {
   Whois43Port,
   EnginePorts,
   EngineRunOptions,
+  RegistrarExpiry,
   DomainCheckResult,
   SubCheckResult,
   WhoisSubResult,

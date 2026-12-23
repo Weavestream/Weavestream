@@ -286,6 +286,17 @@ const SKIP_WHOIS: SubCheckResult<WhoisSubResult> = {
   data: null,
   error: null,
 };
+const NO_WHOIS_DATA: WhoisSubResult = {
+  registrar: null,
+  registeredAt: null,
+  expiresAt: null,
+  source: 'none',
+  statusCodes: [],
+  locked: false,
+  hold: false,
+  whoisNs: [],
+  secureDns: null,
+};
 const SKIP_DNS: SubCheckResult<DnsSubResult> = {
   status: 'SKIP',
   data: null,
@@ -323,14 +334,15 @@ export async function runDomainCheck(
         })
       : Promise.resolve(SKIP_TLS),
   ]);
-  const whois: SubCheckResult<WhoisSubResult> =
-    opts.registrarExpiresAt && publicWhois.data
-      ? {
-          status: 'OK',
-          data: { ...publicWhois.data, expiresAt: opts.registrarExpiresAt },
-          error: null,
-        }
-      : publicWhois;
+  // The registrar's own date wins, and stands in when the lookup failed.
+  const registrar = opts.checkWhois ? opts.registrar : null;
+  const whois: SubCheckResult<WhoisSubResult> = registrar
+    ? {
+        status: 'OK',
+        data: { ...(publicWhois.data ?? NO_WHOIS_DATA), expiresAt: registrar.expiresAt },
+        error: null,
+      }
+    : publicWhois;
 
   // A parked domain: DNS answered, but the name has no web address. The
   // TLS/HTTP probes have nothing to talk to, so their failures are not
@@ -451,6 +463,7 @@ export async function runDomainCheck(
     aggregateError: aggregateError(buildInput),
     score: score?.percent ?? null,
     noSite,
+    registrationLapsed: registrar?.lapsed ?? false,
   };
 }
 
@@ -515,6 +528,10 @@ export function deriveDomainStatus(
 
   const whoisExpiry = result.whois.data?.expiresAt?.getTime() ?? null;
   const tlsExpiry = result.tls.data?.validTo?.getTime() ?? null;
+
+  // Before the hold check: registrars put lapsed domains on hold, and
+  // "expired" is the reason an operator can act on.
+  if (result.registrationLapsed) return 'EXPIRED';
 
   // Hard FAIL on registry hold — domain is suspended at the registry
   // level regardless of expiry, see EPP RFC 5731 §3.2.2.

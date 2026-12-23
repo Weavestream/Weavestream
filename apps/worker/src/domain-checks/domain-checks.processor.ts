@@ -13,6 +13,7 @@ import {
   type AuditMeta,
   createDefaultPorts,
   deriveDomainStatus,
+  registrarExpiry,
   runDomainCheck,
   runHttpCheck,
 } from '@weavestream/api/domains';
@@ -172,8 +173,7 @@ export class DomainChecksWorker implements OnModuleDestroy {
       dkimSelectorOverride: parseDkimSelectorOverride(
         domain.dkimSelectorOverride,
       ),
-      // Not once the domain has left the account: the stored date is then stale.
-      registrarExpiresAt: domain.registrarMissingSince ? null : domain.registrarExpiresAt,
+      registrar: registrarExpiry(domain),
     });
     const status = deriveDomainStatus(result, domain.alertThresholdDays);
 

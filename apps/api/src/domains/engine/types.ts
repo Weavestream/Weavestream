@@ -135,7 +135,13 @@ export interface EngineRunOptions {
    * Used in place of the public WHOIS date: a registry adds a year on its own
    * the day a registration lapses, so WHOIS reads as renewed for weeks.
    */
-  registrarExpiresAt?: Date | null;
+  registrar?: RegistrarExpiry | null;
+}
+
+export interface RegistrarExpiry {
+  expiresAt: Date | null;
+  /** The registrar says the registration was not renewed. */
+  lapsed: boolean;
 }
 
 export interface SubCheckResult<T> {
@@ -297,6 +303,8 @@ export interface DomainCheckResult {
   aggregateError: string | null;
   /** DNS answered but the name has no A/AAAA record: a parked domain. */
   noSite: boolean;
+  /** The registrar reports the registration as lapsed, whatever WHOIS says. */
+  registrationLapsed: boolean;
   /**
    * v2 — Denormalised percent score (0-100). NULL means the engine
    * could not score the run (every sub-check FAIL'd / SKIP'd). Mirrors
