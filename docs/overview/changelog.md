@@ -13,6 +13,8 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+## [1.19.1] - 2026-12-23
+
 ### Fixed
 
 - An expired domain at Cloudflare Registrar no longer shows as **OK** because the registry added a year to its public WHOIS date. Domain checks use Cloudflare's expiry date and status, also when the WHOIS lookup fails, and a renewal triggers a new check right away. The domain stays listed as **Expired** after Cloudflare drops the registration, until you archive it. ([#186](https://github.com/Weavestream/Weavestream/issues/186))
