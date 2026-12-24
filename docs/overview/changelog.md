@@ -19,6 +19,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Fixed
 
+- **API:** cross-origin requests that send an `Authorization` header (for example API-key clients calling from another origin) are no longer rejected by the CORS preflight. `Authorization` is now in `allowedHeaders`.
 - **Browser extension:** a change to another server no longer shows "Could not save the connection" after it was saved, and **Remove connection** now shows the empty form after it deletes the key.
 
 ## [1.21.0] - 2026-12-27
