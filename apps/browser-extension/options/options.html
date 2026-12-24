@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Weavestream Autofill — Settings</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <h1>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <path fill="currentColor" d="M12 1.5 3.5 5v6.1c0 5.05 3.6 9.76 8.5 11.4 4.9-1.64 8.5-6.35 8.5-11.4V5L12 1.5zm0 2.1 6.5 2.7v4.8c0 4.07-2.75 7.8-6.5 9.32-3.75-1.52-6.5-5.25-6.5-9.32V6.3L12 3.6z"/>
+          <circle fill="currentColor" cx="12" cy="11" r="2.6"/>
+          <path fill="currentColor" d="M11 12.8h2v4h-2z"/>
+        </svg>
+        Weavestream Autofill
+      </h1>
+      <p class="lede">
+        Connect the extension to your self-hosted Weavestream vault. Logins are
+        filled Keeper-style: an icon appears inside password fields on any site.
+      </p>
+
+      <section>
+        <h2>Connection</h2>
+        <label>
+          Server URL
+          <input id="serverUrl" type="url" placeholder="https://weavestream.example.com" spellcheck="false" />
+        </label>
+        <p class="hint">
+          Example: <code>https://weavestream.example.com</code> — enter just the base URL
+          (no trailing path like <code>/me</code> or <code>/api/v1</code>). Use
+          <code>https://</code> (or <code>http://localhost:3000</code> for local dev).
+        </p>
+        <label>
+          API key
+          <span class="keyRow">
+            <input id="apiKey" type="password" placeholder="ws_0123456789abcdef01_…" autocomplete="off" spellcheck="false" />
+            <button id="toggleKey" type="button" title="Show/hide">Show</button>
+          </span>
+        </label>
+        <p class="hint">
+          Example format: <code>ws_&lt;18-hex-id&gt;_&lt;secret&gt;</code>. How to get one:
+          1) Admin enables <strong>Allow API keys</strong> in <strong>Admin → Settings → API &amp; MCP</strong>.
+          2) Make sure <strong>2FA (TOTP)</strong> is enabled on your account.
+          3) Go to <code>https://yourdomain.com/me?tab=api-keys</code> → <strong>New API key</strong>,
+          enable <strong>“Allow this key to reveal stored passwords”</strong>, leave
+          <strong>“Allow this key to make changes”</strong> off, then copy and paste the token above.
+        </p>
+        <div class="btnRow">
+          <button id="testBtn" type="button">Test connection</button>
+          <span id="testResult" class="testResult"></span>
+        </div>
+      </section>
+
+      <section>
+        <h2>Scope</h2>
+        <label>
+          Company
+          <select id="companySelect">
+            <option value="">All visible companies (search everywhere)</option>
+          </select>
+        </label>
+        <p class="hint">
+          Pick one company to restrict autofill to it, or leave “All visible
+          companies” to match across every company your key can see.
+        </p>
+      </section>
+
+      <section>
+        <h2>Behaviour</h2>
+        <label class="check">
+          <input id="showButton" type="checkbox" checked />
+          Show the fill icon inside password fields
+        </label>
+        <label class="check">
+          <input id="matchSubdomains" type="checkbox" checked />
+          Match subdomains (app.example.com matches example.com entries)
+        </label>
+      </section>
+
+      <div class="btnRow save">
+        <button id="saveBtn" type="button">Save settings</button>
+        <span id="saveResult" class="testResult"></span>
+      </div>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>
