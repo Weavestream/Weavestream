@@ -50,6 +50,7 @@ import { ReconstructionWriterRegistry } from './reconstruction/reconstruction-wr
 import type { RecommendedDestination } from './drivers/integration-driver.js';
 import { integrationAssetExternalSource } from './integration-asset-source.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { scanSensitiveMaterial } from './sensitive-material.js';
 import { SECRET_BOUND_ORIGIN_MESSAGE, secretBoundOriginsChanged } from './secret-bound-config.js';
 import { IntegrationOAuthAppService } from './oauth/integration-oauth-app.service.js';
@@ -296,7 +297,7 @@ export class IntegrationsService {
     this.validateDriverPayload(descriptor, input.config, input.secret);
     this.validateDriverConfiguration(input.driver, input.config, input.secret);
 
-    const created = await this.prisma.$transaction(async (tx) => {
+    const { created, audited } = await this.prisma.$transaction(async (tx) => {
       if (descriptor.oauth) {
         // Serialize concurrent creates of the same provider so the check below sees
         // the other insert. $executeRaw: the lock returns void, which $queryRaw cannot read.
@@ -343,8 +344,28 @@ export class IntegrationsService {
           },
         });
       }
-      return row;
+      const entry = await this.audit.logWithClient(tx, {
+        actorId: actor.id,
+        action: AUDIT_ACTIONS.integration.create,
+        entityType: 'Integration',
+        entityId: row.id,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: null,
+        after: {
+          driver: row.driver,
+          name: row.name,
+          status: row.status,
+          // Not the config itself: it takes any key, so a credential entered
+          // in the wrong place would be kept here for good.
+          ...(archivesExpiredDomains(row) ? { autoArchiveExpiredDomains: true } : {}),
+          hasSecret: Boolean(input.secret),
+          resources: descriptor.resources.map((r) => r.key),
+        },
+      });
+      return { created: row, audited: entry };
     });
+    this.audit.dispatch(audited);
 
     if (descriptor.resources.length > 0) {
       const driver = this.drivers.get(input.driver);
@@ -356,23 +377,6 @@ export class IntegrationsService {
       }
     }
 
-    await this.audit.log({
-      actorId: actor.id,
-      action: AUDIT_ACTIONS.integration.create,
-      entityType: 'Integration',
-      entityId: created.id,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before: null,
-      after: {
-        driver: created.driver,
-        name: created.name,
-        status: created.status,
-        hasSecret: Boolean(input.secret),
-        resources: descriptor.resources.map((r) => r.key),
-      },
-    });
-
     await this.scheduler.refreshFor(created.id);
 
     return this.get(created.id);
@@ -383,6 +387,8 @@ export class IntegrationsService {
     id: string,
     request: UpdateIntegrationInput,
     meta: AuditMeta,
+    /** The config the caller based its authorisation on; the save is refused when it has changed since. */
+    readConfig?: Record<string, unknown>,
   ): Promise<IntegrationDto> {
     // The driver never changes, so this read only picks the descriptor;
     // everything that is compared or validated is read again under the lock.
@@ -401,8 +407,7 @@ export class IntegrationsService {
       this.validateDriverPayload(descriptor, null, input.secret);
     }
 
-    let secretMutated = false;
-    const before = await this.prisma.$transaction(async (tx) => {
+    const audited = await this.prisma.$transaction(async (tx) => {
       // Lock first, then read, validate and write: two concurrent saves run
       // one after the other, so a save can never combine the host of one
       // request with the credentials of the other (secretBoundConfigKeys).
@@ -412,12 +417,15 @@ export class IntegrationsService {
         include: { secret: true },
       });
       if (!saved) throw new NotFoundException(`Integration ${id} not found`);
+      if (readConfig && !isDeepStrictEqual(saved.config ?? {}, readConfig)) {
+        throw new ConflictException('Someone else changed this integration. Reload the page and try again.');
+      }
       // A name/status/schedule-only save keeps config and secret as they are.
       if (input.config || input.secret || input.clearSecret) {
         this.validateEffectiveState(descriptor, saved, input);
       }
 
-      await tx.integration.update({
+      const updated = await tx.integration.update({
         where: { id },
         data: {
           name: input.name ?? undefined,
@@ -426,12 +434,14 @@ export class IntegrationsService {
           syncCron: input.syncCron === undefined ? undefined : (input.syncCron ?? null),
         },
       });
+      if (archivesExpiredDomains(saved) && !archivesExpiredDomains(updated)) {
+        await this.cancelPendingArchives(tx, id);
+      }
 
       if (input.clearSecret) {
         await tx.integrationSecret.deleteMany({
           where: { integrationId: { equals: id } },
         });
-        secretMutated = true;
       } else if (input.secret) {
         const ciphertext = this.crypto.encrypt(
           JSON.stringify(input.secret),
@@ -442,49 +452,72 @@ export class IntegrationsService {
           create: { integrationId: id, ciphertext },
           update: { ciphertext },
         });
-        secretMutated = true;
       }
-      return {
-        name: saved.name,
-        status: saved.status,
-        config: saved.config,
-        syncCron: saved.syncCron,
-        hasSecret: Boolean(saved.secret),
-      };
-    });
 
-    const fresh = await this.get(id);
-    await this.audit.logChange({
-      actorId: actor.id,
-      action: AUDIT_ACTIONS.integration.update,
-      entityType: 'Integration',
-      entityId: id,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      before,
-      after: {
-        name: fresh.name,
-        status: fresh.status,
-        config: fresh.config,
-        syncCron: fresh.syncCron,
-        hasSecret: fresh.hasSecret,
-      },
-      fields: ['name', 'status', 'config', 'syncCron', 'hasSecret'],
-    });
-    if (secretMutated) {
-      await this.audit.log({
+      const secretMutated = Boolean(input.clearSecret || input.secret);
+      const about = {
         actorId: actor.id,
-        action: AUDIT_ACTIONS.integration.secretUpdate,
         entityType: 'Integration',
         entityId: id,
         ip: meta.ip,
         userAgent: meta.userAgent,
-        before: null,
-        after: { cleared: input.clearSecret === true },
+      };
+      // Both sides are this transaction's own rows, so a save that follows
+      // is never attributed to this actor.
+      const snapshot = (row: typeof updated, hasSecret: boolean) => ({
+        name: row.name,
+        status: row.status,
+        config: row.config,
+        syncCron: row.syncCron,
+        hasSecret,
       });
-    }
+      const hadSecret = Boolean(saved.secret);
+      const entries = [
+        await this.audit.logChangeWithClient(tx, {
+          ...about,
+          action: AUDIT_ACTIONS.integration.update,
+          before: snapshot(saved, hadSecret),
+          after: snapshot(updated, secretMutated ? !input.clearSecret : hadSecret),
+        }),
+      ];
+      if (secretMutated) {
+        entries.push(
+          await this.audit.logWithClient(tx, {
+            ...about,
+            action: AUDIT_ACTIONS.integration.secretUpdate,
+            before: null,
+            after: { cleared: input.clearSecret === true },
+          }),
+        );
+      }
+      return entries;
+    });
+    for (const entry of audited) if (entry) this.audit.dispatch(entry);
+
     await this.scheduler.refreshFor(id);
-    return fresh;
+    return this.get(id);
+  }
+
+  /**
+   * Ends every pending archive of expired domains, so that turning the
+   * setting on again starts with a new first miss. A synced domain can be in
+   * a company the actor is no member of; the setting covers those too.
+   */
+  private async cancelPendingArchives(tx: Prisma.TransactionClient, integrationId: string): Promise<void> {
+    const pending = { integrationId, registrarArchiveAfter: { not: null } };
+    const companies = await tx.company.findMany({
+      where: { monitoredDomains: { some: pending } },
+      select: { id: true },
+    });
+    if (companies.length === 0) return;
+    const companyIds = companies.map((c) => c.id);
+    // Awaited inside the scope: a Prisma call starts only when it is awaited.
+    await runInCompanyScope(companyIds, async () => {
+      await tx.monitoredDomain.updateMany({
+        where: { companyId: { in: companyIds }, ...pending },
+        data: { registrarArchiveAfter: null },
+      });
+    });
   }
 
   /**
@@ -1834,6 +1867,14 @@ export class IntegrationsService {
       mappingCount: row._count?.companyMappings ?? 0,
     };
   }
+}
+
+/** Whether a saved integration is a Cloudflare one that archives expired domains. */
+function archivesExpiredDomains({ driver, config }: { driver: string; config: Prisma.JsonValue }): boolean {
+  return (
+    driver === 'cloudflare' &&
+    (config as { autoArchiveExpiredDomains?: unknown } | null)?.autoArchiveExpiredDomains === true
+  );
 }
 
 export function validateResourceRegistry(

@@ -17,7 +17,8 @@ const SHOW_REFRESH_PROBLEM_AFTER = 2;
 
 /** One-line counts of a domain sync, shared with the Run history tab. */
 export function domainSyncSummary(r: CloudflareDomainSyncResult): string {
-  const base = `${r.created} new, ${r.updated} updated, ${r.adopted} taken over, ${r.missing} no longer on the account`;
+  let base = `${r.created} new, ${r.updated} updated, ${r.adopted} taken over, ${r.missing} no longer on the account`;
+  if (r.archived) base += `, ${r.archived} automatically archived`;
   // Older runs predate the count. The audit row names each skipped domain and why.
   return r.skipped ? `${base}, ${r.skipped} skipped (see the audit log)` : base;
 }
@@ -43,7 +44,7 @@ export function DomainsSyncTab({
   const [readFailures, setReadFailures] = useState(0);
   // Set while a run this page started is still going, so its end is toasted.
   const watching = useRef<string | null>(null);
-  const config = integration.config as { domainsCompanySlug?: string; domainsCompanyId?: string } | null;
+  const config = integration.config as { domainsCompanySlug?: string; domainsCompanyId?: string; autoArchiveExpiredDomains?: boolean } | null;
   // Only a server-resolved company id turns the sync on.
   const slug = config?.domainsCompanyId ? config.domainsCompanySlug : undefined;
 
@@ -129,8 +130,10 @@ export function DomainsSyncTab({
         Every domain on this Cloudflare account is kept in Domains with its registration,
         expiry, auto-renew and nameservers, marked with an orange{' '}
         <Tag tone="cloudflare">Cloudflare</Tag> tag. New domains are filed under the company
-        set in Credentials; a domain you move to another company stays there. Nothing is
-        ever deleted: a domain that leaves the account is flagged instead.
+        set in Credentials. A domain you move to another company stays there.{' '}
+        {slug && config?.autoArchiveExpiredDomains
+          ? 'An expired domain is archived when Cloudflare no longer lists its registration and a second sync at least 12 hours later confirms it, unless Google Workspace or Microsoft 365 still lists the domain.'
+          : 'Domains that leave the account stay listed until you archive them.'}
       </p>
       {slug ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

@@ -115,6 +115,7 @@ function makeStubs(initial: { domains?: DomainRow[]; checks?: DomainCheckRow[] }
           nameservers: [],
           registrarSyncedAt: null,
           registrarMissingSince: null,
+          registrarArchiveAfter: null,
           workspaceIntegrationId: null,
           workspaceRole: null,
           workspaceAliasOf: null,
@@ -389,6 +390,21 @@ describe('DomainsService — archive/restore', () => {
 
     const restored = await svc.restore(OPERATOR, 'co-1', original.id, META);
     expect(restored.archivedAt).toBeNull();
+  });
+
+  it('restore cancels a pending Cloudflare archive, which no response shows', async () => {
+    const { svc, domains } = makeStubs();
+    const { id } = await svc.create(OPERATOR, 'co-1', { hostname: 'example.com' }, META);
+    const missingSince = new Date('2026-06-01');
+    Object.assign(domains[0]!, { registrarMissingSince: missingSince, registrarArchiveAfter: new Date('2026-06-02') });
+    expect(await svc.getById(OPERATOR, 'co-1', id)).not.toHaveProperty('registrarArchiveAfter');
+    await svc.archive(OPERATOR, 'co-1', id, META);
+    await svc.restore(OPERATOR, 'co-1', id, META);
+    expect(domains[0]).toMatchObject({
+      archivedAt: null,
+      registrarMissingSince: missingSince,
+      registrarArchiveAfter: null,
+    });
   });
 });
 

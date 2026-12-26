@@ -33,7 +33,7 @@ function setup(driver: string, config: Record<string, unknown>, secret: Record<s
   const service = new IntegrationsService(
     { integration: { findUnique: async () => row() }, $transaction: async (fn: (client: typeof tx) => unknown) => fn(tx) } as never,
     { encrypt: (s: string) => s, decrypt: (s: string) => s } as never,
-    { log: jest.fn(), logChange: jest.fn() } as never,
+    { logWithClient: jest.fn(), logChangeWithClient: jest.fn(), dispatch: jest.fn() } as never,
     new IntegrationDriverRegistry(),
     { values: { INTEGRATION_SYNC_DEFAULT_CRON: 'off' } } as never,
     { refreshFor: jest.fn() } as never, {} as never, {} as never,

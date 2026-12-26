@@ -134,7 +134,9 @@ Authentication methods: **Bearer token**, **API key header**, **User name and pa
 
 Create a **Cloudflare** integration using the **Cloudflare Account ID** and an **API Token**. Give the token only the permissions of the features you use: **Account → Zero Trust → Edit** for Gateway IP lists, and **Zone → Zone → Read** plus read access to **Registrar** for domain sync.
 
-After **Test connection** succeeds, save and activate. For IP lists, open the **Lists** tab, select **Register list**, and choose an IP list from Cloudflare. Existing entries import upon registration, and Weavestream is the source of truth from then on. For domain sync, set **Sync domains into company (slug)**; the **Domains** tab shows the latest sync and has **Sync domains now**, and **Run history** lists every manual and scheduled domain sync with its counts or error.
+After **Test connection** succeeds, save and activate. For IP lists, open the **Lists** tab, select **Register list**, and choose an IP list from Cloudflare. Existing entries import upon registration, and Weavestream is the source of truth from then on. For domain sync, set **Sync domains into company**. Under **Credentials & schedule**, users with full access to every company can enable **Automatically archive expired domains**; others see the checkbox but cannot change it. It defaults to off and applies only when Cloudflare drops a previously lapsed registration. The first sync that misses the registration flags the domain; a sync at least 12 hours later that still cannot find it archives the domain. When a connected Google Workspace or Microsoft 365 tenant still lists the domain, it stays visible; the 12 hours then count from the last sync that still found it there. Turning the setting off cancels archives that are waiting.
+
+The **Domains** tab shows the latest sync and has **Sync domains now**, and **Run history** lists every manual and scheduled domain sync with its counts or error.
 
 ## Manage a registered Cloudflare Gateway IP list
 <!-- aliases: cloudflare list entries | add IP to Cloudflare list | remove IP from zero trust list | CIDR allow list | cloudflare drift repair -->

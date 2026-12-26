@@ -139,6 +139,29 @@ describe('CredentialsTab', () => {
     }));
   });
 
+  it('takes over what the server stored, so a setting it dropped does not come back', async () => {
+    const cloudflare = {
+      label: 'Cloudflare',
+      configFields: [
+        { key: 'domainsCompanySlug', label: 'Company', kind: 'text', required: false },
+        { key: 'autoArchiveExpiredDomains', label: 'Archive', kind: 'boolean', required: false, default: false },
+      ],
+      secretFields: [],
+      capabilities: { kind: 'security' },
+    } as never;
+    const config = { accountId: 'a', domainsCompanySlug: 'client', autoArchiveExpiredDomains: true };
+    apiFetch.mockResolvedValue({ ok: true, data: { ...integration, config: { accountId: 'a' } } });
+    render(<CredentialsTab integration={{ ...integration, config } as never} mappings={[]} driver={cloudflare} />);
+    expect(screen.getByRole('checkbox', { name: 'Archive' })).toBeChecked();
+
+    fireEvent.change(screen.getByLabelText('Company'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+
+    fireEvent.change(screen.getByLabelText('Company'), { target: { value: 'client' } });
+    expect(screen.getByRole('checkbox', { name: 'Archive' })).not.toBeChecked();
+  });
+
   it('reports credential-save failures without echoing secrets', async () => {
     apiFetch.mockResolvedValue({ ok: false, problem: { detail: 'Rejected replacement-secret' } });
     render(<CredentialsTab integration={integration as never} mappings={mappings} driver={driver} />);

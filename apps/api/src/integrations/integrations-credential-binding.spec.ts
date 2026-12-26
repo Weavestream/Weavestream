@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { CustomApiDefinitionInput, UpdateIntegrationInput } from '@weavestream/shared';
 import { IntegrationsService } from './integrations.service.js';
@@ -82,18 +82,24 @@ function setup(driver: string, config: Record<string, unknown>, secret: Record<s
       return fn(tx);
     }),
   };
+  const audit = {
+    logWithClient: jest.fn(async (_tx: unknown, entry: { action: string }) => entry),
+    logChangeWithClient: jest.fn(async (_tx: unknown, entry: { action: string }) => entry),
+    dispatch: jest.fn(),
+  };
+  const refreshFor = jest.fn();
   const service = new IntegrationsService(
     prisma as never,
     crypto as never,
-    { log: jest.fn(), logChange: jest.fn() } as never,
+    audit as never,
     new IntegrationDriverRegistry(),
     { values: { INTEGRATION_SYNC_DEFAULT_CRON: 'off' } } as never,
-    { refreshFor: jest.fn() } as never,
+    { refreshFor } as never,
     {} as never,
     {} as never,
   );
   const update = (input: Partial<UpdateIntegrationInput>) => service.update(ACTOR, ID, input as UpdateIntegrationInput, META);
-  return { service, update, state, tx, order, transactions };
+  return { service, update, state, tx, order, transactions, audit, refreshFor, prisma };
 }
 
 function api(overrides: Partial<CustomApiDefinitionInput> = {}): Record<string, unknown> {
@@ -125,6 +131,46 @@ describe('IntegrationsService.update: locked effective-state validation (Custom 
     await update({ config: api({ baseUrl: 'https://inventory.example.com/v2' }) });
     expect(order[0]).toMatch(/SELECT id FROM integrations WHERE id = \?::uuid FOR UPDATE/);
     expect(order.slice(1)).toEqual(['read', 'write']);
+  });
+
+  it('refuses a save whose caller read a config that has changed since', async () => {
+    const { service, state } = setup('custom-api', api(), { token: 't' });
+    const save = (readConfig: Record<string, unknown>) =>
+      service.update(ACTOR, ID, { config: api({ headers: [] }) } as UpdateIntegrationInput, META, readConfig);
+    await expect(save({ ...api(), version: 2 })).rejects.toBeInstanceOf(ConflictException);
+    await expect(save(state.config)).resolves.toBeDefined();
+  });
+
+  it('audits inside the save, with the values it saved, even when another save follows at once', async () => {
+    const { update, tx, audit, prisma } = setup('custom-api', api(), { token: 't' });
+    const row = await prisma.integration.findUnique();
+    prisma.integration.findUnique
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue({ ...row, config: api({ baseUrl: 'https://other.example.com' }) });
+    const headers = [{ name: 'Accept', value: 'application/json' }];
+    await update({ config: api({ headers }), secret: { token: 'new' } });
+
+    expect(audit.logChangeWithClient).toHaveBeenCalledWith(tx, expect.objectContaining({
+      action: 'integration.update',
+      before: expect.objectContaining({ config: api(), hasSecret: true }),
+      after: expect.objectContaining({
+        config: expect.objectContaining({ baseUrl: 'https://inventory.example.com/api', headers }),
+        hasSecret: true,
+      }),
+    }));
+    expect(audit.logWithClient).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'integration.secret.update' }));
+    expect(audit.dispatch.mock.calls.map(([entry]) => entry.action)).toEqual([
+      'integration.update',
+      'integration.secret.update',
+    ]);
+  });
+
+  it('fails the save when its audit entry fails, and runs nothing that follows a commit', async () => {
+    const { update, audit, refreshFor } = setup('custom-api', api(), { token: 't' });
+    audit.logChangeWithClient.mockRejectedValueOnce(new Error('audit down'));
+    await expect(update({ name: 'New name' })).rejects.toThrow('audit down');
+    expect(audit.dispatch).not.toHaveBeenCalled();
+    expect(refreshFor).not.toHaveBeenCalled();
   });
 
   it('accepts a config-only change that keeps the method, with the saved secret', async () => {

@@ -1363,10 +1363,20 @@ model MonitoredDomain {
   registrarStatuses     String[]     @default([]) @map("registrar_statuses")
   nameservers           String[]     @default([])
   registrarSyncedAt     DateTime?    @map("registrar_synced_at")
-  /// Set when a previously-synced domain stops appearing in Cloudflare (moved
-  /// account, transferred out, expired). Never auto-deleted: the operator
-  /// decides whether it is gone or merely relocated.
+  /// When a sync first found a previously-synced domain missing from the
+  /// Cloudflare account (moved account, transferred out, expired), or its
+  /// lapsed registration dropped while the DNS zone stayed. The row is never
+  /// deleted. It stays listed until someone archives it, or until the sync
+  /// does (see `registrarArchiveAfter`).
   registrarMissingSince DateTime?    @map("registrar_missing_since")
+  /// Set on that first miss when the integration archives expired domains and
+  /// this one qualifies, and moved ahead by each sync while a connected Google
+  /// Workspace or Microsoft 365 tenant lists the domain. A sync that still
+  /// misses the registration after this time, with no tenant listing the
+  /// domain, archives the row. Null = no archive pending: a domain that was
+  /// restored, or already missing before the setting was turned on, stays.
+  /// Turning the setting off clears it.
+  registrarArchiveAfter DateTime?    @map("registrar_archive_after")
   // Google Workspace sync. Written only by the Google Workspace domain sync,
   // on rows it created or matched by hostname in the mapped company. Kept
   // apart from the registrar columns (and from `integrationId`, which a

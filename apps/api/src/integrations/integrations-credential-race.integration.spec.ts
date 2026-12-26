@@ -122,7 +122,7 @@ function service(prisma: PrismaClient) {
   return new IntegrationsService(
     prisma as never,
     crypto as never,
-    { log: jest.fn(), logChange: jest.fn() } as never,
+    { logWithClient: jest.fn(), logChangeWithClient: jest.fn(), dispatch: jest.fn() } as never,
     new IntegrationDriverRegistry(),
     { values: { INTEGRATION_SYNC_DEFAULT_CRON: 'off' } } as never,
     { refreshFor: jest.fn() } as never,

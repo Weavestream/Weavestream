@@ -47,7 +47,7 @@ Set **Account Resources** to the account the integration connects.
 1. In Weavestream, open **Admin → Integrations → New Integration**.
 2. Select **Cloudflare** as the provider.
 3. Enter the **Cloudflare Account ID** and the **API Token**.
-4. To use domain sync, also set **Sync domains into company (slug)**. You can also do this later.
+4. To use domain sync, also set **Sync domains into company**. You can also do this later.
 5. Click **Test connection**, then **Save**.
 
 **Test connection** checks the feature the integration is set up for:
@@ -109,12 +109,12 @@ For a domain Cloudflare Registrar holds, Cloudflare is the source of truth for t
 
 Pausing the integration does not change this. WHOIS supplies the expiry only when Cloudflare has none (the domain is registered elsewhere), when a domain leaves the account while its registration is active, or when the integration is deleted.
 
-Weavestream owns everything else on the row: the company it belongs to, the monitoring toggles and client visibility. The sync only rewrites the registrar fields above.
+Weavestream owns everything else on the row: the company it belongs to, the monitoring toggles and client visibility. The optional archive setting below also controls when a domain leaves the active list.
 
 ### Turn it on
 
 1. Make sure the API token has the domain sync permissions (see [Permissions](#permissions)).
-2. Under **Credentials & schedule**, set **Sync domains into company (slug)** to the company that new domains go to. Saving checks that **you** can manage domains in that company. The company is then stored by id, so a later slug rename does not break the sync.
+2. Under **Credentials & schedule**, set **Sync domains into company** to the company that new domains go to. Saving checks that **you** can manage domains in that company. The company is then stored by id, so a later slug rename does not break the sync.
 3. Click **Test connection**. With domain sync on, it checks the zone and registrar lists. On a 401 or 403 it shows Cloudflare's own error text.
 4. Make sure the integration has a schedule. The **Domains** tab also has a **Sync domains now** button that queues a run at once.
 
@@ -123,16 +123,49 @@ Weavestream owns everything else on the row: the company it belongs to, the moni
 - **New domains** (e.g. a domain you just bought) are created in the configured company.
 - **Moved domains**: if you move a synced domain to a client company, it stays there; later syncs update it in place.
 - **Existing manual entries** with the same hostname **in the configured company** are taken over (they turn into synced rows). Manual entries in other companies are left alone and the domain is skipped rather than duplicated.
-- **Nothing is deleted or archived.** A domain that leaves the account (transferred out, expired, moved to another Cloudflare account) is flagged *not on account since …* and keeps its history; archive it yourself when you are done with it.
-- **Expired domains stay listed as Expired**, also after Cloudflare drops the registration and whether or not the DNS zone is still on the account. If you registered the domain again somewhere else, archive the synced entry and add the domain by hand to go back to WHOIS.
+- **Nothing is deleted.** A domain that leaves the account is flagged *not on account since …* and keeps its history. It stays listed until you archive it, unless you turn on [automatic archiving](#automatically-archive-expired-domains). If you registered an expired domain elsewhere, archive the synced entry and add the domain by hand to go back to WHOIS.
 - **Archiving is respected.** An archived synced domain is not updated or recreated, even while it is still on the Cloudflare account.
 - **Recreating the integration** for the same Cloudflare account reclaims the domains the old one synced.
 - A synced domain's hostname cannot be edited, because the sync matches on it.
 - If two Cloudflare integrations report the same hostname, only one of them creates it, even when both run at the same moment; the other skips it.
-- **All or nothing.** Both Cloudflare lists are read in full before anything is written. Any Cloudflare error (permissions, rate limit, a bad request, an outage) fails the run and changes no domain, so a failed request can never erase stored registrar facts or flag live domains as missing.
+- **All or nothing.** Both Cloudflare lists are read in full before anything is written. Any Cloudflare error (permissions, rate limit, a bad request, an outage) or an incomplete list fails the run and changes no domain, so a failed request can never erase stored registrar facts or flag live domains as missing.
+- **Skipped domains.** A domain that changes during a sync, for example because a check finishes at the same moment, is skipped and updated by the next run. A name that **Domains** cannot hold, such as one with an underscore or an accented letter, is always skipped. The other domains still sync.
+
+### Automatically archive expired domains
+
+Under **Credentials & schedule**, choose a company for domain sync, then select **Automatically archive expired domains**. This checkbox is **off by default** for new and existing integrations.
+
+You need full access to every company to turn it on, because a synced domain can move to another company. Without that access you see the checkbox but cannot change it. You can still save other settings while it is on, but not a different Cloudflare account or company.
+
+The sync waits until Cloudflare stops listing a registration that it previously reported as expired, in redemption or pending deletion. The DNS zone can still be on the account. A past expiry date alone never triggers archiving.
+
+One missing registration is not enough. The first sync that misses it flags the domain and keeps it listed. The domain is archived when a later sync, at least 12 hours after the first, still finds no registration. If the registration comes back in between, or you turn the setting off, the domain is not archived. Turning the setting on again does not bring a waiting archive back.
+
+On a manual sync, a domain is archived only if the person who runs it can manage domains in the domain's current company. Other domains are skipped, and the next scheduled sync archives them.
+
+| Domain state | Setting off | Setting on |
+|---|---|---|
+| Active | Keep listed | Keep listed |
+| Expired | Show **Expired** | Show **Expired** |
+| Redemption period | Show **Expired** | Show **Expired** |
+| Pending deletion | Show **Expired** | Show **Expired** |
+| Expired registration disappears from Cloudflare | Show **Expired** | Show **Expired**, then **archive** when a sync at least 12 hours later still finds no registration |
+| Expired domain transferred to another registrar | Show **Expired** | **Archive** in the same way |
+| Active domain transferred elsewhere | Keep listed | Keep listed |
+| A connected Google Workspace or Microsoft 365 tenant still lists the domain | Keep listed | Keep listed |
+| That tenant stops listing the domain, or you disconnect it | Keep listed | Keep listed, then **archive** when a sync at least 12 hours later still finds no registration |
+| Cloudflare lookup fails or the listing is incomplete | Leave unchanged | Leave unchanged |
+
+A tenant counts as connected until you disconnect it or remove its mapping to the domain's company. Pausing the integration does not change that. When the tenant stops listing the domain or is disconnected, the 12 hours count from the last Cloudflare sync that still found the domain in the tenant. If you connect the tenant again before the domain is archived, the domain stays.
+
+Weavestream cannot tell an expired domain that you moved to another registrar from one that was dropped, so it archives both. To monitor a transferred domain, add it by hand to go back to WHOIS.
+
+The setting applies only to registrations that go missing while it is on. Turning it on leaves domains that were already missing alone. To undo an automatic archive, select **Restore** in the company's **Domains** view. The restored domain stays listed. Only a new registration cycle can trigger another automatic archive.
 
 ### Results and failures
 
 The **Domains** tab shows the latest run, manual or scheduled: queued, running, the counts when it succeeds, or the reason when it fails. It updates on its own while a run is in progress. A Cloudflare error (for example a missing permission) is shown with Cloudflare's own text. Any other failure shows a reference ID instead of technical details; search the server log for that ID.
 
-Each successful run writes one `integration.cloudflare.registrar_sync` audit row listing the created, taken-over, skipped and missing hostnames. A failed run writes `integration.cloudflare.registrar_sync.failed` with the error.
+The run summary counts automatic archives separately from missing domains. Each automatic archive writes a `domain.archive` entry in the company's audit log with the reason and sync run ID.
+
+Each successful run writes one `integration.cloudflare.registrar_sync` audit row listing the created, taken-over, skipped (with the reason), missing and archived hostnames. A failed run writes `integration.cloudflare.registrar_sync.failed` with the error.

@@ -1,3 +1,4 @@
+import { CloudflareDriver } from './drivers/cloudflare/cloudflare.driver.js';
 import { IntegrationsController } from './integrations.controller.js';
 import { IntegrationCompanyMatchingController } from './integration-company-matching.controller.js';
 import { IntegrationsService } from './integrations.service.js';
@@ -366,7 +367,7 @@ describe('IntegrationsService secret boundary', () => {
       }),
       decrypt: jest.fn((blob: string) => plaintexts.get(blob)!),
     };
-    const audit = { log: jest.fn(), logChange: jest.fn() };
+    const audit = { logWithClient: jest.fn(), logChangeWithClient: jest.fn(), dispatch: jest.fn() };
     const descriptor = {
       key: 'breeze', label: 'Breeze', description: null, iconKey: null,
       configFields: [], secretFields: [], resources: [],
@@ -406,13 +407,32 @@ describe('IntegrationsService secret boundary', () => {
     });
     expect(dto).toMatchObject({ hasSecret: true, secretMask: { apiKey: '••••-key' } });
     expect(JSON.stringify(dto)).not.toContain(apiKey);
-    expect(JSON.stringify(audit.log.mock.calls)).not.toContain(apiKey);
+    expect(audit.logWithClient).toHaveBeenCalledWith(tx, expect.objectContaining({
+      action: 'integration.create',
+      after: { driver: 'breeze', name: 'Breeze', status: 'PAUSED', hasSecret: true, resources: [] },
+    }));
+    expect(JSON.stringify(audit.logWithClient.mock.calls)).not.toMatch(/top-secret-api-key|cipher-/);
     expect(JSON.stringify(loggerError.mock.calls)).not.toContain(apiKey);
     loggerError.mockRestore();
   });
 
+  it.each([[true, { autoArchiveExpiredDomains: true }], [false, {}]])(
+    'records the archive setting (%s) of a new Cloudflare integration, and nothing else of its config',
+    async (on, recorded) => {
+      const { service, audit, tx } = setup();
+      tx.integration.create.mockResolvedValue({
+        id: 'cf', driver: 'cloudflare', name: 'CF', status: 'PAUSED',
+        config: { accountId: 'a', apiToken: 'misplaced-secret', autoArchiveExpiredDomains: on },
+      });
+      await service.create(actor, { driver: 'cloudflare', name: 'CF', config: {}, status: 'PAUSED' }, meta);
+      expect(audit.logWithClient.mock.calls[0]![1].after).toEqual({
+        driver: 'cloudflare', name: 'CF', status: 'PAUSED', hasSecret: false, resources: [], ...recorded,
+      });
+    },
+  );
+
   it('encrypts rotated secrets with the same AAD and keeps audits confidential', async () => {
-    const { service, id, crypto, audit } = setup();
+    const { service, id, crypto, audit, tx } = setup();
     const apiKey = 'replacement-secret';
     const loggerError = jest.spyOn(Logger.prototype, 'error').mockImplementation();
 
@@ -420,8 +440,10 @@ describe('IntegrationsService secret boundary', () => {
 
     expect(crypto.encrypt).toHaveBeenCalledWith(JSON.stringify({ apiKey }), integrationSecretAad(id));
     expect(dto.secretMask).toEqual({ apiKey: '••••cret' });
-    expect(JSON.stringify(audit.log.mock.calls)).not.toContain(apiKey);
-    expect(JSON.stringify(audit.logChange.mock.calls)).not.toContain(apiKey);
+    expect(audit.logWithClient).toHaveBeenCalledWith(tx, expect.objectContaining({ after: { cleared: false } }));
+    expect(audit.logChangeWithClient).toHaveBeenCalledTimes(1);
+    const entries = [...audit.logWithClient.mock.calls, ...audit.logChangeWithClient.mock.calls];
+    expect(JSON.stringify(entries)).not.toMatch(/replacement-secret|cipher-/);
     expect(JSON.stringify(loggerError.mock.calls)).not.toContain(apiKey);
     loggerError.mockRestore();
   });
@@ -482,7 +504,7 @@ describe('IntegrationsService resource seeding', () => {
     const service = new IntegrationsService(
       prisma as never,
       { encrypt: jest.fn(), decrypt: jest.fn() } as never,
-      { log: jest.fn(), logChange: jest.fn() } as never,
+      { logWithClient: jest.fn(), logChangeWithClient: jest.fn(), dispatch: jest.fn() } as never,
       drivers as never,
       { values: { INTEGRATION_SYNC_DEFAULT_CRON: '*/15 * * * *' } } as never,
       { refreshFor: jest.fn() } as never,
@@ -513,8 +535,9 @@ describe('IntegrationsController Cloudflare domains company binding', () => {
   function make(allowed: boolean) {
     const create = jest.fn(async (_u: unknown, dto: { config: unknown }) => dto);
     const can = jest.fn().mockResolvedValue({ allowed });
+    const driver = new CloudflareDriver({} as never);
     const controller = new IntegrationsController(
-      { create } as never,
+      { create, listDrivers: () => [driver.descriptor] } as never,
       {} as never,
       {} as never,
       {} as never,
@@ -540,6 +563,35 @@ describe('IntegrationsController Cloudflare domains company binding', () => {
       domainsCompanySlug: 'client',
       domainsCompanyId: COMPANY.id,
     });
+  });
+
+  it('shows automatic archiving to everyone, with the reason to those who cannot turn it on', async () => {
+    const { controller } = make(true);
+    const reasons = async (user: unknown) => {
+      const { drivers } = await controller.listDrivers(user as never);
+      return Object.fromEntries(drivers[0]!.configFields.map((f) => [f.key, f.disabledReason]));
+    };
+    expect(await reasons(ACTOR)).toEqual({
+      accountId: undefined,
+      domainsCompanySlug: undefined,
+      autoArchiveExpiredDomains: expect.stringMatching(/full access to every company/),
+    });
+    // The shared descriptor is not changed by the limited user's answer.
+    expect(await reasons({ role: 'SUPER_ADMIN' })).toMatchObject({ autoArchiveExpiredDomains: undefined });
+  });
+
+  it('accepts an explicit opt-in with full access and rejects limited access and non-booleans', async () => {
+    const { controller, create } = make(true);
+    const config = { accountId: 'a', domainsCompanySlug: 'client', autoArchiveExpiredDomains: true };
+    const dto = { driver: 'cloudflare', name: 'cf', config };
+    await expect(controller.create(ACTOR, dto as never, req)).rejects.toThrow(/full access/);
+    const admin = { id: 'admin', role: 'SUPER_ADMIN' } as never;
+    await expect(controller.create(admin, {
+      ...dto, config: { ...config, autoArchiveExpiredDomains: 'false' },
+    } as never, req)).rejects.toThrow(/on or off/);
+    expect(create).not.toHaveBeenCalled();
+    await controller.create(admin, dto as never, req);
+    expect(create.mock.calls[0]![1].config).toEqual({ ...config, domainsCompanyId: COMPANY.id });
   });
 
   it('refuses a company the saver cannot manage domains in', async () => {
@@ -582,6 +634,10 @@ describe('IntegrationsController Cloudflare domains company binding', () => {
       { config: { accountId: 'a', domainsCompanySlug: 'client', note: 'x' } } as never,
       req,
     );
+    await expect(controller.update(ACTOR, '00000000-0000-4000-8000-000000000001', {
+      config: { accountId: 'a', domainsCompanySlug: 'client', autoArchiveExpiredDomains: true },
+    } as never, req)).rejects.toThrow(/full access/);
+    expect(update).toHaveBeenCalledTimes(1);
     expect(can).not.toHaveBeenCalled();
     expect(findUnique).not.toHaveBeenCalled();
     expect(update.mock.calls[0]![2].config).toEqual({
@@ -589,6 +645,75 @@ describe('IntegrationsController Cloudflare domains company binding', () => {
       accountId: 'a',
       domainsCompanySlug: 'client',
       domainsCompanyId: COMPANY.id,
+    });
+  });
+
+  describe('while automatic archiving is on', () => {
+    const ID = '00000000-0000-4000-8000-000000000001';
+    const ADMIN = { id: 'admin', role: 'SUPER_ADMIN' } as never;
+    const stored = {
+      accountId: 'a',
+      domainsCompanySlug: 'client',
+      domainsCompanyId: COMPANY.id,
+      autoArchiveExpiredDomains: true,
+    };
+    const { domainsCompanyId: _id, ...sent } = stored;
+
+    function makeStored() {
+      const update = jest.fn(async (_u: unknown, _id: string, dto: { config: unknown }, ..._rest: unknown[]) => dto);
+      const controller = new IntegrationsController(
+        { update, get: jest.fn().mockResolvedValue({ driver: 'cloudflare', config: stored }) } as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        { company: { findUnique: jest.fn().mockResolvedValue(COMPANY) } } as never,
+        { can: jest.fn().mockResolvedValue({ allowed: true }) } as never,
+      );
+      const save = (user: never, config: Record<string, unknown>) =>
+        controller.update(user, ID, { config } as never, req);
+      return { update, save };
+    }
+
+    it('lets someone with limited access save other changes, on condition the config is unchanged', async () => {
+      const { save, update } = makeStored();
+      await save(ACTOR, { ...sent, note: 'x' });
+      expect(update.mock.calls[0]![2].config).toEqual({ ...stored, note: 'x' });
+      expect(update.mock.calls[0]![4]).toEqual(stored);
+    });
+
+    it.each([{ accountId: 'b' }, { domainsCompanySlug: 'other' }])(
+      'tells someone with limited access what to do when they change %j, and lets full access do it',
+      async (change) => {
+        const { save, update } = makeStored();
+        await expect(save(ACTOR, { ...sent, ...change })).rejects.toThrow(/archiving is on.*Ask them/);
+        expect(update).not.toHaveBeenCalled();
+        await save(ADMIN, { ...sent, ...change });
+        expect(update).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each([undefined, null, ''])('drops the setting with the company (%j)', async (slug) => {
+      const { save, update } = makeStored();
+      await save(ACTOR, { ...stored, domainsCompanySlug: slug });
+      expect(update.mock.calls[0]![2].config).toEqual({ accountId: 'a', domainsCompanySlug: slug });
+    });
+
+    it('keeps the setting when a save does not mention it', async () => {
+      const { autoArchiveExpiredDomains: _on, ...stale } = sent;
+      const { save, update } = makeStored();
+      await save(ACTOR, { ...stale, note: 'x' });
+      expect(update.mock.calls[0]![2].config).toEqual({ ...stored, note: 'x' });
+      await save(ADMIN, { ...stale, domainsCompanySlug: 'other' });
+      expect(update.mock.calls[1]![2].config).toMatchObject({ domainsCompanySlug: 'other', autoArchiveExpiredDomains: true });
+      await expect(save(ACTOR, { ...stale, domainsCompanySlug: 'other' })).rejects.toThrow(/archiving is on.*Ask them/);
+    });
+
+    it('lets someone with limited access turn it off', async () => {
+      const { save, update } = makeStored();
+      await save(ACTOR, { ...sent, accountId: 'b', autoArchiveExpiredDomains: false });
+      expect(update.mock.calls[0]![2].config).toMatchObject({ accountId: 'b', autoArchiveExpiredDomains: false });
     });
   });
 
@@ -623,14 +748,14 @@ describe('IntegrationsController Cloudflare domains company binding', () => {
     expect(can).toHaveBeenCalled();
   });
 
-  it('discards a client-supplied company id', async () => {
+  it('discards a client-supplied company id and archive setting when domain sync is off', async () => {
     const { controller, create } = make(true);
     await controller.create(
       ACTOR,
       {
         driver: 'cloudflare',
         name: 'cf',
-        config: { accountId: 'a', domainsCompanyId: '00000000-0000-4000-8000-0000000000ff' },
+        config: { accountId: 'a', domainsCompanyId: '00000000-0000-4000-8000-0000000000ff', autoArchiveExpiredDomains: true },
       } as never,
       req,
     );

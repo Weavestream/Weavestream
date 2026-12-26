@@ -182,6 +182,10 @@ export function CredentialsTab({
       return;
     }
     toast.push('Integration saved.', 'ok');
+    // The server may store less than was sent: without a company it drops the
+    // archive setting, which must not come back with the next company.
+    const saved = res.data.config;
+    if (!plan) setConfig((current) => (current === config ? { ...saved } : current));
     setRotateSecret(false);
     setSecret({});
     router.refresh();

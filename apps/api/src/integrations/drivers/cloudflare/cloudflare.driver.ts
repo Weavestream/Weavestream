@@ -28,6 +28,13 @@ export const cloudflareConfigSchema = z.object({
    * cannot supply it (the controller always overwrites or strips it).
    */
   domainsCompanyId: z.guid().optional(),
+  /**
+   * Archive a lapsed domain once Cloudflare has stopped listing its
+   * registration. The sync runs with no user in context and domains can be
+   * moved to any company, so the controller lets only someone with full access
+   * to every company turn it on.
+   */
+  autoArchiveExpiredDomains: z.boolean().default(false),
 });
 export type CloudflareConfig = z.infer<typeof cloudflareConfigSchema>;
 
@@ -80,6 +87,15 @@ export class CloudflareDriver {
         required: false,
         description:
           'Optional. When set, every domain on this Cloudflare account (Registrar registrations and DNS zones) is synced into Domains on each run, with registration, expiry, auto-renew and nameservers. New domains go to this company; a domain you move to another company stays there. The token then also needs Zone » Zone » Read and read access to Registrar on this account; Test connection checks both. Leave empty to turn domain sync off.',
+      },
+      {
+        key: 'autoArchiveExpiredDomains',
+        label: 'Automatically archive expired domains',
+        kind: 'boolean',
+        required: false,
+        default: false,
+        description:
+          'Expired domains stay visible while Cloudflare still lists the registration. A domain is archived when a later sync, at least 12 hours after the first one that missed the registration, still cannot find it, even if the DNS zone remains. Domains that were already missing stay listed. You can restore an archived domain in Domains.',
       },
     ],
     secretFields: [

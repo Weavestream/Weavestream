@@ -267,32 +267,50 @@ export class AuditLogService {
    * change (e.g. a PATCH that only set fields to their existing value).
    */
   async logChange(options: LogChangeOptions): Promise<void> {
-    const keys = options.fields ?? collectKeys(options.before, options.after);
-    const before: Record<string, unknown> = {};
-    const after: Record<string, unknown> = {};
-    let changed = false;
-    for (const k of keys) {
-      const b = options.before?.[k] ?? null;
-      const a = options.after?.[k] ?? null;
-      if (!equalish(b, a)) {
-        before[k] = b;
-        after[k] = a;
-        changed = true;
-      }
-    }
-    if (!changed) return;
-    await this.log({
-      actorId: options.actorId,
-      action: options.action,
-      entityType: options.entityType,
-      entityId: options.entityId,
-      companyId: options.companyId ?? null,
-      ip: options.ip ?? null,
-      userAgent: options.userAgent ?? null,
-      before,
-      after,
-    });
+    const entry = changeEntry(options);
+    if (entry) await this.log(entry);
   }
+
+  /**
+   * `logChange` in the caller's transaction. Returns the row to `dispatch`
+   * after the commit, or null when nothing changed.
+   */
+  async logChangeWithClient(
+    client: Prisma.TransactionClient,
+    options: LogChangeOptions,
+  ): Promise<PersistedAuditEntry | null> {
+    const entry = changeEntry(options);
+    return entry ? this.logWithClient(client, entry) : null;
+  }
+}
+
+/** The audit entry with only the fields that differ, or null when none does. */
+function changeEntry(options: LogChangeOptions): AuditEntry | null {
+  const keys = options.fields ?? collectKeys(options.before, options.after);
+  const before: Record<string, unknown> = {};
+  const after: Record<string, unknown> = {};
+  let changed = false;
+  for (const k of keys) {
+    const b = options.before?.[k] ?? null;
+    const a = options.after?.[k] ?? null;
+    if (!equalish(b, a)) {
+      before[k] = b;
+      after[k] = a;
+      changed = true;
+    }
+  }
+  if (!changed) return null;
+  return {
+    actorId: options.actorId,
+    action: options.action,
+    entityType: options.entityType,
+    entityId: options.entityId,
+    companyId: options.companyId ?? null,
+    ip: options.ip ?? null,
+    userAgent: options.userAgent ?? null,
+    before,
+    after,
+  };
 }
 
 function collectKeys(

@@ -13,6 +13,16 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+
+- Cloudflare domain sync can now **automatically archive expired domains** when Cloudflare drops their registration. The option is off by default, and only someone with full access to every company can turn it on. Expired domains stay visible while Cloudflare still lists them. A domain is archived only when a second sync, at least 12 hours after the first one that missed the registration, still cannot find it. Each archive appears in the audit log and can be undone in Domains. ([#186](https://github.com/Weavestream/Weavestream/issues/186))
+
+### Changed
+
+- Cloudflare domain sync now fails, and changes nothing, when Cloudflare returns an incomplete list. Before, domains left out of such a list could be flagged as no longer on the account.
+- A domain that changes while a Cloudflare domain sync runs is now skipped and updated by the next sync. If a sync stops partway, the domains it already updated are still checked right away.
+- Adding or changing an integration now saves its audit log entry in the same step, so neither can exist without the other. The entry for a new Cloudflare integration also shows when automatic archiving is on.
+
 ## [1.19.1] - 2026-12-23
 
 ### Fixed

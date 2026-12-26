@@ -115,6 +115,12 @@ export const driverFieldDescriptorSchema = z.object({
   options: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
   /** Driver-recommended default for booleans / selects / numbers. */
   default: z.unknown().optional(),
+  /**
+   * Why the current user cannot change this field, set per request. The form
+   * shows the field read-only with this text; the API checks the save itself.
+   * Only checkbox fields (booleans that default to false) support it.
+   */
+  disabledReason: z.string().min(1).optional(),
 });
 
 export type DriverFieldDescriptor = z.infer<typeof driverFieldDescriptorSchema>;

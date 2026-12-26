@@ -317,7 +317,12 @@ export const cloudflareDomainSyncResultSchema = z.object({
   updated: z.number().int().nonnegative(),
   adopted: z.number().int().nonnegative(),
   missing: z.number().int().nonnegative(),
-  /** Domains left alone: archived, another company's manual row, another integration's. */
+  /** Expired domains the optional setting archived. Absent when it is off, and on older runs. */
+  archived: z.number().int().nonnegative().optional(),
+  /**
+   * Domains left alone: archived, another company's manual row, another
+   * integration's, changed mid-run, or not the actor's to archive.
+   */
   skipped: z.number().int().nonnegative().default(0),
 });
 export type CloudflareDomainSyncResult = z.infer<typeof cloudflareDomainSyncResultSchema>;

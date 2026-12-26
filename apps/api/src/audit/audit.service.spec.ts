@@ -184,6 +184,23 @@ describe('AuditLogService.logChange (Phase 9a)', () => {
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
 
+  it('logChangeWithClient writes in the given transaction and leaves the hooks to the caller', async () => {
+    const prisma = makePrisma();
+    const tx = makePrisma();
+    const svc = new AuditLogService(prisma as never);
+    const hook = jest.fn();
+    svc.registerHook(hook);
+    const change = { actorId: 'a', action: 'x.update', entityType: 'X', entityId: 'x', before: { a: 1, b: 2 } };
+
+    await expect(svc.logChangeWithClient(tx as never, { ...change, after: { a: 1, b: 2 } })).resolves.toBeNull();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+
+    await svc.logChangeWithClient(tx as never, { ...change, after: { a: 1, b: 3 } });
+    expect(tx.auditLog.create.mock.calls[0]![0]).toMatchObject({ data: { before: { b: 2 }, after: { b: 3 } } });
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+    expect(hook).not.toHaveBeenCalled();
+  });
+
   it('treats Date vs ISO string as equal', async () => {
     const prisma = makePrisma();
     const svc = new AuditLogService(prisma as never);

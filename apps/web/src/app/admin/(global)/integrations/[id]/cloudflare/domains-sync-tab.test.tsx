@@ -63,6 +63,30 @@ it('shows the counts of a successful run', () => {
   ).toBeInTheDocument();
 });
 
+it('reports automatic archives separately from missing domains', () => {
+  render(
+    <DomainsSyncTab
+      integration={integration}
+      initialRun={run({ result: { enabled: true, created: 0, updated: 1, adopted: 0, missing: 1, archived: 2 } })}
+    />,
+  );
+  expect(screen.getByText(/1 no longer on the account, 2 automatically archived/)).toBeInTheDocument();
+});
+
+it.each([
+  [false, /stay listed until you archive them/],
+  [true, /a second sync at least 12 hours later confirms it/],
+])('says what happens to domains that leave the account (archiving: %s)', (on, text) => {
+  const { config } = integration as { config: object };
+  render(
+    <DomainsSyncTab
+      integration={{ id: 'int-1', config: { ...config, autoArchiveExpiredDomains: on } } as never}
+      initialRun={null}
+    />,
+  );
+  expect(screen.getByText(text)).toBeInTheDocument();
+});
+
 it('polls a started run until it ends, then reports the failure', async () => {
   jest.useFakeTimers();
   apiFetch

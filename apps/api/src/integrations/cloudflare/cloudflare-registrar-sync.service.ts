@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   HttpException,
   Injectable,
   Logger,
@@ -10,7 +11,7 @@ import { Prisma, type MonitoredDomain } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { domainHostnameSchema } from '@weavestream/shared';
 import { PrismaService } from '../../prisma/prisma.service.js';
-import { AuditLogService } from '../../audit/audit.service.js';
+import { AuditLogService, type PersistedAuditEntry } from '../../audit/audit.service.js';
 import { AUDIT_ACTIONS } from '../../audit/audit-actions.js';
 import { EnvService } from '../../config/env.service.js';
 import { RedisService } from '../../redis/redis.service.js';
@@ -26,6 +27,7 @@ import { IntegrationDriverRegistry } from '../drivers/integration-driver.registr
 import { cloudflareConfigSchema } from '../drivers/cloudflare/cloudflare.driver.js';
 import { CloudflareApiError } from '../drivers/cloudflare/cloudflare-api.client.js';
 import { DriverAuthError, DriverRateLimitError } from '../drivers/integration-driver.js';
+import { STALE_CONFIRM_DELAY_MS } from '../reconstruction/integration-provenance.service.js';
 import { describeError } from '../../common/describe-error.js';
 import { isRegistrationLapsed } from './registrar-expiry.js';
 
@@ -98,11 +100,19 @@ export type RegistrarSyncResult = CloudflareDomainSyncResult;
  * So a domain moved to a client company stays there, and the sync only ever
  * rewrites the registrar columns.
  *
- * Never deletes or archives. A domain that disappears from the account
- * (transferred out, expired, moved to a different Cloudflare account) gets
- * `registrarMissingSince` stamped and keeps its history; an operator decides
- * whether to archive it. One that had lapsed also keeps its last registrar
- * facts, so it stays listed as expired (see `registrarExpiry`).
+ * Never deletes. A domain that disappears from the account (transferred out,
+ * expired, moved to a different Cloudflare account) gets
+ * `registrarMissingSince` stamped and keeps its history. One that had lapsed
+ * also keeps its last registrar facts, so it stays listed as expired (see
+ * `registrarExpiry`). An operator decides whether to archive it, with one
+ * exception: when `autoArchiveExpiredDomains` is on, a lapsed domain of this
+ * account is archived once a second sync, at least 12 hours after the first
+ * miss, still finds no registration (`registrarArchiveAfter`). While a
+ * connected Google Workspace or Microsoft 365 tenant of its company lists the
+ * domain (`connectedTenants`) it stays, and each sync moves that date to 12
+ * hours ahead. Turning the setting off clears the date
+ * (`IntegrationsService.update`). A domain restored after an archive stays
+ * listed until its registration comes back and lapses again.
  */
 @Injectable()
 export class CloudflareRegistrarSyncService {
@@ -254,12 +264,17 @@ export class CloudflareRegistrarSyncService {
       // One id for the Cloudflare requests, the server log and, on an
       // internal failure, the reference the operator sees.
       const correlationId = randomUUID();
+      const recheckIds: string[] = [];
       let result: RegistrarSyncResult;
       try {
-        result = await this.run(integrationId, actorId, meta, startWrites, runId, correlationId);
+        result = await this.run(integrationId, actorId, meta, startWrites, runId, correlationId, recheckIds);
       } catch (err) {
         await this.recordFailure(runId, integrationId, actorId, meta, err, correlationId);
         throw err;
+      } finally {
+        // Also after a failure: the rows are committed, and the next run
+        // would see no change on them and never ask for the check.
+        await this.queueRechecks(recheckIds, actorId);
       }
       await this.finishRun(runId, 'succeeded', { totals: result });
       await this.pruneRuns(integrationId);
@@ -392,6 +407,55 @@ export class CloudflareRegistrarSyncService {
     }
   }
 
+  /**
+   * New domains, and ones whose expiry changed, are checked now rather than
+   * at the nightly sweep, so a renewal clears "Expired" at once. Best effort:
+   * a queue hiccup must not fail the sync.
+   */
+  private async queueRechecks(domainIds: string[], actorId: string | null): Promise<void> {
+    for (const domainId of domainIds) {
+      await this.queues
+        .enqueueDomainCheck({ kind: 'single', domainId, actorId })
+        .catch((err: unknown) =>
+          this.logger.warn(
+            `Check for synced domain ${domainId} not queued: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
+    }
+  }
+
+  /**
+   * The tenants whose domain sync can still reach a company, as `tenantKey`s:
+   * connected, and mapped to that company. Being paused or needing a
+   * reconnect does not remove one. Disconnecting a tenant or removing its
+   * mapping does, and leaves what the tenant last reported on the domains.
+   */
+  private async connectedTenants(): Promise<Set<string>> {
+    const integrations = await this.prisma.integration.findMany({
+      where: { connections: { some: {} } },
+      select: {
+        id: true,
+        connections: { select: { externalOrgId: true } },
+        companyMappings: { select: { externalOrgId: true, companyId: true } },
+      },
+    });
+    return new Set(
+      integrations.flatMap(({ id, connections, companyMappings }) => {
+        // Any case, like the lookup of a mapping's connection: Microsoft
+        // tenant ids are GUIDs.
+        const orgs = new Set(connections.map((c) => c.externalOrgId.toLowerCase()));
+        return companyMappings
+          .filter((m) => orgs.has(m.externalOrgId.toLowerCase()))
+          .map((m) => tenantKey(id, m.companyId));
+      }),
+    );
+  }
+
+  /**
+   * Reads Cloudflare, then writes. Each row whose status is out of date once
+   * written (new, or with a changed expiry or lapse) is added to
+   * `recheckIds`, which the caller queues whether or not the run completes.
+   */
   private async run(
     integrationId: string,
     actorId: string | null,
@@ -399,6 +463,7 @@ export class CloudflareRegistrarSyncService {
     startWrites: () => Promise<number>,
     runId: string,
     correlationId: string,
+    recheckIds: string[],
   ): Promise<RegistrarSyncResult> {
     const integration = await this.prisma.integration.findUnique({
       where: { id: integrationId },
@@ -449,15 +514,18 @@ export class CloudflareRegistrarSyncService {
       correlationId,
     );
     const deadline = await startWrites();
+    const tenants = config.autoArchiveExpiredDomains ? await this.connectedTenants() : new Set<string>();
 
     const now = new Date();
     const seen = new Set<string>();
     const createdNames: string[] = [];
     const adoptedNames: string[] = [];
-    /** Registration dropped after it lapsed; the DNS zone is still listed. */
+    /**
+     * First found missing in this run: gone from the account, or a lapsed
+     * registration dropped while its DNS zone is still listed.
+     */
     const droppedNames: string[] = [];
-    /** Rows whose status is out of date: new, or with a changed expiry or lapse (a renewal). */
-    const recheckIds: string[] = [];
+    const archivedNames: string[] = [];
     const skipped: Record<string, string> = {};
 
     // Checked immediately before every write: past the deadline the lock may
@@ -467,6 +535,152 @@ export class CloudflareRegistrarSyncService {
     const assertBudget = () => {
       if (Date.now() > deadline) {
         throw new RegistrarSyncError('The sync ran out of time. Domains not reached are updated on the next run.');
+      }
+    };
+
+    /** The optional setting covers this row: lapsed, and this account's own. */
+    const covered = (row: MonitoredDomain) =>
+      config.autoArchiveExpiredDomains &&
+      row.source === 'CLOUDFLARE' &&
+      row.integrationId === integrationId &&
+      row.cloudflareAccountId === config.accountId &&
+      isRegistrationLapsed(row.registrarStatuses);
+
+    /** A Google Workspace or Microsoft 365 tenant still connected lists the row's domain. */
+    const listedByTenant = (row: MonitoredDomain) =>
+      (row.workspaceRole !== null &&
+        row.workspaceMissingSince === null &&
+        tenants.has(tenantKey(row.workspaceIntegrationId, row.companyId))) ||
+      (row.microsoftDefault !== null &&
+        row.microsoftMissingSince === null &&
+        tenants.has(tenantKey(row.microsoftIntegrationId, row.companyId)));
+
+    /**
+     * When a domain without a registration may be archived. Never archive on a
+     * surprise: the first miss only sets the date, and a sync that still
+     * misses the registration after it archives. A tenant that lists the
+     * domain keeps moving the date ahead, so the wait starts over when it
+     * stops. Null = not in this cycle: the row is not covered (any more), or
+     * it was already missing without a date (restored, or missing before the
+     * setting was turned on).
+     */
+    const archiveAfter = (row: MonitoredDomain): Date | null => {
+      const firstMiss = row.registrarMissingSince === null;
+      if (!covered(row) || (!firstMiss && !row.registrarArchiveAfter)) return null;
+      return firstMiss || listedByTenant(row)
+        ? new Date(now.getTime() + STALE_CONFIRM_DELAY_MS)
+        : row.registrarArchiveAfter;
+    };
+
+    /**
+     * The row as it was read. A check, an edit or another sync can change it
+     * before the write; it is then left for the next run.
+     */
+    const unchanged = (row: MonitoredDomain) => ({
+      id: row.id,
+      companyId: row.companyId,
+      integrationId: row.integrationId,
+      updatedAt: row.updatedAt,
+      archivedAt: null,
+    });
+
+    /**
+     * Whether the integration is still as this run read it, and holds it so
+     * until the transaction ends. Asked before a write that depends on the
+     * setting: a date, a first miss without one, and an archive. Saving the
+     * settings locks the same row first and clears the dates when archiving
+     * is turned off, so that save either waits for the write, or has
+     * committed and is seen here.
+     */
+    const settingsHold = async (tx: Prisma.TransactionClient): Promise<boolean> => {
+      await tx.$executeRaw`SELECT id FROM integrations WHERE id = ${integrationId}::uuid FOR SHARE`;
+      const same = await tx.integration.count({
+        where: { id: integrationId, status: 'ACTIVE', config: { equals: ctx.config as Prisma.InputJsonObject } },
+      });
+      return same > 0;
+    };
+
+    /**
+     * Marks a row without a registration. False when it or the settings
+     * changed. A first miss without a date says the setting did not cover the
+     * domain, for this whole cycle, so it needs the settings as much as a
+     * date does.
+     */
+    const stampMissing = async (
+      tx: Prisma.TransactionClient,
+      row: MonitoredDomain,
+      archiveDate: Date | null,
+      facts: Prisma.MonitoredDomainUncheckedUpdateManyInput = {},
+    ): Promise<boolean> => {
+      if ((archiveDate || row.registrarMissingSince === null) && !(await settingsHold(tx))) return false;
+      const { count } = await tx.monitoredDomain.updateMany({
+        where: unchanged(row),
+        data: {
+          ...facts,
+          registrarMissingSince: row.registrarMissingSince ?? now,
+          registrarArchiveAfter: archiveDate,
+        },
+      });
+      return count > 0;
+    };
+
+    const mayWriteCompany = async (tx: Prisma.TransactionClient, companyId: string): Promise<boolean> => {
+      if (!actorId) return true;
+      try {
+        await this.audit.assertIntegrationActor(actorId, companyId, tx);
+        return true;
+      } catch (err) {
+        if (err instanceof ForbiddenException) return false;
+        throw err;
+      }
+    };
+
+    /** The caller holds the hostname lock. */
+    const archive = async (tx: Prisma.TransactionClient, row: MonitoredDomain): Promise<WriteOutcome> => {
+      // The date stays on the row, so the next scheduled run archives it.
+      if (!(await mayWriteCompany(tx, row.companyId))) {
+        return { kind: 'skip', reason: 'not archived: the person who ran the sync cannot manage domains in its company' };
+      }
+      if (!(await settingsHold(tx))) return CHANGED_DURING_SYNC;
+      const { count } = await tx.monitoredDomain.updateMany({
+        where: { ...unchanged(row), registrarArchiveAfter: row.registrarArchiveAfter },
+        data: { archivedAt: now, registrarArchiveAfter: null },
+      });
+      if (!count) return CHANGED_DURING_SYNC;
+      const audit = await this.audit.logWithClient(tx, {
+        actorId,
+        action: AUDIT_ACTIONS.domain.archive,
+        entityType: 'MonitoredDomain',
+        entityId: row.id,
+        companyId: row.companyId,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        before: { archivedAt: null, registrarStatuses: row.registrarStatuses },
+        after: { archivedAt: now, reason: 'Cloudflare dropped an expired registration', integrationId, runId },
+      });
+      return { kind: 'archive', audit };
+    };
+
+    const record = (hostname: string, outcome: WriteOutcome): void => {
+      if (outcome.kind === 'adopt') {
+        result.adopted += 1;
+        adoptedNames.push(hostname);
+        if (outcome.recheck) recheckIds.push(outcome.id);
+      } else if (outcome.kind === 'update') {
+        result.updated += 1;
+        if (outcome.recheck) recheckIds.push(outcome.id);
+      } else if (outcome.kind === 'archive') {
+        this.audit.dispatch(outcome.audit);
+        archivedNames.push(hostname);
+      } else if (outcome.kind === 'dropped') {
+        droppedNames.push(hostname);
+      } else if (outcome.kind === 'skip') {
+        result.skipped += 1;
+        skipped[hostname] = outcome.reason;
+      } else {
+        result.created += 1;
+        createdNames.push(hostname);
+        recheckIds.push(outcome.id);
       }
     };
 
@@ -492,6 +706,7 @@ export class CloudflareRegistrarSyncService {
         nameservers: d.nameservers,
         registrarSyncedAt: now,
         registrarMissingSince: null,
+        registrarArchiveAfter: null,
       } satisfies Prisma.MonitoredDomainUncheckedUpdateInput;
 
       assertBudget();
@@ -512,25 +727,19 @@ export class CloudflareRegistrarSyncService {
             // listed after the domain itself is gone. Keep what Cloudflare
             // last said about it: blank facts would hide that it expired.
             if (!d.cloudflareRegistration && isRegistrationLapsed(row.registrarStatuses)) {
-              const alreadyDropped = row.registrarMissingSince !== null;
-              await tx.monitoredDomain.update({
-                where: { id: row.id },
-                data: {
-                  integrationId,
-                  nameservers: d.nameservers,
-                  registrarSyncedAt: now,
-                  registrarMissingSince: row.registrarMissingSince ?? now,
-                },
-              });
-              return alreadyDropped
+              const archiveDate = archiveAfter(row);
+              if (archiveDate && archiveDate <= now) return archive(tx, row);
+              const facts = { integrationId, nameservers: d.nameservers, registrarSyncedAt: now };
+              if (!(await stampMissing(tx, row, archiveDate, facts))) return CHANGED_DURING_SYNC;
+              return row.registrarMissingSince !== null
                 ? { kind: match.kind, id: row.id, recheck: false }
                 : { kind: 'dropped' };
             }
             const recheck =
               row.registrarExpiresAt?.getTime() !== d.expiresAt?.getTime() ||
               isRegistrationLapsed(row.registrarStatuses) !== isRegistrationLapsed(d.registryStatuses);
-            await tx.monitoredDomain.update({ where: { id: row.id }, data: registrarData });
-            return { kind: match.kind, id: row.id, recheck };
+            const { count } = await tx.monitoredDomain.updateMany({ where: unchanged(row), data: registrarData });
+            return count ? { kind: match.kind, id: row.id, recheck } : CHANGED_DURING_SYNC;
           }
           if (match.kind === 'skip') return match;
           const row = await tx.monitoredDomain.create({
@@ -550,53 +759,44 @@ export class CloudflareRegistrarSyncService {
           throw err;
         });
 
-      if (outcome.kind === 'adopt') {
-        result.adopted += 1;
-        adoptedNames.push(hostname);
-        if (outcome.recheck) recheckIds.push(outcome.id);
-      } else if (outcome.kind === 'update') {
-        result.updated += 1;
-        if (outcome.recheck) recheckIds.push(outcome.id);
-      } else if (outcome.kind === 'dropped') {
-        droppedNames.push(hostname);
-      } else if (outcome.kind === 'skip') {
-        result.skipped += 1;
-        skipped[hostname] = outcome.reason;
-      } else {
-        result.created += 1;
-        createdNames.push(hostname);
-        recheckIds.push(outcome.id);
-      }
+      record(hostname, outcome);
     }
 
-    // Owned rows Cloudflare stopped reporting. Only stamp the first time so
-    // the date records when it went missing, not the latest sweep.
-    const owned = await this.prisma.monitoredDomain.findMany({
-      where: { integrationId, archivedAt: null, registrarMissingSince: null },
-      select: { id: true, hostname: true },
+    // Owned rows Cloudflare does not list: newly missing, or waiting for the
+    // miss that archives them. `registrarMissingSince` is only stamped the
+    // first time, so it records when the domain went missing, not the latest
+    // sweep.
+    const gone = await this.prisma.monitoredDomain.findMany({
+      where: {
+        integrationId,
+        archivedAt: null,
+        hostname: { notIn: [...seen] },
+        OR: [{ registrarMissingSince: null }, { registrarArchiveAfter: { not: null } }],
+      },
     });
-    const gone = owned.filter((r) => !seen.has(r.hostname));
-    if (gone.length > 0) {
+    for (const row of gone) {
       assertBudget();
-      await this.prisma.monitoredDomain.updateMany({
-        where: { id: { in: gone.map((r) => r.id) } },
-        data: { registrarMissingSince: now },
+      const archiveDate = archiveAfter(row);
+      const due = archiveDate !== null && archiveDate <= now;
+      const firstMiss = row.registrarMissingSince === null;
+      // Still waiting, and no tenant moved the date.
+      if (!firstMiss && !due && archiveDate === row.registrarArchiveAfter) continue;
+      const outcome = await this.prisma.$transaction(async (tx): Promise<WriteOutcome | null> => {
+        if (due) {
+          // The Google Workspace and Microsoft 365 syncs verify a domain
+          // under this lock, so one that just did has changed the row, and
+          // one that comes next sees the archive.
+          await lockDomainHostname(tx, row.hostname);
+          return archive(tx, row);
+        }
+        if (!(await stampMissing(tx, row, archiveDate))) return CHANGED_DURING_SYNC;
+        // Not missing for the first time: only the date moved or was cleared.
+        return firstMiss ? { kind: 'dropped' } : null;
       });
+      if (outcome) record(row.hostname, outcome);
     }
-    result.missing = gone.length + droppedNames.length;
-
-    // New domains, and ones whose expiry changed, are checked now rather than
-    // at the nightly sweep, so a renewal clears "Expired" at once. Best
-    // effort: a queue hiccup must not fail the sync.
-    for (const domainId of recheckIds) {
-      await this.queues
-        .enqueueDomainCheck({ kind: 'single', domainId, actorId })
-        .catch((err: unknown) =>
-          this.logger.warn(
-            `Check for synced domain ${domainId} not queued: ${err instanceof Error ? err.message : String(err)}`,
-          ),
-        );
-    }
+    result.missing = droppedNames.length;
+    if (config.autoArchiveExpiredDomains) result.archived = archivedNames.length;
 
     await this.audit.log({
       actorId,
@@ -613,7 +813,8 @@ export class CloudflareRegistrarSyncService {
         skipped,
         createdHostnames: createdNames,
         adoptedHostnames: adoptedNames,
-        missingHostnames: [...gone.map((r) => r.hostname), ...droppedNames],
+        missingHostnames: droppedNames,
+        archivedHostnames: archivedNames,
       },
     });
 
@@ -625,7 +826,9 @@ export class CloudflareRegistrarSyncService {
  * Transaction-scoped advisory lock on a hostname, taken by every sync that
  * may create a MonitoredDomain (Cloudflare registrar, Google Workspace,
  * Microsoft 365) so
- * their find-then-create steps never race each other into a duplicate.
+ * their find-then-create steps never race each other into a duplicate. The
+ * registrar sync also holds it while it archives, so an archive never crosses
+ * a sync that is verifying the same domain.
  */
 export async function lockDomainHostname(tx: Prisma.TransactionClient, hostname: string): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('weavestream:cf-registrar-hostname'), hashtext(${hostname}))`;
@@ -635,8 +838,15 @@ export async function lockDomainHostname(tx: Prisma.TransactionClient, hostname:
 type WriteOutcome =
   | { kind: 'update' | 'adopt'; id: string; recheck: boolean }
   | { kind: 'dropped' }
+  | { kind: 'archive'; audit: PersistedAuditEntry }
   | { kind: 'skip'; reason: string }
   | { kind: 'create'; id: string };
+
+/** One provider integration in one company; see `connectedTenants`. */
+const tenantKey = (integrationId: string | null, companyId: string) => `${integrationId}:${companyId}`;
+
+/** Someone else wrote the row, or the settings the write depends on, since this run read it. */
+const CHANGED_DURING_SYNC: WriteOutcome = { kind: 'skip', reason: 'changed during the sync' };
 
 export type RowMatch =
   | { kind: 'update' | 'adopt'; row: MonitoredDomain }

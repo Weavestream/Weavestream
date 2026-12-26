@@ -537,7 +537,9 @@ export class DomainsService {
     await this.assertHostnameFree(companyId, existing.hostname, id);
     await this.prisma.monitoredDomain.updateMany({
       where: { id, companyId },
-      data: { archivedAt: null },
+      // Also cancels a pending automatic archive, so the next Cloudflare sync
+      // does not archive the domain again.
+      data: { archivedAt: null, registrarArchiveAfter: null },
     });
     const updated = await this.prisma.monitoredDomain.findFirstOrThrow({
       where: { id, companyId },

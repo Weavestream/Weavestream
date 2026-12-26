@@ -2,6 +2,7 @@ import {
   DriverAuthError,
   DriverRateLimitError,
 } from '../integration-driver.js';
+import { domainHostnameSchema } from '@weavestream/shared';
 import { fetchWithRetry } from '../driver-utils.js';
 
 const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
@@ -46,6 +47,7 @@ interface CloudflareEnvelope<T> {
   result: T;
   result_info?: {
     page?: number;
+    count?: number;
     total_pages?: number;
     total_count?: number;
     /** Registrar registrations: opaque next-page token, '' on the last page. */
@@ -130,6 +132,8 @@ const REGISTRAR_AUTH_HINT =
 /** Pagination ceiling (50/page → 10,000 domains); hitting it is an error, not a truncation. */
 const MAX_PAGES = 200;
 
+const ZONES_PER_PAGE = 50;
+
 /** Zone states that still represent a domain the account controls. */
 const LIVE_ZONE_STATUSES = new Set(['active', 'pending', 'initializing']);
 
@@ -144,6 +148,18 @@ export class CloudflareApiError extends Error {
     super(message);
     this.name = 'CloudflareApiError';
   }
+}
+
+/**
+ * Normalised name of a listed zone or registration, or null when it has none.
+ * A name Domains cannot hold (Unicode, an underscore, a slash) is returned
+ * lowercased as Cloudflare sent it, so one such record does not fail the
+ * listing: the sync skips it, and no stored domain can have that name.
+ */
+function recordName(v: unknown): string | null {
+  if (typeof v !== 'string' || !v.trim()) return null;
+  const parsed = domainHostnameSchema.safeParse(v);
+  return parsed.success ? parsed.data : v.trim().toLowerCase();
 }
 
 function parseDate(v: string | null | undefined): Date | null {
@@ -306,22 +322,40 @@ export class CloudflareApiClient {
     };
   }
 
-  /** Live zones by lowercased name → assigned nameservers. */
+  /**
+   * Live zones by lowercased name → assigned nameservers. `count` and
+   * `total_count` are not checked: Cloudflare documents the total as ignoring
+   * the search parameters, so on a token with several accounts it can exceed
+   * what this account's pages hold. `total_pages` is optional in Cloudflare's
+   * API: without it, a full page can have another behind it, and a page that
+   * is not full is the last one.
+   */
   private async listZones(
     accountId: string,
     ctx: CloudflareCallContext,
   ): Promise<Map<string, string[]>> {
     const out = new Map<string, string[]>();
     for (let page = 1; page <= MAX_PAGES; page += 1) {
-      const env = await this.fetchZonePage(accountId, page, 50, ctx);
-      const zones = env.result ?? [];
+      const env = await this.fetchZonePage(accountId, page, ZONES_PER_PAGE, ctx);
+      const zones = env.result;
+      const totalPages = env.result_info?.total_pages;
+      if (
+        env.success !== true || !Array.isArray(zones) ||
+        (env.result_info?.page !== undefined && env.result_info.page !== page) ||
+        (totalPages !== undefined &&
+          (!Number.isInteger(totalPages) || totalPages < 0 || (zones.length === 0 && page < totalPages)))
+      ) {
+        throw new CloudflareApiError('Cloudflare returned an incomplete zone list');
+      }
       for (const z of zones) {
-        const name = (z.name ?? '').toLowerCase();
-        if (!name || !LIVE_ZONE_STATUSES.has((z.status ?? '').toLowerCase())) continue;
+        const name = recordName(z?.name);
+        if (!name) throw new CloudflareApiError('Cloudflare returned an incomplete zone');
+        // Cloudflare documents the status as optional. A zone without one is
+        // still on the account, so its domain is not treated as gone.
+        if (z.status && !LIVE_ZONE_STATUSES.has(z.status.toLowerCase())) continue;
         out.set(name, z.name_servers ?? []);
       }
-      const totalPages = env.result_info?.total_pages ?? 1;
-      if (zones.length === 0 || page >= totalPages) return out;
+      if (totalPages === undefined ? zones.length < ZONES_PER_PAGE : page >= totalPages) return out;
     }
     throw new CloudflareApiError(`Cloudflare zone list exceeded ${MAX_PAGES} pages`);
   }
@@ -340,16 +374,22 @@ export class CloudflareApiClient {
     let cursor = '';
     for (let page = 1; page <= MAX_PAGES; page += 1) {
       const env = await this.fetchRegistrationPage(accountId, cursor, 50, ctx);
-      if (!Array.isArray(env.result)) {
-        throw new CloudflareApiError('Cloudflare registrations list returned no result array');
+      const next = env.result_info?.cursor;
+      if (
+        env.success !== true || !Array.isArray(env.result) || typeof next !== 'string' ||
+        env.result_info?.count !== env.result.length
+      ) {
+        throw new CloudflareApiError('Cloudflare returned an incomplete registration list');
       }
-      for (const r of env.result) {
-        const name = (r.domain_name ?? '').toLowerCase();
-        if (name) out.set(name, r);
-      }
-      const next = env.result_info?.cursor ?? '';
-      if (!next) return out;
       if (seen.has(next)) throw new CloudflareApiError('Cloudflare registrations list repeated a page cursor');
+      for (const r of env.result) {
+        const name = recordName(r?.domain_name);
+        if (!name || out.has(name)) {
+          throw new CloudflareApiError('Cloudflare returned a registration with a missing or duplicate name');
+        }
+        out.set(name, r);
+      }
+      if (next === '') return out;
       seen.add(next);
       cursor = next;
     }

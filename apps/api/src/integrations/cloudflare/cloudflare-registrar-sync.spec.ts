@@ -1,5 +1,6 @@
-import { Logger } from '@nestjs/common';
+import { ForbiddenException, Logger } from '@nestjs/common';
 import type { MonitoredDomain } from '@prisma/client';
+import { isDeepStrictEqual } from 'node:util';
 import { DriverAuthError } from '../drivers/integration-driver.js';
 import type { CloudflareRegistrarDomain } from '../drivers/cloudflare/cloudflare-api.client.js';
 import { CloudflareRegistrarSyncService, matchRow } from './cloudflare-registrar-sync.service.js';
@@ -16,8 +17,17 @@ function row(p: Partial<MonitoredDomain>): MonitoredDomain {
     integrationId: null,
     archivedAt: null,
     registrarMissingSince: null,
+    registrarArchiveAfter: null,
     registrarExpiresAt: null,
     registrarStatuses: [],
+    cloudflareAccountId: 'acct',
+    workspaceIntegrationId: null,
+    workspaceRole: null,
+    workspaceMissingSince: null,
+    microsoftIntegrationId: null,
+    microsoftDefault: null,
+    microsoftMissingSince: null,
+    updatedAt: new Date(),
     ...p,
   } as MonitoredDomain;
 }
@@ -71,6 +81,20 @@ type SyncRun = {
   error?: string | null;
 };
 
+type Tenant = {
+  id: string;
+  connections: Array<{ externalOrgId: string }>;
+  companyMappings: Array<{ externalOrgId: string; companyId: string }>;
+};
+
+/** A provider integration with one tenant, connected and mapped to the sync's company. */
+const tenant = (id: string, p: Partial<Tenant> = {}): Tenant => ({
+  id,
+  connections: [{ externalOrgId: 'org-a' }],
+  companyMappings: [{ externalOrgId: 'org-a', companyId: HODY }],
+  ...p,
+});
+
 function harness(opts: {
   rows: MonitoredDomain[];
   cfDomains: CloudflareRegistrarDomain[];
@@ -78,6 +102,8 @@ function harness(opts: {
   companyId?: string;
   integrationId?: string;
   accountId?: string;
+  autoArchiveExpiredDomains?: boolean;
+  tenants?: Tenant[];
   locks?: ReturnType<typeof advisoryLocks>;
   runs?: SyncRun[];
 }) {
@@ -87,11 +113,14 @@ function harness(opts: {
   const locks = opts.locks ?? advisoryLocks();
   const rows = opts.rows;
   const runs: SyncRun[] = opts.runs ?? [];
-  const matches = (r: object, w: Record<string, unknown>) =>
+  const matches = (r: object, w: Record<string, unknown>): boolean =>
     Object.entries(w).every(([k, v]) => {
+      if (k === 'OR') return (v as Array<Record<string, unknown>>).some((part) => matches(r, part));
       const actual = (r as Record<string, unknown>)[k];
       if (v && typeof v === 'object' && !(v instanceof Date)) {
-        const op = v as { in?: unknown[]; lt?: Date };
+        const op = v as { in?: unknown[]; notIn?: unknown[]; lt?: Date; not?: null };
+        if (op.not === null) return actual !== null;
+        if (op.notIn) return !op.notIn.includes(actual);
         if (op.in) return op.in.includes(actual);
         if (op.lt) return actual instanceof Date && actual < op.lt;
       }
@@ -101,12 +130,8 @@ function harness(opts: {
   const monitoredDomain = {
     findMany: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
       await tick();
-      return rows.filter((r) => matches(r, where));
-    }),
-    update: jest.fn(async ({ where, data }: { where: { id: string }; data: object }) => {
-      const r = rows.find((x) => x.id === where.id)!;
-      Object.assign(r, data);
-      return r;
+      // Copies, like a real read: a later change to the row does not show in them.
+      return rows.filter((r) => matches(r, where)).map((r) => ({ ...r }));
     }),
     create: jest.fn(async ({ data }: { data: Partial<MonitoredDomain> }) => {
       await tick();
@@ -114,12 +139,20 @@ function harness(opts: {
       rows.push(r);
       return r;
     }),
-    updateMany: jest.fn(
-      async ({ where, data }: { where: { id: { in: string[] } }; data: object }) => {
-        for (const r of rows) if (where.id.in.includes(r.id)) Object.assign(r, data);
-        return { count: where.id.in.length };
-      },
-    ),
+    updateMany: jest.fn(async ({ where, data }: { where: Record<string, unknown>; data: object }) => {
+      const hits = rows.filter((r) => matches(r, where));
+      for (const r of hits) Object.assign(r, data, { updatedAt: new Date() });
+      return { count: hits.length };
+    }),
+  };
+  /** Someone else writes `r` right after the sync's next read. */
+  const changeAfterRead = (r: MonitoredDomain) => {
+    const read = monitoredDomain.findMany.getMockImplementation()!;
+    monitoredDomain.findMany.mockImplementationOnce(async (args) => {
+      const found = await read(args);
+      r.updatedAt = new Date(r.updatedAt.getTime() + 1);
+      return found;
+    });
   };
   const integrationSyncRun = {
     create: jest.fn(async ({ data }: { data: Omit<SyncRun, 'id' | 'createdAt'> }) => {
@@ -150,6 +183,7 @@ function harness(opts: {
   };
   const config = {
     accountId,
+    autoArchiveExpiredDomains: opts.autoArchiveExpiredDomains,
     ...(opts.companyId === '' ? {} : { domainsCompanyId: companyId }),
   };
   const prisma = {
@@ -160,6 +194,7 @@ function harness(opts: {
         status: 'ACTIVE',
         config,
       })),
+      findMany: jest.fn(async () => opts.tenants ?? [tenant('google'), tenant('microsoft')]),
     },
     company: { findUnique: jest.fn(async () => ({ id: companyId, archivedAt: null })) },
     monitoredDomain,
@@ -168,6 +203,10 @@ function harness(opts: {
       const releases: Array<() => void> = [];
       const tx = {
         monitoredDomain,
+        integration: {
+          count: jest.fn(async ({ where }: { where: object }) =>
+            isDeepStrictEqual(where, { id: integrationId, status: 'ACTIVE', config: { equals: config } }) ? 1 : 0),
+        },
         $executeRaw: jest.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) => {
           releases.push(await locks.acquire(values.join('|')));
           return 1;
@@ -181,11 +220,17 @@ function harness(opts: {
     }),
   };
   const integrations = {
-    loadDriverContext: jest.fn(async () => ({ config, secret: { apiToken: 't' } })),
+    // A copy: `config` stays the saved row, which a test can change mid-run.
+    loadDriverContext: jest.fn(async () => ({ config: { ...config }, secret: { apiToken: 't' } })),
   };
   const driver = { listRegistrarDomains: jest.fn(async () => opts.cfDomains) };
   const drivers = { getSecurity: jest.fn(() => driver) };
-  const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const audit = {
+    log: jest.fn().mockResolvedValue(undefined),
+    logWithClient: jest.fn().mockResolvedValue({ id: 'archive' }),
+    dispatch: jest.fn(),
+    assertIntegrationActor: jest.fn(),
+  };
   const env = {
     values: {
       INTEGRATION_HTTP_TIMEOUT_MS: 1000,
@@ -222,7 +267,7 @@ function harness(opts: {
     redis as never,
     queues as never,
   );
-  return { svc, rows, runs, audit, driver, kv, add, enqueueDomainCheck, prisma };
+  return { svc, rows, runs, audit, driver, kv, add, enqueueDomainCheck, prisma, config, changeAfterRead };
 }
 
 describe('matchRow', () => {
@@ -412,6 +457,380 @@ describe('CloudflareRegistrarSyncService.sync', () => {
       });
     });
 
+    describe('with automatic archiving on', () => {
+      const FIRST_MISS = new Date('2026-06-01T00:00:00Z');
+      const HALF_DAY = 12 * 3_600_000;
+      const later = (hours: number) => jest.setSystemTime(Date.now() + hours * 3_600_000);
+      const archiving = (rows: MonitoredDomain[], cfDomains: CloudflareRegistrarDomain[]) =>
+        harness({ rows, cfDomains, autoArchiveExpiredDomains: true });
+      /** Missed 12 hours ago or more by a run with the setting on. */
+      const due = (p: Partial<MonitoredDomain> = {}) =>
+        synced({
+          registrarStatuses: ['expired'],
+          registrarMissingSince: new Date(FIRST_MISS.getTime() - HALF_DAY),
+          registrarArchiveAfter: FIRST_MISS,
+          ...p,
+        });
+      const paths: Array<[string, CloudflareRegistrarDomain[]]> = [
+        ['its DNS zone is still there', [zoneOnly]],
+        ['the zone is gone too', []],
+      ];
+
+      // The harness waits on real `setImmediate`; only the clock is faked.
+      beforeEach(() =>
+        jest.useFakeTimers({ now: FIRST_MISS, doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] }),
+      );
+      afterEach(() => jest.useRealTimers());
+
+      it.each([
+        ['expired', [zoneOnly]],
+        ['expired', []],
+        ['redemption_period', []],
+        ['pending_delete', [zoneOnly]],
+      ] as const)('archives a dropped %s registration on a second miss 12 hours later', async (status, domains) => {
+        const domain = synced({ companyId: 'moved', registrarStatuses: [status] });
+        const { svc, audit, prisma } = archiving([domain], [...domains]);
+
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 1 });
+        expect(domain).toMatchObject({
+          archivedAt: null,
+          registrarMissingSince: FIRST_MISS,
+          registrarArchiveAfter: new Date(FIRST_MISS.getTime() + HALF_DAY),
+        });
+
+        later(11);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 0 });
+        expect(domain).toMatchObject({
+          archivedAt: null,
+          registrarMissingSince: FIRST_MISS,
+          registrarArchiveAfter: new Date(FIRST_MISS.getTime() + HALF_DAY),
+        });
+        expect(audit.logWithClient).not.toHaveBeenCalled();
+
+        later(1);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1, missing: 0 });
+        expect(domain).toMatchObject({
+          archivedAt: new Date(FIRST_MISS.getTime() + HALF_DAY),
+          registrarMissingSince: FIRST_MISS,
+          registrarArchiveAfter: null,
+          registrarStatuses: [status],
+          registrarExpiresAt: expiresAt,
+        });
+        expect(audit.logWithClient).toHaveBeenCalledTimes(1);
+        expect(audit.logWithClient).toHaveBeenCalledWith(
+          expect.objectContaining({ monitoredDomain: prisma.monitoredDomain }),
+          expect.objectContaining({
+            action: 'domain.archive', companyId: 'moved', entityId: domain.id,
+            after: expect.objectContaining({ integrationId: INT, runId: 'run-3', reason: expect.any(String) }),
+          }),
+        );
+        expect(audit.dispatch).toHaveBeenCalledWith({ id: 'archive' });
+        expect(audit.log.mock.calls.at(-1)![0].after).toMatchObject({
+          archivedHostnames: ['old.com'],
+          missingHostnames: [],
+        });
+      });
+
+      it.each(paths)('leaves a restored domain listed when %s', async (_name, cfDomains) => {
+        const domain = due();
+        const { svc } = archiving([domain], cfDomains);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1 });
+        // What DomainsService.restore writes, also after a manual archive.
+        Object.assign(domain, { archivedAt: null, registrarArchiveAfter: null });
+        later(24);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 0 });
+        expect(domain.archivedAt).toBeNull();
+      });
+
+      it.each(paths)('starts over when the registration comes back and is dropped again (%s)', async (_name, cfDomains) => {
+        const domain = due();
+        const { svc, driver } = archiving([domain], cfDomains);
+        driver.listRegistrarDomains.mockResolvedValueOnce([cf('old.com', { registryStatuses: ['expired'] })]);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, updated: 1 });
+        expect(domain).toMatchObject({ registrarMissingSince: null, registrarArchiveAfter: null });
+
+        later(1);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 1 });
+        later(12);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1 });
+      });
+
+      it.each(paths)('cancels a pending archive when the setting is turned off (%s)', async (_name, cfDomains) => {
+        const domain = due();
+        const { svc, config } = archiving([domain], cfDomains);
+        config.autoArchiveExpiredDomains = false;
+        await svc.sync(INT, null);
+        expect(domain).toMatchObject({ archivedAt: null, registrarArchiveAfter: null });
+
+        // Turned on again, the domain counts as one that was already missing.
+        config.autoArchiveExpiredDomains = true;
+        later(24);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 0 });
+        expect(domain.archivedAt).toBeNull();
+      });
+
+      it.each(paths)('does not archive on the second miss when the account changed (%s)', async (_name, cfDomains) => {
+        const domain = due({ cloudflareAccountId: 'other' });
+        const { svc, audit } = archiving([domain], cfDomains);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 0 });
+        expect(domain).toMatchObject({ archivedAt: null, registrarArchiveAfter: null });
+        expect(audit.logWithClient).not.toHaveBeenCalled();
+      });
+
+      describe.each([
+        ['Google Workspace', 'google', 'workspaceMissingSince', { workspaceIntegrationId: 'google', workspaceRole: 'ALIAS' as const }],
+        ['Microsoft 365', 'microsoft', 'microsoftMissingSince', { microsoftIntegrationId: 'microsoft', microsoftDefault: false }],
+      ] as const)('and a domain that %s lists', (_label, provider, missing, fields) => {
+        const listed = (cfDomains: CloudflareRegistrarDomain[]) => {
+          const domain = synced({ registrarStatuses: ['expired'], ...fields });
+          const source = tenant(provider);
+          const h = harness({ rows: [domain], cfDomains, autoArchiveExpiredDomains: true, tenants: [source] });
+          return { ...h, domain, source };
+        };
+        const inHours = (hours: number) => new Date(FIRST_MISS.getTime() + hours * 3_600_000);
+
+        it.each(paths)('keeps it, and archives 12 hours after the last sync before a disconnect (%s)', async (_name, cfDomains) => {
+          const { svc, domain, source, audit } = listed(cfDomains);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 1 });
+          expect(domain.registrarArchiveAfter).toEqual(inHours(12));
+
+          later(20);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 0, skipped: 0 });
+          expect(domain).toMatchObject({
+            archivedAt: null, registrarMissingSince: FIRST_MISS, registrarArchiveAfter: inHours(32),
+          });
+
+          source.connections = [];
+          later(11);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 0 });
+          expect(audit.logWithClient).not.toHaveBeenCalled();
+          later(1);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1, missing: 0 });
+          expect(domain).toMatchObject({ archivedAt: inHours(32), registrarMissingSince: FIRST_MISS });
+        });
+
+        it.each(paths)('keeps it when the tenant is connected again within 12 hours (%s)', async (_name, cfDomains) => {
+          const { svc, domain, source } = listed(cfDomains);
+          const { connections } = source;
+          await svc.sync(INT, null);
+          source.connections = [];
+          later(8);
+          await svc.sync(INT, null);
+          expect(domain.registrarArchiveAfter).toEqual(inHours(12));
+
+          source.connections = connections;
+          later(8);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0 });
+          expect(domain).toMatchObject({ archivedAt: null, registrarArchiveAfter: inHours(28) });
+        });
+
+        it.each(paths)('archives it 12 hours after the last sync before the tenant dropped it (%s)', async (_name, cfDomains) => {
+          const { svc, domain } = listed(cfDomains);
+          await svc.sync(INT, null);
+          later(20);
+          await svc.sync(INT, null);
+          Object.assign(domain, { [missing]: new Date() });
+          later(11);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0 });
+          later(1);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1 });
+        });
+
+        it.each(paths)('does not move the date when the settings changed during the run (%s)', async (_name, cfDomains) => {
+          const { svc, domain, driver, config } = listed(cfDomains);
+          await svc.sync(INT, null);
+          later(1);
+          driver.listRegistrarDomains.mockImplementationOnce(async () => {
+            config.autoArchiveExpiredDomains = false;
+            return cfDomains;
+          });
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ skipped: 1 });
+          expect(domain.registrarArchiveAfter).toEqual(inHours(12));
+        });
+      });
+
+      it('does not count a moved date in the gone list as an update', async () => {
+        const domain = due({ workspaceIntegrationId: 'google', workspaceRole: 'PRIMARY' });
+        const { svc, audit } = archiving([domain], []);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ updated: 0, missing: 0, archived: 0, skipped: 0 });
+        expect(audit.log.mock.calls[0][0].after).toMatchObject({ missingHostnames: [], archivedHostnames: [] });
+      });
+
+      it.each([
+        { registrarStatuses: ['active'] },
+        { registrarStatuses: ['unknown'] },
+        { registrarMissingSince: new Date('2026-05-01') },
+        {
+          registrarMissingSince: new Date('2026-05-01'),
+          workspaceIntegrationId: 'google',
+          workspaceRole: 'ALIAS' as const,
+        },
+        { cloudflareAccountId: 'other' },
+      ])('never archives a missing domain with %j', async (fields) => {
+        const domain = synced({ registrarStatuses: ['expired'], ...fields });
+        const { svc, audit } = archiving([domain], []);
+        await svc.sync(INT, null);
+        later(24);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, missing: 0 });
+        expect(domain).toMatchObject({ archivedAt: null, registrarArchiveAfter: null });
+        expect(audit.logWithClient).not.toHaveBeenCalled();
+      });
+
+      it.each([{ workspaceRole: 'PRIMARY' as const }, { microsoftDefault: true }])(
+        'archives a domain whose %j is left over from a deleted integration',
+        async (fields) => {
+          const domain = synced({ registrarStatuses: ['expired'], ...fields });
+          const { svc } = archiving([domain], []);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ missing: 1 });
+          later(12);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1 });
+        },
+      );
+
+      it.each([
+        ['a disconnected tenant', { connections: [] }],
+        ['a removed mapping', { companyMappings: [] }],
+        ['a mapping to another company', { companyMappings: [{ externalOrgId: 'org-a', companyId: 'other' }] }],
+        ['a connection of another tenant', { connections: [{ externalOrgId: 'org-b' }] }],
+      ])('archives a domain that only %s listed', async (_name, change) => {
+        for (const fields of [
+          { workspaceIntegrationId: 'google', workspaceRole: 'PRIMARY' as const },
+          { microsoftIntegrationId: 'microsoft', microsoftDefault: true },
+        ]) {
+          const domain = synced({ registrarStatuses: ['expired'], ...fields });
+          const { svc } = harness({
+            rows: [domain],
+            cfDomains: [],
+            autoArchiveExpiredDomains: true,
+            tenants: [tenant('google', change), tenant('microsoft', change)],
+          });
+          jest.setSystemTime(FIRST_MISS);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ missing: 1 });
+          later(12);
+          await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1 });
+        }
+      });
+
+      it('matches a tenant to its mapping in any case, as the domain sync does', async () => {
+        const domain = due({ microsoftIntegrationId: 'microsoft', microsoftDefault: true });
+        const { svc } = harness({
+          rows: [domain],
+          cfDomains: [],
+          autoArchiveExpiredDomains: true,
+          tenants: [tenant('microsoft', { connections: [{ externalOrgId: 'ORG-A' }] })],
+        });
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0 });
+        expect(domain.archivedAt).toBeNull();
+      });
+
+      it.each(paths)('leaves a first miss to the next run when the setting is turned on during the run (%s)', async (_name, cfDomains) => {
+        const domain = synced({ registrarStatuses: ['expired'] });
+        const { svc, driver, config, prisma } = harness({ rows: [domain], cfDomains });
+        driver.listRegistrarDomains.mockImplementationOnce(async () => {
+          config.autoArchiveExpiredDomains = true;
+          return cfDomains;
+        });
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ missing: 0, skipped: 1 });
+        expect(domain).toMatchObject({ registrarMissingSince: null, registrarArchiveAfter: null });
+        expect(prisma.integration.findMany).not.toHaveBeenCalled();
+
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ missing: 1, skipped: 0 });
+        later(12);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1 });
+        expect(prisma.integration.findMany).toHaveBeenCalledTimes(2);
+      });
+
+      it.each(paths)('sets no date when the setting is turned off during the run (%s)', async (_name, cfDomains) => {
+        const domain = synced({ registrarStatuses: ['expired'] });
+        const { svc, driver, config } = archiving([domain], cfDomains);
+        driver.listRegistrarDomains.mockImplementationOnce(async () => {
+          config.autoArchiveExpiredDomains = false;
+          return cfDomains;
+        });
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ missing: 0, skipped: 1 });
+        expect(domain).toMatchObject({ registrarMissingSince: null, registrarArchiveAfter: null });
+
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ missing: 1, skipped: 0 });
+        expect(domain).toMatchObject({ registrarMissingSince: FIRST_MISS, registrarArchiveAfter: null });
+      });
+
+      it.each(paths)('waits for a sync that is verifying the domain, then leaves it listed (%s)', async (_name, cfDomains) => {
+        const domain = due();
+        const locks = advisoryLocks();
+        const { svc } = harness({ rows: [domain], cfDomains, autoArchiveExpiredDomains: true, locks });
+        const release = await locks.acquire('old.com');
+        const run = svc.sync(INT, null);
+        for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+        expect(domain.archivedAt).toBeNull();
+        Object.assign(domain, {
+          workspaceIntegrationId: 'google',
+          workspaceRole: 'PRIMARY',
+          updatedAt: new Date(domain.updatedAt.getTime() + 1),
+        });
+        release();
+        await expect(run).resolves.toMatchObject({ archived: 0 });
+        expect(domain.archivedAt).toBeNull();
+      });
+
+      it.each(['expired', 'redemption_period', 'pending_delete'])('keeps a listed %s registration', async (status) => {
+        const domain = synced({ registrarStatuses: [status] });
+        const { svc } = archiving([domain], [cf('old.com', { registryStatuses: [status] })]);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, updated: 1 });
+        expect(domain).toMatchObject({ archivedAt: null, registrarArchiveAfter: null });
+      });
+
+      it('drops the date a deleted integration left when it reclaims the domain', async () => {
+        const domain = due({ integrationId: null });
+        const { svc } = archiving([domain], [zoneOnly]);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, updated: 1 });
+        expect(domain).toMatchObject({ integrationId: INT, archivedAt: null, registrarArchiveAfter: null });
+      });
+
+      it('reclaims a lapsed domain of a deleted integration on its first miss', async () => {
+        const domain = synced({ integrationId: null, registrarStatuses: ['expired'] });
+        const { svc } = archiving([domain], [zoneOnly]);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ missing: 1, skipped: 0 });
+        expect(domain).toMatchObject({ integrationId: INT, registrarMissingSince: FIRST_MISS });
+      });
+
+      it.each(paths)('skips only the archive a manual run may not make, and a scheduled run makes it (%s)', async (_name, cfDomains) => {
+        const domain = due({ companyId: 'moved' });
+        const { svc, audit, rows } = archiving([domain], [cf('new.com'), ...cfDomains]);
+        audit.assertIntegrationActor.mockRejectedValueOnce(new ForbiddenException('No access'));
+        await expect(svc.sync(INT, 'operator')).resolves.toMatchObject({ archived: 0, created: 1, skipped: 1 });
+        expect(audit.assertIntegrationActor).toHaveBeenCalledWith('operator', 'moved', expect.anything());
+        expect(domain).toMatchObject({ archivedAt: null, registrarArchiveAfter: FIRST_MISS });
+        expect(rows).toHaveLength(2);
+        expect(audit.logWithClient).not.toHaveBeenCalled();
+        expect(audit.log.mock.calls[0][0].after.skipped).toEqual({
+          'old.com': expect.stringMatching(/cannot manage domains/),
+        });
+
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1, skipped: 0 });
+        expect(domain.archivedAt).toBeInstanceOf(Date);
+      });
+
+      it('fails the run when the access check itself fails', async () => {
+        const domain = due();
+        const { svc, audit } = archiving([domain], []);
+        audit.assertIntegrationActor.mockRejectedValueOnce(new Error('database down'));
+        await expect(svc.sync(INT, 'operator')).rejects.toThrow('database down');
+        expect(domain.archivedAt).toBeNull();
+      });
+
+      it.each(paths)('does not archive or audit a domain that changed since it was read (%s)', async (_name, cfDomains) => {
+        const domain = due();
+        const { svc, audit, changeAfterRead } = archiving([domain], cfDomains);
+        changeAfterRead(domain);
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 0, skipped: 1 });
+        expect(domain.archivedAt).toBeNull();
+        expect(audit.logWithClient).not.toHaveBeenCalled();
+        expect(audit.log.mock.calls[0][0].after.skipped).toEqual({ 'old.com': 'changed during the sync' });
+
+        await expect(svc.sync(INT, null)).resolves.toMatchObject({ archived: 1, skipped: 0 });
+      });
+    });
+
     it('takes fresh facts and checks again when the domain is registered at Cloudflare again', async () => {
       const back = synced({ id: 'back', registrarStatuses: ['expired'], registrarMissingSince: new Date() });
       const { svc, enqueueDomainCheck } = harness({
@@ -430,6 +849,58 @@ describe('CloudflareRegistrarSyncService.sync', () => {
       expect(moved).toMatchObject({ registrarExpiresAt: null, registrarStatuses: [] });
       expect(enqueueDomainCheck).toHaveBeenCalledWith({ kind: 'single', domainId: 'moved', actorId: null });
     });
+  });
+
+  it('skips a domain that changed since it was read, and goes on with the rest', async () => {
+    const listed = row({ hostname: 'listed.com', source: 'CLOUDFLARE', integrationId: INT });
+    const { svc, rows, audit, enqueueDomainCheck, changeAfterRead } = harness({
+      rows: [listed],
+      cfDomains: [cf('listed.com'), cf('new.com')],
+    });
+    changeAfterRead(listed);
+    await expect(svc.sync(INT, null)).resolves.toMatchObject({ created: 1, updated: 0, skipped: 1 });
+    expect(rows).toHaveLength(2);
+    expect(listed.registrarExpiresAt).toBeNull();
+    expect(audit.log.mock.calls[0][0].after.skipped).toEqual({ 'listed.com': 'changed during the sync' });
+    expect(enqueueDomainCheck).toHaveBeenCalledTimes(1);
+
+    await expect(svc.sync(INT, null)).resolves.toMatchObject({ updated: 2, skipped: 0 });
+  });
+
+  it('skips a missing domain that changed since it was read, and stamps it on the next run', async () => {
+    const gone = row({ hostname: 'gone.com', source: 'CLOUDFLARE', integrationId: INT });
+    const { svc, changeAfterRead } = harness({ rows: [gone], cfDomains: [] });
+    changeAfterRead(gone);
+    await expect(svc.sync(INT, null)).resolves.toMatchObject({ missing: 0, skipped: 1 });
+    expect(gone.registrarMissingSince).toBeNull();
+    await expect(svc.sync(INT, null)).resolves.toMatchObject({ missing: 1, skipped: 0 });
+  });
+
+  it('skips a name Domains cannot hold and syncs the others', async () => {
+    const warned = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const { svc, rows } = harness({ rows: [], cfDomains: [cf('münchen.de'), cf('_dmarc.a.com'), cf('a.com')] });
+    await expect(svc.sync(INT, null)).resolves.toMatchObject({ created: 1 });
+    expect(rows.map((r) => r.hostname)).toEqual(['a.com']);
+    expect(warned).toHaveBeenCalledTimes(2);
+    warned.mockRestore();
+  });
+
+  it('checks the domains it already wrote when the run then fails, and keeps the original error', async () => {
+    const { svc, rows, runs, prisma, enqueueDomainCheck } = harness({ rows: [], cfDomains: [cf('a.com'), cf('b.com')] });
+    const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const warned = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const transact = prisma.$transaction.getMockImplementation()!;
+    prisma.$transaction.mockImplementationOnce(transact).mockRejectedValueOnce(new Error('connection lost'));
+    enqueueDomainCheck.mockRejectedValueOnce(new Error('redis down'));
+
+    await expect(svc.sync(INT, null)).rejects.toThrow('connection lost');
+
+    expect(rows.map((r) => r.hostname)).toEqual(['a.com']);
+    expect(enqueueDomainCheck).toHaveBeenCalledTimes(1);
+    expect(enqueueDomainCheck).toHaveBeenCalledWith({ kind: 'single', domainId: rows[0]!.id, actorId: null });
+    expect(runs[0]).toMatchObject({ status: 'failed' });
+    logged.mockRestore();
+    warned.mockRestore();
   });
 
   it('clears the missing stamp when the domain comes back', async () => {

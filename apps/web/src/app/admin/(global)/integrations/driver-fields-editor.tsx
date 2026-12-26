@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { DriverFieldDescriptor } from '@weavestream/shared';
 import {
+  Checkbox,
   CompanyPicker,
   Field,
   Input,
@@ -66,16 +67,33 @@ export function DriverFieldsEditor({
       {help && (
         <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)' }}>{help}</p>
       )}
-      {fields.map((f) => (
-        <Field
-          key={f.key}
-          label={`${f.label}${f.required ? ' *' : ''}`}
-          htmlFor={`df-${f.key}`}
-          help={f.description ?? undefined}
-        >
-          {renderControl(f, values[f.key], (v) => set(f.key, v), isSecret)}
-        </Field>
-      ))}
+      {fields.map((f) => {
+        // Hidden, not cleared: picking a company again brings the choice back.
+        // A save without a company drops it on the server.
+        if (f.key === 'autoArchiveExpiredDomains' && !values.domainsCompanySlug) return null;
+        if (f.kind === 'boolean' && f.default === false) {
+          return (
+            <Checkbox
+              key={f.key}
+              label={f.label}
+              hint={[f.disabledReason, f.description].filter(Boolean).join(' ') || undefined}
+              checked={values[f.key] === true}
+              disabled={Boolean(f.disabledReason)}
+              onChange={(checked) => set(f.key, checked)}
+            />
+          );
+        }
+        return (
+          <Field
+            key={f.key}
+            label={`${f.label}${f.required ? ' *' : ''}`}
+            htmlFor={`df-${f.key}`}
+            help={f.description ?? undefined}
+          >
+            {renderControl(f, values[f.key], (v) => set(f.key, v), isSecret)}
+          </Field>
+        );
+      })}
     </fieldset>
   );
 }

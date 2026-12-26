@@ -47,7 +47,7 @@ import { RequirePermission } from '../rbac/require-permission.decorator.js';
 import { RequireStepUp } from '../auth/step-up/require-step-up.decorator.js';
 import { IntegrationsService } from './integrations.service.js';
 import { requestMetaOf as meta } from '../common/request-meta.js';
-import { IntegrationCompanyMappingService, assertEveryCompany } from './company-mapping.service.js';
+import { IntegrationCompanyMappingService, assertEveryCompany, canWriteEveryCompany } from './company-mapping.service.js';
 import { IntegrationSyncService } from './integration-sync.service.js';
 import { IntegrationDriverRegistry } from './drivers/integration-driver.registry.js';
 import {
@@ -120,8 +120,20 @@ export class IntegrationsController {
 
   @Get('drivers')
   @RequirePermission('integration.manage')
-  listDrivers() {
-    return { drivers: this.integrations.listDrivers() };
+  async listDrivers(@CurrentUser() user: AuthedUser) {
+    const drivers = this.integrations.listDrivers();
+    if (await canWriteEveryCompany(this.prisma, user)) return { drivers };
+    // Display only: `bindDomainsCompany` checks the save.
+    const readOnly = 'Only someone with full access to every company can change this setting.';
+    return {
+      drivers: drivers.map((driver) => driver.key === 'cloudflare'
+        ? {
+            ...driver,
+            configFields: driver.configFields.map((f) =>
+              f.key === 'autoArchiveExpiredDomains' ? { ...f, disabledReason: readOnly } : f),
+          }
+        : driver),
+    };
   }
 
   // -------------------------------------------------------------------
@@ -161,14 +173,18 @@ export class IntegrationsController {
     @Body(new ZodBody(updateIntegrationSchema)) dto: UpdateIntegrationInput,
     @Req() req: Request,
   ) {
+    let readConfig: Record<string, unknown> | undefined;
     if (dto.config) {
       const existing = await this.integrations.get(id);
       dto = {
         ...dto,
         config: await this.bindDomainsCompany(user, existing.driver, dto.config, existing.config),
       };
+      // What the user may save depends on the saved config, so the save holds
+      // only while that config is unchanged.
+      if (existing.driver === 'cloudflare') readConfig = existing.config;
     }
-    return this.integrations.update(user, id, dto, meta(req));
+    return this.integrations.update(user, id, dto, meta(req), readConfig);
   }
 
   /**
@@ -177,6 +193,11 @@ export class IntegrationsController {
    * So the authorisation happens here, when the setting is saved: the saver
    * must be able to manage domains in that company. The resolved id is what
    * the sync uses; any client-supplied `domainsCompanyId` is discarded.
+   *
+   * Automatic archiving reaches domains in every company, so turning it on,
+   * or pointing it at another account or company, takes full access to every
+   * company. Someone with less can still save other changes while it is on,
+   * and can turn it off.
    */
   private async bindDomainsCompany(
     user: AuthedUser,
@@ -187,19 +208,42 @@ export class IntegrationsController {
     if (driver !== 'cloudflare' || !config) return config;
     const { domainsCompanyId: _ignored, ...rest } = config;
     const slug = typeof rest.domainsCompanySlug === 'string' ? rest.domainsCompanySlug.trim() : '';
-    if (!slug) return rest;
+    if (rest.autoArchiveExpiredDomains !== undefined && typeof rest.autoArchiveExpiredDomains !== 'boolean') {
+      throw new BadRequestException('Automatic domain archiving must be on or off.');
+    }
+    if (!slug) {
+      delete rest.autoArchiveExpiredDomains;
+      return rest;
+    }
     // Unchanged binding: keep the id when it was authorised. Re-resolving the
     // slug would block unrelated edits for someone without access to that
     // company, and after a slug rename could silently retarget the sync. The
     // authorisation covered (Cloudflare account → company): a different
     // account is a new binding and is re-checked.
-    if (
+    const boundId =
       stored &&
       typeof stored.domainsCompanyId === 'string' &&
       stored.domainsCompanySlug === slug &&
       stored.accountId === rest.accountId
+        ? stored.domainsCompanyId
+        : undefined;
+    const archivingWasOn = stored?.autoArchiveExpiredDomains === true;
+    // A form opened before the setting was turned on does not send it. Only an
+    // explicit `false` turns it off, so that save does not end it unnoticed.
+    if (archivingWasOn) rest.autoArchiveExpiredDomains ??= true;
+    if (
+      rest.autoArchiveExpiredDomains &&
+      !(boundId && archivingWasOn) &&
+      !(await canWriteEveryCompany(this.prisma, user))
     ) {
-      return { ...rest, domainsCompanySlug: slug, domainsCompanyId: stored.domainsCompanyId };
+      throw new ForbiddenException(
+        archivingWasOn
+          ? 'Automatic domain archiving is on, so only someone with full access to every company can change the Cloudflare account or the company. Ask them to make this change.'
+          : 'Only someone with full access to every company can turn on automatic domain archiving.',
+      );
+    }
+    if (boundId) {
+      return { ...rest, domainsCompanySlug: slug, domainsCompanyId: boundId };
     }
     const company = await this.prisma.company.findUnique({
       where: { slug },
