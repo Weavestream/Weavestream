@@ -7,14 +7,6 @@ import type {
 } from '../field-type-strategy.js';
 
 /**
- * The `relationType` label on the `Relation` rows an ASSET_REFERENCE field
- * writes: its `options.relationType` when set, else its slug.
- */
-export function assetReferenceRelationType(field: { slug: string; options: unknown }): string {
-  return (field.options as { relationType?: string } | null)?.relationType || field.slug;
-}
-
-/**
  * ASSET_REFERENCE stores an array of target asset UUIDs, even for
  * single-target fields (normalized to a 1-element array). The per-write
  * `onRelate` hook upserts matching `Relation` rows and deletes rows that
@@ -70,7 +62,10 @@ export class AssetReferenceStrategy implements FieldTypeStrategy {
     const targetIds = Array.isArray(value)
       ? value.filter((v): v is string => typeof v === 'string')
       : [];
-    const relationType = assetReferenceRelationType(ctx.field);
+    const relationType =
+      ((ctx.field.options as { relationType?: string }).relationType ?? '').length > 0
+        ? (ctx.field.options as { relationType: string }).relationType
+        : ctx.field.slug;
 
     await ctx.relations.replaceForField({
       companyId: ctx.companyId,
@@ -78,6 +73,7 @@ export class AssetReferenceStrategy implements FieldTypeStrategy {
       sourceId: ctx.assetId,
       targetType: 'Asset',
       relationType,
+      assetFieldId: ctx.field.id,
       targetIds,
       actorId: ctx.actorId,
       tx: ctx.tx,

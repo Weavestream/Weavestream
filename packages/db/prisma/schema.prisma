@@ -717,6 +717,8 @@ model AssetField {
   // Phase 11: integrations may project a remote source field onto this
   // AssetField (one row per (companyMapping, sourceField)).
   integrationFieldMappings IntegrationFieldMapping[]
+  // Links that an ASSET_REFERENCE field wrote.
+  relations                Relation[]
 
   // (assetLayoutId, slug) WHERE archived_at IS NULL and "at most one primary
   // per layout" are both enforced by partial unique indexes in the migration.
@@ -1067,15 +1069,20 @@ model Relation {
   relationType String   @map("relation_type")
   createdBy    String?  @map("created_by") @db.Uuid
   createdAt    DateTime @default(now()) @map("created_at")
+  // The ASSET_REFERENCE field that wrote this link. NULL = made by a person
+  // or an integration.
+  assetFieldId String?  @map("asset_field_id") @db.Uuid
 
   integrationSyncRecords IntegrationSyncRecord[]
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assetField AssetField? @relation(fields: [assetFieldId], references: [id], onDelete: Cascade)
   creator User?   @relation("RelationCreator", fields: [createdBy], references: [id], onDelete: SetNull)
 
   @@unique([sourceType, sourceId, targetType, targetId, relationType], map: "relations_source_target_type_uniq")
   @@index([companyId, sourceType, sourceId], map: "relations_company_source_idx")
   @@index([companyId, targetType, targetId], map: "relations_company_target_idx")
+  @@index([assetFieldId])
   @@map("relations")
 }
 

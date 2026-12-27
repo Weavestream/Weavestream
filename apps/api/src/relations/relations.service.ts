@@ -7,7 +7,6 @@ import type {
   RelationPort,
   RelationReplaceCtx,
 } from '../field-types/field-type-strategy.js';
-import { assetReferenceRelationType } from '../field-types/strategies/asset-reference.strategy.js';
 import {
   canReadPassword,
   passwordReadWhereFor,
@@ -135,14 +134,6 @@ export interface ListRelatedInput {
   entityType: RelationEndpointKind;
   entityId: string;
 }
-
-type RelationLinkKey = {
-  sourceType: string;
-  sourceId: string;
-  targetType: string;
-  targetId: string;
-  relationType: string;
-};
 
 export interface LinkedItem {
   /** The Relation row id — used as the delete key. */
@@ -447,9 +438,12 @@ export class RelationsService implements RelationPort {
   }
 
   /**
-   * Replace the entire set of (source → *) rows of a given relationType
-   * with the passed target id list. Used by ASSET_REFERENCE writes: one
-   * field edit translates into a single idempotent sync of relation rows.
+   * Replace the entire set of (source → *) rows that one field owns with
+   * the passed target id list. Used by ASSET_REFERENCE writes: one field
+   * edit translates into a single idempotent sync of relation rows. Rows
+   * are found by `assetFieldId`, so rows under an earlier label (the slug or
+   * `options.relationType` was changed) are cleaned up too. A link made by a
+   * person or an integration is never changed or deleted here.
    * Same-company invariant enforced by spot-checking each target asset.
    */
   async replaceForField(ctx: RelationReplaceCtx): Promise<void> {
@@ -472,14 +466,29 @@ export class RelationsService implements RelationPort {
         companyId: ctx.companyId,
         sourceType: ctx.sourceType,
         sourceId: ctx.sourceId,
-        relationType: ctx.relationType,
+        assetFieldId: ctx.assetFieldId,
         ...(uniqueTargets.length > 0
-          ? { NOT: { targetId: { in: uniqueTargets } } }
+          ? { NOT: { relationType: ctx.relationType, targetId: { in: uniqueTargets } } }
           : {}),
       },
     });
 
     if (uniqueTargets.length === 0) return;
+
+    // Another field can own the row this field needs: a removed field with
+    // the same label, or a second field that shares it. Take the row over.
+    await client.relation.updateMany({
+      where: {
+        companyId: ctx.companyId,
+        sourceType: ctx.sourceType,
+        sourceId: ctx.sourceId,
+        targetType: ctx.targetType,
+        targetId: { in: uniqueTargets },
+        relationType: ctx.relationType,
+        assetFieldId: { not: null },
+      },
+      data: { assetFieldId: ctx.assetFieldId },
+    });
 
     // upsert each to keep idempotency under the unique constraint. This is
     // O(n) SQL calls but n is bounded by the field's maxLength (100).
@@ -501,6 +510,7 @@ export class RelationsService implements RelationPort {
           targetType: ctx.targetType,
           targetId,
           relationType: ctx.relationType,
+          assetFieldId: ctx.assetFieldId,
           createdBy: ctx.actorId,
         },
         update: {},
@@ -594,13 +604,9 @@ export class RelationsService implements RelationPort {
           { targetType: entityTypeDb, targetId: input.entityId },
         ],
       },
+      include: { assetField: { select: { visibleToClients: true, archivedAt: true } } },
       orderBy: { createdAt: 'desc' },
     });
-
-    const isHiddenFieldLink =
-      input.actor.role === 'CLIENT_USER'
-        ? await this.hiddenFieldLinkTest(input.companyId, rows)
-        : () => false;
 
     interface Counterpart {
       kind: RelationEndpointKind;
@@ -608,7 +614,16 @@ export class RelationsService implements RelationPort {
     }
     const counterparts: Array<{ row: (typeof rows)[number]; counterpart: Counterpart }> = [];
     for (const row of rows) {
-      if (isHiddenFieldLink(row)) continue;
+      // A link written by a reference field discloses that field's value (the
+      // linked asset) and slug (the label), from either end: a client user
+      // gets it only when the field is live and visible to clients.
+      if (
+        input.actor.role === 'CLIENT_USER' &&
+        row.assetField &&
+        (!row.assetField.visibleToClients || row.assetField.archivedAt !== null)
+      ) {
+        continue;
+      }
       const isOutgoing = row.sourceType === entityTypeDb && row.sourceId === input.entityId;
       const otherType = isOutgoing ? row.targetType : row.sourceType;
       const otherId = isOutgoing ? row.targetId : row.sourceId;
@@ -739,76 +754,6 @@ export class RelationsService implements RelationPort {
     };
 
     return { items, groups, totalCount: items.length };
-  }
-
-  /**
-   * Tells which of `rows` were written by an ASSET_REFERENCE field that
-   * client users may not see. Such a link would disclose the value of the
-   * hidden field (the linked asset) and the field's slug (the label), from
-   * either end of the link.
-   *
-   * Such a field links assets only, so other links are never affected. A
-   * relation row does not name its field, so it is judged by its label and
-   * target against the reference fields of its source asset:
-   *   - a live visible field with this label holds the target: shown;
-   *   - a hidden or archived field has this label: hidden;
-   *   - no field has this label, but a hidden field holds the target: hidden.
-   *     A label keeps its old text when the field's slug or label changes.
-   */
-  private async hiddenFieldLinkTest(
-    companyId: string,
-    rows: RelationLinkKey[],
-  ): Promise<(row: RelationLinkKey) => boolean> {
-    const isAssetLink = (r: RelationLinkKey) =>
-      r.sourceType === 'Asset' && r.targetType === 'Asset';
-    const sourceIds = [
-      ...new Set(rows.filter(isAssetLink).map((r) => r.sourceId)),
-    ];
-    if (sourceIds.length === 0) return () => false;
-    const sources = await this.prisma.asset.findMany({
-      where: { companyId, id: { in: sourceIds } },
-      select: {
-        id: true,
-        assetLayout: {
-          select: {
-            fields: {
-              where: { fieldType: 'ASSET_REFERENCE' },
-              select: {
-                id: true,
-                slug: true,
-                options: true,
-                visibleToClients: true,
-                archivedAt: true,
-              },
-            },
-          },
-        },
-        fieldValues: {
-          where: { assetField: { fieldType: 'ASSET_REFERENCE' } },
-          select: { assetFieldId: true, value: true },
-        },
-      },
-    });
-    const sourceById = new Map(sources.map((a) => [a.id, a]));
-    return (row) => {
-      const source = isAssetLink(row) ? sourceById.get(row.sourceId) : undefined;
-      if (!source) return false;
-      const fields = source.assetLayout.fields.map((f) => ({
-        hasLabel: assetReferenceRelationType(f) === row.relationType,
-        shown: f.visibleToClients && f.archivedAt === null,
-        holdsTarget: source.fieldValues.some(
-          (v) =>
-            v.assetFieldId === f.id && Array.isArray(v.value) && v.value.includes(row.targetId),
-        ),
-      }));
-      const owners = fields.filter((f) => f.hasLabel);
-      if (owners.some((f) => f.shown && f.holdsTarget)) return false;
-      if (owners.length > 0) return owners.some((f) => !f.shown);
-      return (
-        row.relationType !== MANUAL_RELATION_TYPE &&
-        fields.some((f) => !f.shown && f.holdsTarget)
-      );
-    };
   }
 
   /**

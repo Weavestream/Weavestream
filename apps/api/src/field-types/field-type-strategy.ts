@@ -14,6 +14,8 @@ export interface RelationReplaceCtx {
   sourceId: string;
   targetType: string;
   relationType: string;
+  /** The field that owns the links. */
+  assetFieldId: string;
   /** The normalized set of current target ids for this field. */
   targetIds: string[];
   actorId: string | null;

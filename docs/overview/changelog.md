@@ -23,6 +23,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 - A domain that changes while a Cloudflare domain sync runs is now skipped and updated by the next sync. If a sync stops partway, the domains it already updated are still checked right away.
 - Adding or changing an integration now saves its audit log entry in the same step, so neither can exist without the other. The entry for a new Cloudflare integration also shows when automatic archiving is on.
 
+### Fixed
+
+- **Renaming an asset-reference field no longer leaves outdated links.** After a change to the field's slug or link label, linked items could show a link twice, or keep a link after the field was cleared. Each link now remembers the field that made it. The upgrade matches existing links to their fields and deletes none; leftover links of a renamed field go away the next time someone saves the asset in the web app, or changes that field in the mobile app. Links made by hand or by an integration do not change.
+
 ### Security
 
 - **Client users no longer get hidden expiry dates.** The company **Expiring soon** feed returned the name and date of asset fields hidden from clients to a client user who called the API directly. It now leaves these fields out.

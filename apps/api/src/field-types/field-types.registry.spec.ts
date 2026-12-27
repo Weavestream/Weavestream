@@ -169,9 +169,10 @@ describe('AssetReferenceStrategy', () => {
       relations,
     });
     expect(calls).toHaveLength(1);
-    const first = calls[0] as { targetIds: string[]; relationType: string };
+    const first = calls[0] as { targetIds: string[]; relationType: string; assetFieldId: string };
     expect(first.targetIds).toEqual([id, id]);
     expect(first.relationType).toBe('primary_user');
+    expect(first.assetFieldId).toBe('f-1');
   });
 });
 
