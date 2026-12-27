@@ -1,8 +1,8 @@
 # Weavestream Autofill — Chrome extension
 
 Fills logins from a self-hosted Weavestream Password Vault. The extension talks
-only to your own Weavestream server, with an API key. How to install and use
-it: [docs/features/browser-extension.md](../../docs/features/browser-extension.md).
+only to your own Weavestream server, with an API key. How to use it:
+[docs/features/browser-extension.md](../../docs/features/browser-extension.md).
 
 Manifest V3, plain JavaScript, no build step, and no runtime dependencies: this
 folder is the extension. `package.json` exists only for `pnpm test` and

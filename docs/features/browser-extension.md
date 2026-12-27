@@ -11,13 +11,11 @@ description: Fill logins from the Password Vault into websites with the Weavestr
 
 ## Install
 
-The extension is not in the Chrome Web Store. Load it from the source code of the same version as your server:
+!!!info Coming to the Chrome Web Store
+The extension is not available yet. This page will link to it when it is in the Chrome Web Store.
+!!!
 
-1. Get the `apps/browser-extension` folder from the Weavestream repository.
-2. Open `chrome://extensions` and turn on **Developer mode**.
-3. Select **Load unpacked** and choose the folder.
-
-Chrome warns that the extension can read and change data on all websites. It needs this to find login fields and fill them.
+During the installation, Chrome warns that the extension can read and change data on all websites. It needs this to find login fields and fill them.
 
 ## Connect
 
