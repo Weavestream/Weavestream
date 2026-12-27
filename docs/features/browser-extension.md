@@ -29,7 +29,7 @@ Chrome warns that the extension can read and change data on all websites. It nee
 To use another server or key later, select **Change connection**. **Remove connection** on the same form deletes the key from this browser. It does not revoke the key in Weavestream.
 
 !!!warning Protect this key
-The key can reveal every password that you can. Chrome stores it unencrypted in your browser profile. Use a separate key for each computer, and revoke it if the computer is lost.
+The key can reveal every password that you can. The extension stores it encrypted (AES-256-GCM), but anyone who can use or copy your browser profile can still use it. Use a separate key for each computer, and revoke it if the computer is lost.
 !!!
 
 ## Fill a login

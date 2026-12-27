@@ -16,6 +16,7 @@ folder is the extension. `package.json` exists only for `pnpm test` and
 | `content.js` | Runs in every http(s) frame. Finds login fields, draws the button and the picker, writes the values |
 | `lib/match.js` | URL rules: does a saved address belong to a page |
 | `lib/api.js` | API client |
+| `lib/key-store.js` | Encrypts the API key for storage |
 | `popup/` | Logins for the open page, vault search, fill, copy, reveal, TOTP, and the questions before a fill |
 | `options/` | Connection, company scope, switches, theme |
 | `ui/parts.js` | Icons, the Weavestream mark, and company initials. Shared with `content.js`, so it is a classic script |
@@ -51,6 +52,9 @@ Keep these when you change the extension. The tests cover them.
 - **An incomplete list is not "no entry".** Say so when the server had more.
 - **Copy and show are 2 actions.** Copy never puts the password on the screen, and
   no message contains a secret.
+- **The API key is stored only in encrypted form**, with its server address as
+  authenticated data. The encryption key is not extractable. A key that does not
+  open is an error that the user sees, not "no key".
 - **The stored key does not go back into the settings page.** A new server address
   always needs a newly typed key.
 - **No opacity, filter, transform or animation on our controls in a page.** Chrome
@@ -76,6 +80,8 @@ Keep these when you change the extension. The tests cover them.
   percent-encoded characters in the host is not found.
 - Login forms inside a site's own shadow DOM or a modal `<dialog>` may not show
   the button.
-- The API key is stored unencrypted in the Chrome profile. Anyone who can read
-  the profile folder can use the key until it is revoked or expires.
+- The encrypted API key and its encryption key are both in the Chrome profile.
+  Anyone who can copy the complete profile, or run Chrome with it, can use the
+  key until it is revoked or expires. Only a password at each browser start
+  would prevent this.
 - A copied password stays in the clipboard until something replaces it.

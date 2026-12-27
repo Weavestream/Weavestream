@@ -5,6 +5,7 @@
  */
 
 import { WeavestreamApi, normalizeOrigin, isValidApiKeyFormat } from '../lib/api.js';
+import { forgetOldKeys, openApiKey, sealApiKey } from '../lib/key-store.js';
 import { applyTheme, loadTheme } from '../ui/theme.js';
 
 const { icon, brandMark } = globalThis.WsParts;
@@ -32,6 +33,8 @@ const ALL = { id: '', name: 'All visible companies' };
 
 /** The settings as stored. A stored key belongs to its server only. */
 let saved = {};
+/** Why the stored key cannot be used, or ''. */
+let keyError = '';
 /** Every company that the key can see, or null when that is not known. */
 let companies = null;
 /** The scope that the form shows. */
@@ -57,13 +60,27 @@ const pattern = (origin) => ({ origins: [`${origin}/*`] });
 
 // ---- connection ----
 
+/**
+ * One at a time over all settings tabs. The encryption key and the encrypted
+ * API key are stored in 2 places, and a cleanup in between would split them.
+ */
+const changeKey = (action) => navigator.locks.request('api-key', action);
+
 async function readSaved() {
   const s = await chrome.storage.local.get([
     'serverUrl', 'apiKey', 'companyId', 'companyName', 'showButton', 'matchSubdomains', 'theme', 'accent',
   ]);
+  const serverUrl = s.serverUrl || '';
+  let apiKey = '';
+  keyError = '';
+  try {
+    apiKey = await openApiKey(s.apiKey, serverUrl);
+  } catch (err) {
+    keyError = err.message;
+  }
   saved = {
-    serverUrl: s.serverUrl || '',
-    apiKey: s.apiKey || '',
+    serverUrl,
+    apiKey,
     companyId: s.companyId || '',
     companyName: s.companyName || '',
     showButton: s.showButton !== false,
@@ -158,12 +175,19 @@ async function connect() {
   const oldOrigin = saved.serverUrl;
   // Keep the key away from content scripts before it is stored, not after.
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-  await chrome.storage.local.set({
-    serverUrl: origin,
-    apiKey,
-    // A company belongs to its server.
-    ...(oldOrigin === origin ? {} : { companyId: '', companyName: '' }),
+  await changeKey(async () => {
+    const sealed = await sealApiKey(apiKey, origin);
+    await chrome.storage.local.set({
+      serverUrl: origin,
+      apiKey: sealed,
+      // A company belongs to its server.
+      ...(oldOrigin === origin ? {} : { companyId: '', companyName: '' }),
+    });
+    // Leftovers open nothing that is still stored, so a failure here is harmless.
+    await forgetOldKeys(sealed.id).catch(() => {});
   });
+  // Asks Chrome not to clear the encryption key when the disk is full.
+  await navigator.storage.persist().catch(() => {});
   // The old server is not used any more, so give its access back.
   if (oldOrigin && oldOrigin !== origin) await chrome.permissions.remove(pattern(oldOrigin));
   await readSaved();
@@ -175,7 +199,10 @@ async function connect() {
 
 async function removeConnection() {
   const { serverUrl } = saved;
-  await chrome.storage.local.remove(['serverUrl', 'apiKey', 'companyId', 'companyName']);
+  await changeKey(async () => {
+    await chrome.storage.local.remove(['serverUrl', 'apiKey', 'companyId', 'companyName']);
+    await forgetOldKeys().catch(() => {}); // The API key itself is gone already.
+  });
   await chrome.permissions.remove(pattern(serverUrl));
   await readSaved();
   companies = null;
@@ -207,9 +234,10 @@ function showConnect() {
   toggleKeyBtn.textContent = 'Show';
   $('#keepKey').hidden = !change;
   $('#cancelConnect').hidden = !change;
-  removeBtn.hidden = !change;
+  // Also for a key that cannot be read.
+  removeBtn.hidden = !change && !keyError;
   disarmRemove();
-  setResult($('#connectResult'), '');
+  setResult($('#connectResult'), keyError, keyError ? false : undefined);
   showKeysLink();
   summaryEl.hidden = true;
   prefsEl.hidden = true;

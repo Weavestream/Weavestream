@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
+import { stored } from './testing/fake-indexeddb.js';
+import { sealApiKey } from './lib/key-store.js';
 
 const EXT = 'chrome-extension://testid/';
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -93,16 +95,17 @@ const fills = () => state.sent.filter((s) => s.msg.type === 'fill');
 const reveals = () => state.calls.filter((c) => c.endsWith('/reveal'));
 
 let keySeq = 0;
-beforeEach(() => {
+const useKey = async (key) => {
+  state.settings.apiKey = await sealApiKey(key, state.settings.serverUrl);
+};
+beforeEach(async () => {
   Object.assign(state, {
-    // A new key per test also gives each test an empty cache.
-    settings: {
-      serverUrl: 'https://vault.test',
-      apiKey: `ws_${String(++keySeq).padStart(18, '0')}_fake`,
-    },
+    settings: { serverUrl: 'https://vault.test' },
     records: [record(1, 1, 'Portal', 'https://portal.test')],
     frames: [], sent: [], calls: [], truncated: false, serverVersion: null, oldServer: false,
   });
+  // A new key per test also gives each test an empty cache.
+  await useKey(`ws_${String(++keySeq).padStart(18, '0')}_fake`);
 });
 const fillPortal = (extra = {}) =>
   send({ ...state.records[0], ...extra, type: 'fillTab', tabId: TAB }, popup);
@@ -194,6 +197,16 @@ test('"Show all" lists the scope in parts, and only for the popup', async () => 
     'GET /api/v1/passwords?offset=0',
     `GET /api/v1/passwords?companyId=${uuid(1)}&offset=200`,
   ]);
+});
+
+test('a key that cannot be read is an error, and pages still get their button', async () => {
+  stored.clear();
+  const page = senderOf(frame(0, 'https://portal.test/', 'password'));
+  const res = await send({ type: 'getState' }, popup);
+  assert.deepEqual([res.ok, res.code], [false, 'KeyUnreadable']);
+  assert.equal((await send({ type: 'matchForPage' }, page)).code, 'KeyUnreadable');
+  assert.equal((await send({ type: 'getUi' }, page)).showButton, true);
+  assert.deepEqual(state.calls, []);
 });
 
 test('open pages hear about the button and the theme, and nothing else', async () => {
@@ -323,7 +336,7 @@ test('an entry that changed after its address was checked is not revealed', asyn
   assert.equal(reveals().length, before);
 
   // A moved entry does not match its old site any more.
-  state.settings.apiKey = 'ws_eeeeeeeeeeeeeeeeee_fake';
+  await useKey('ws_eeeeeeeeeeeeeeeeee_fake');
   state.records[0].url = 'https://moved.test';
   assert.match((await send({ type: 'reveal', id, companyId, updatedAt }, page)).error, /does not match/);
 });
@@ -361,7 +374,7 @@ test('a new key does not see the metadata of the old one', async () => {
   const before = state.calls.length;
   await send({ type: 'search', q: 'portal' }, popup);
   assert.equal(state.calls.length, before);
-  state.settings.apiKey = 'ws_ffffffffffffffffff_fake';
+  await useKey('ws_ffffffffffffffffff_fake');
   await send({ type: 'search', q: 'portal' }, popup);
   assert.ok(state.calls.length > before);
 });

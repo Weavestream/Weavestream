@@ -8,6 +8,7 @@
  */
 
 import { WeavestreamApi, ApiError, isValidUuid } from './lib/api.js';
+import { openApiKey } from './lib/key-store.js';
 import { isPrivateHost, matchUrl, parseHttpUrl, searchTextForPage } from './lib/match.js';
 
 const CACHE_TTL_MS = 60_000;
@@ -33,7 +34,7 @@ async function getSettings() {
   ]);
   return {
     serverUrl: stored.serverUrl || '',
-    apiKey: stored.apiKey || '',
+    sealedKey: stored.apiKey,
     companyId: stored.companyId || '',
     companyName: stored.companyName || '',
     showButton: stored.showButton !== false,
@@ -311,13 +312,15 @@ async function entryForFrame(api, settings, msg, sender) {
 
 async function handle(msg, sender) {
   const settings = await getSettings();
-  const api = new WeavestreamApi(settings.serverUrl, settings.apiKey);
+  // Every page with a login field asks this, and it needs no key.
+  if (msg && msg.type === 'getUi') {
+    return { showButton: settings.showButton, theme: settings.theme };
+  }
+  const { serverUrl, sealedKey } = settings;
+  const api = new WeavestreamApi(serverUrl, await openApiKey(sealedKey, serverUrl));
 
   switch (msg && msg.type) {
     // From content scripts.
-    case 'getUi':
-      return { showButton: settings.showButton, theme: settings.theme };
-
     case 'matchForPage': {
       const pageUrl = frameUrl(sender);
       if (!pageUrl) throw new ApiError(403, 'Autofill is not available in this frame.');
