@@ -30,7 +30,21 @@ interface AssetRow {
   companyId: string;
   name: string;
   archivedAt: Date | null;
-  assetLayout: { name: string; icon: string | null; color: string | null } | null;
+  assetLayout: {
+    name: string;
+    icon: string | null;
+    color: string | null;
+    fields: ReferenceFieldRow[];
+  } | null;
+  fieldValues: Array<{ assetFieldId: string; value: unknown }>;
+}
+
+interface ReferenceFieldRow {
+  id: string;
+  slug: string;
+  options: Record<string, unknown>;
+  visibleToClients: boolean;
+  archivedAt: Date | null;
 }
 
 interface ArticleRow {
@@ -263,7 +277,8 @@ function makePrisma(fixtures: {
 function asset(partial: Partial<AssetRow> & { id: string; companyId: string; name: string }): AssetRow {
   return {
     archivedAt: null,
-    assetLayout: { name: 'Workstation', icon: 'laptop', color: '#38bdf8' },
+    assetLayout: { name: 'Workstation', icon: 'laptop', color: '#38bdf8', fields: [] },
+    fieldValues: [],
     ...partial,
   };
 }
@@ -776,15 +791,12 @@ describe('RelationsService.listRelationTypes password-link labels', () => {
       ],
     });
 
-  it('a client does not see labels that occur only on links to passwords they cannot open', async () => {
-    const svc = new RelationsService(fixtures() as never);
-    const labels = await svc.listRelationTypes('c-1', undefined, actor('CLIENT_USER'));
-    // Client access follows `visibleToClients` only, so the client-visible
-    // entry with a staff allow-list is still openable by a client.
-    expect([...labels].sort()).toEqual(
-      ['ONLY-ON-RESTRICTED', 'depends_on', 'on_both', 'on_visible'].sort(),
-    );
-    expect(labels).not.toContain('ONLY-ON-HIDDEN');
+  it('a client user gets no labels, and no query runs', async () => {
+    const prisma = fixtures();
+    const spy = jest.spyOn(prisma.relation, 'findMany');
+    const svc = new RelationsService(prisma as never);
+    expect(await svc.listRelationTypes('c-1', undefined, actor('CLIENT_USER'))).toEqual([]);
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it('a staff member off the allow-list does not see the restricted entry labels', async () => {
@@ -807,14 +819,14 @@ describe('RelationsService.listRelationTypes password-link labels', () => {
 
   it('still applies the q filter together with the password filter', async () => {
     const svc = new RelationsService(fixtures() as never);
-    expect(await svc.listRelationTypes('c-1', 'only', actor('CLIENT_USER'))).toEqual([
-      'ONLY-ON-RESTRICTED',
+    expect(await svc.listRelationTypes('c-1', 'only', actor('OPERATOR'))).toEqual([
+      'ONLY-ON-HIDDEN',
     ]);
   });
 
   it('fails closed when too many entries are hidden to exclude by id: only non-password links are listed', async () => {
     const many = Array.from({ length: 10_001 }, (_, i) =>
-      password({ id: `pw-${i}`, companyId: 'c-1', name: `P${i}`, visibleToClients: false }),
+      password({ id: `pw-${i}`, companyId: 'c-1', name: `P${i}`, restrictedToUserIds: ['someone-else'] }),
     );
     const prisma = makePrisma({
       relations: [
@@ -826,87 +838,106 @@ describe('RelationsService.listRelationTypes password-link labels', () => {
       passwords: many,
     });
     const svc = new RelationsService(prisma as never);
-    expect(await svc.listRelationTypes('c-1', undefined, actor('CLIENT_USER'))).toEqual(['depends_on']);
+    expect(await svc.listRelationTypes('c-1', undefined, actor('OPERATOR'))).toEqual(['depends_on']);
   });
 });
 
-describe('RelationsService.listRelationTypes: links to assets and articles a client cannot open', () => {
-  const ARCHIVED = new Date('2026-01-01');
-  const fixtures = () =>
+describe('RelationsService.listRelated: links written by a reference field hidden from clients', () => {
+  const field = (partial: Partial<ReferenceFieldRow> & { slug: string }): ReferenceFieldRow => ({
+    id: `f-${partial.slug}`,
+    options: {},
+    visibleToClients: true,
+    archivedAt: null,
+    ...partial,
+  });
+  const fixtures = (fields: ReferenceFieldRow[], relationType: string, holders: string[]) =>
     makePrisma({
       relations: [
-        relation({ id: 'r1', companyId: 'c-1', sourceType: 'Asset', sourceId: 'a-live', targetType: 'Asset', targetId: 'a-live-2', relationType: 'on_visible_assets' }),
-        relation({ id: 'r2', companyId: 'c-1', sourceType: 'Asset', sourceId: 'a-live', targetType: 'Asset', targetId: 'a-archived', relationType: 'ONLY-ON-ARCHIVED-ASSET' }),
-        relation({ id: 'r3', companyId: 'c-1', sourceType: 'Asset', sourceId: 'a-live', targetType: 'Article', targetId: 'art-hidden', relationType: 'ONLY-ON-HIDDEN-ARTICLE' }),
-        relation({ id: 'r4', companyId: 'c-1', sourceType: 'Article', sourceId: 'art-archived', targetType: 'Asset', targetId: 'a-live', relationType: 'ONLY-ON-ARCHIVED-ARTICLE' }),
-        relation({ id: 'r5', companyId: 'c-1', sourceType: 'Asset', sourceId: 'a-live', targetType: 'Article', targetId: 'art-visible', relationType: 'on_visible_article' }),
-        // Used on a hidden link and on a visible one: stays.
-        relation({ id: 'r6', companyId: 'c-1', sourceType: 'Asset', sourceId: 'a-live', targetType: 'Article', targetId: 'art-hidden', relationType: 'on_both' }),
-        relation({ id: 'r7', companyId: 'c-1', sourceType: 'Asset', sourceId: 'a-live', targetType: 'Asset', targetId: 'a-live-2', relationType: 'on_both' }),
-        // Another company's hidden record never matters here.
+        relation({ id: 'r-field', companyId: 'c-1', sourceType: 'Asset', sourceId: 'src', targetType: 'Asset', targetId: 'dst', relationType }),
+        relation({ id: 'r-manual', companyId: 'c-1', sourceType: 'Asset', sourceId: 'src', targetType: 'Asset', targetId: 'dst' }),
       ],
       assets: [
-        asset({ id: 'a-live', companyId: 'c-1', name: 'L' }),
-        asset({ id: 'a-live-2', companyId: 'c-1', name: 'L2' }),
-        asset({ id: 'a-archived', companyId: 'c-1', name: 'A', archivedAt: ARCHIVED }),
+        asset({
+          id: 'src',
+          companyId: 'c-1',
+          name: 'Source',
+          assetLayout: { name: 'L', icon: null, color: null, fields },
+          fieldValues: holders.map((assetFieldId) => ({ assetFieldId, value: ['dst'] })),
+        }),
+        asset({ id: 'dst', companyId: 'c-1', name: 'Target' }),
       ],
-      articles: [
-        article({ id: 'art-visible', companyId: 'c-1', title: 'V' }),
-        article({ id: 'art-hidden', companyId: 'c-1', title: 'H', visibleToClients: false }),
-        article({ id: 'art-archived', companyId: 'c-1', title: 'X', archivedAt: ARCHIVED }),
-      ],
-    });
-
-  it('a client does not see labels that occur only on links to hidden or archived assets and articles', async () => {
-    const svc = new RelationsService(fixtures() as never);
-    const labels = await svc.listRelationTypes('c-1', undefined, actor('CLIENT_USER'));
-    expect([...labels].sort()).toEqual(['on_both', 'on_visible_article', 'on_visible_assets']);
-  });
-
-  it('staff are unchanged: every label, and no asset or article lookup', async () => {
-    const prisma = fixtures();
-    const assetSpy = jest.spyOn(prisma.asset, 'findMany');
-    const articleSpy = jest.spyOn(prisma.article, 'findMany');
-    const svc = new RelationsService(prisma as never);
-    const labels = await svc.listRelationTypes('c-1', undefined, actor('OPERATOR'));
-    expect([...labels].sort()).toEqual(
-      ['ONLY-ON-ARCHIVED-ARTICLE', 'ONLY-ON-ARCHIVED-ASSET', 'ONLY-ON-HIDDEN-ARTICLE', 'on_both', 'on_visible_article', 'on_visible_assets'].sort(),
-    );
-    expect(assetSpy).not.toHaveBeenCalled();
-    expect(articleSpy).not.toHaveBeenCalled();
-  });
-
-  it('a client does not see a label that occurs only on a link to an archived password', async () => {
-    const prisma = makePrisma({
-      relations: [
-        relation({ id: 'r1', companyId: 'c-1', sourceType: 'Asset', sourceId: 'a', targetType: 'Password', targetId: 'pw-archived', relationType: 'ONLY-ON-ARCHIVED-PW' }),
-        relation({ id: 'r2', companyId: 'c-1', sourceType: 'Asset', sourceId: 'a', targetType: 'Password', targetId: 'pw-live', relationType: 'on_live_pw' }),
-      ],
-      assets: [asset({ id: 'a', companyId: 'c-1', name: 'A' })],
       articles: [],
-      passwords: [
-        password({ id: 'pw-archived', companyId: 'c-1', name: 'X', visibleToClients: true, archivedAt: ARCHIVED }),
-        password({ id: 'pw-live', companyId: 'c-1', name: 'Y', visibleToClients: true }),
-      ],
     });
-    const svc = new RelationsService(prisma as never);
-    expect(await svc.listRelationTypes('c-1', undefined, actor('CLIENT_USER'))).toEqual(['on_live_pw']);
+  const linkIds = async (
+    fields: ReferenceFieldRow[],
+    relationType: string,
+    role: UserRole = 'CLIENT_USER',
+    entityId = 'src',
+    /** Ids of the fields whose stored value holds the target. */
+    holders: string[] = [],
+  ) => {
+    const svc = new RelationsService(fixtures(fields, relationType, holders) as never);
+    const res = await svc.listRelated({ actor: actor(role), companyId: 'c-1', entityType: 'asset', entityId });
+    expect(res.totalCount).toBe(res.items.length);
+    return res.items.map((i) => i.relationId).sort();
+  };
+  const BOTH = ['r-field', 'r-manual'];
+
+  it.each(['src', 'dst'])('a client does not get the link from the %s end, and keeps manual links', async (end) => {
+    const hidden = [field({ slug: 'internal_ref', visibleToClients: false })];
+    expect(await linkIds(hidden, 'internal_ref', 'CLIENT_USER', end)).toEqual(['r-manual']);
   });
 
-  it('fails closed per kind when the hidden ids exceed the budget', async () => {
-    const many = Array.from({ length: 10_001 }, (_, i) =>
-      article({ id: `art-${i}`, companyId: 'c-1', title: `T${i}`, visibleToClients: false }),
-    );
+  it('matches a field that sets its own link label', async () => {
+    const hidden = [field({ slug: 'x', options: { relationType: 'backs_up' }, visibleToClients: false })];
+    expect(await linkIds(hidden, 'backs_up')).toEqual(['r-manual']);
+  });
+
+  it('a label shared by a hidden and a visible field: shown only if the visible field holds the target', async () => {
+    const options = { relationType: 'shared' };
+    const fields = [field({ slug: 'a', options }), field({ slug: 'b', options, visibleToClients: false })];
+    expect(await linkIds(fields, 'shared', 'CLIENT_USER', 'src', ['f-b'])).toEqual(['r-manual']);
+    expect(await linkIds(fields, 'shared', 'CLIENT_USER', 'src', ['f-a', 'f-b'])).toEqual(BOTH);
+  });
+
+  it('hides an archived field link, also after a visible field reuses the label', async () => {
+    const archived = field({ id: 'f-old', slug: 'ref', archivedAt: new Date('2026-01-01') });
+    expect(await linkIds([archived], 'ref')).toEqual(['r-manual']);
+    const reused = [archived, field({ slug: 'ref' })];
+    expect(await linkIds(reused, 'ref')).toEqual(['r-manual']);
+    expect(await linkIds(reused, 'ref', 'CLIENT_USER', 'src', ['f-ref'])).toEqual(BOTH);
+  });
+
+  it.each(['src', 'dst'])('hides a link that kept its label after the hidden field was renamed (%s end)', async (end) => {
+    const renamed = [field({ slug: 'new_name', visibleToClients: false })];
+    expect(await linkIds(renamed, 'old_name', 'CLIENT_USER', end, ['f-new_name'])).toEqual(['r-manual']);
+  });
+
+  it('a client keeps links of visible fields and links no field wrote', async () => {
+    expect(await linkIds([field({ slug: 'ref' })], 'ref')).toEqual(BOTH);
+    expect(await linkIds([], 'depends_on')).toEqual(BOTH);
+  });
+
+  it('a hidden field never hides a link to an article, even with the same label', async () => {
+    const hidden = [field({ slug: 'manual', visibleToClients: false })];
     const prisma = makePrisma({
       relations: [
-        relation({ id: 'r1', companyId: 'c-1', sourceType: 'Asset', sourceId: 'a', targetType: 'Asset', targetId: 'b', relationType: 'depends_on' }),
-        relation({ id: 'r2', companyId: 'c-1', sourceType: 'Asset', sourceId: 'a', targetType: 'Article', targetId: 'art-visible', relationType: 'on_article' }),
+        relation({ id: 'r-article', companyId: 'c-1', sourceType: 'Asset', sourceId: 'src', targetType: 'Article', targetId: 'art' }),
       ],
-      assets: [],
-      articles: [...many, article({ id: 'art-visible', companyId: 'c-1', title: 'V' })],
+      assets: [
+        asset({ id: 'src', companyId: 'c-1', name: 'Source', assetLayout: { name: 'L', icon: null, color: null, fields: hidden } }),
+      ],
+      articles: [article({ id: 'art', companyId: 'c-1', title: 'Guide' })],
     });
-    const svc = new RelationsService(prisma as never);
-    expect(await svc.listRelationTypes('c-1', undefined, actor('CLIENT_USER'))).toEqual(['depends_on']);
+    const res = await new RelationsService(prisma as never).listRelated({
+      actor: actor('CLIENT_USER'), companyId: 'c-1', entityType: 'asset', entityId: 'src',
+    });
+    expect(res.items.map((i) => i.relationId)).toEqual(['r-article']);
+  });
+
+  it('staff are unchanged', async () => {
+    const hidden = [field({ slug: 'internal_ref', visibleToClients: false })];
+    expect(await linkIds(hidden, 'internal_ref', 'OPERATOR')).toEqual(BOTH);
   });
 });
 

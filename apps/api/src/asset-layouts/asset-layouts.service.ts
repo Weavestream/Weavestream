@@ -586,6 +586,8 @@ export class AssetLayoutsService {
         const position = i;
         if (f.id && existingById.has(f.id)) {
           const old = existingById.get(f.id)!;
+          // An absent `visibleToClients` leaves the stored value alone
+          // (Prisma skips undefined), so omitting it exposes nothing.
           await tx.assetField.update({
             where: { id: f.id },
             data: {
@@ -606,7 +608,7 @@ export class AssetLayoutsService {
             position,
             isRequired: f.isRequired,
             isUniquePerCompany: f.isUniquePerCompany,
-            visibleToClients: f.visibleToClients,
+            visibleToClients: f.visibleToClients ?? old.visibleToClients,
             isPrimary: f.isPrimary,
             showInTable: f.showInTable,
             options: f.options,
@@ -633,7 +635,7 @@ export class AssetLayoutsService {
               position,
               isRequired: f.isRequired,
               isUniquePerCompany: f.isUniquePerCompany,
-              visibleToClients: f.visibleToClients,
+              visibleToClients: f.visibleToClients ?? true,
               isPrimary: f.isPrimary,
               showInTable: f.showInTable,
               options: f.options as Prisma.InputJsonValue,

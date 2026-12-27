@@ -303,7 +303,7 @@ describe('CompaniesService parent hierarchy', () => {
       makeCache() as never,
     );
 
-    await expect(svc.listChildren('a')).resolves.toEqual({ items: [child] });
+    await expect(svc.listChildren(ACTOR, 'a')).resolves.toEqual({ items: [child] });
     expect(prisma.company.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { parentCompanyId: 'a' },
@@ -311,6 +311,26 @@ describe('CompaniesService parent hierarchy', () => {
         take: 500,
       }),
     );
+  });
+
+  it('gives a client user no parent and no children', async () => {
+    const parent = { id: 'p', name: 'Other tenant', slug: 'other', archivedAt: null };
+    const prisma = makePrisma({
+      a: makeCompany({ id: 'a', parentCompanyId: 'p', parent, _count: { memberships: 1 } }),
+    });
+    prisma.company.count.mockResolvedValue(2);
+    Object.assign(prisma.starredCompany, { findUnique: jest.fn().mockResolvedValue(null) });
+    const svc = new CompaniesService(prisma as never, makeAudit() as never, makeCache() as never);
+    const client: AuthedUser = { ...ACTOR, role: 'CLIENT_USER' };
+
+    expect(await svc.get(client, 'a')).toMatchObject({
+      parentCompanyId: null,
+      parent: null,
+      childrenCount: 0,
+    });
+    await expect(svc.listChildren(client, 'a')).resolves.toEqual({ items: [] });
+    expect(prisma.company.findMany).not.toHaveBeenCalled();
+    expect(await svc.get(ACTOR, 'a')).toMatchObject({ parentCompanyId: 'p', parent, childrenCount: 2 });
   });
 });
 

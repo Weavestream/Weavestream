@@ -212,7 +212,7 @@ export class DomainsService {
       orderBy: { checkedAt: 'desc' },
       take: safe,
     });
-    return rows.map((r) => this.serializeCheck(r));
+    return rows.map((r) => this.serializeCheck(r, actor.role));
   }
 
   /**
@@ -737,7 +737,12 @@ export class DomainsService {
     };
   }
 
-  private serializeCheck(row: DomainCheckRow): SerializedDomainCheck {
+  private serializeCheck(row: DomainCheckRow, role?: UserRole): SerializedDomainCheck {
+    const details = (row.details ?? {}) as DomainCheckDetails;
+    // Raw probe errors can hold internal addresses and resolver output, so
+    // they are staff-only. A client reader keeps every status and gets null
+    // error text, keys kept.
+    const staff = role !== 'CLIENT_USER';
     return {
       id: row.id,
       monitoredDomainId: row.monitoredDomainId,
@@ -748,12 +753,38 @@ export class DomainsService {
       tlsStatus: row.tlsStatus,
       whoisExpiresAt: row.whoisExpiresAt,
       tlsExpiresAt: row.tlsExpiresAt,
-      details: (row.details ?? {}) as DomainCheckDetails,
-      error: row.error,
+      details: staff ? details : withoutErrorText(details),
+      error: staff ? row.error : null,
       score: row.score,
       schemaVersion: row.schemaVersion,
     };
   }
+}
+
+/**
+ * Check details for a client reader: the raw HTTP and TLS error text is
+ * removed, with the copy of the TLS text the scorer puts in its evidence.
+ */
+function withoutErrorText(details: DomainCheckDetails): DomainCheckDetails {
+  const { http, tls, score } = details;
+  const tlsError = tls?.authorizationError;
+  return {
+    ...details,
+    ...(http ? { http: { ...http, error: null } } : {}),
+    ...(tls ? { tls: { ...tls, authorizationError: null } } : {}),
+    ...(score && tlsError
+      ? {
+          score: {
+            ...score,
+            breakdown: score.breakdown.map((item) =>
+              item.evidence === tlsError
+                ? { ...item, evidence: 'TLS validator rejected the cert' }
+                : item,
+            ),
+          },
+        }
+      : {}),
+  };
 }
 
 function safeDate(d: Date | null | undefined): Date | null {

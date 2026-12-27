@@ -68,7 +68,7 @@ A synced domain's hostname cannot be renamed, since the syncs match on it. A dom
 
 ## Client Portal Visibility
 
-Domains can be marked `visibleToClients`. When enabled, the domain and its check history appear in the [client portal](/features/client-portal/) for that tenant's client users, together with its registrar and Google Workspace details. The name of the integration is never shown to client users.
+Domains can be marked `visibleToClients`. When enabled, the domain and its check history appear in the [client portal](/features/client-portal/) for that tenant's client users, together with its registrar and Google Workspace details. The name of the integration and the error text of a check are never shown to client users.
 
 ## Background Processing
 

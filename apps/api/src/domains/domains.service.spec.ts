@@ -358,6 +358,62 @@ describe('DomainsService — staff and integration identity (client readers)', (
   });
 });
 
+describe('DomainsService — check errors (client readers)', () => {
+  const RAW = 'connect ECONNREFUSED 10.0.0.5:443';
+  const checkRow = (details: unknown) =>
+    ({ id: 'chk-1', monitoredDomainId: 'dom-1', companyId: 'co-1', tlsStatus: 'FAIL', details, error: RAW }) as DomainCheckRow;
+
+  async function read(actor: AuthedUser, details: unknown) {
+    const { svc } = makeStubs({ checks: [checkRow(details)] });
+    const created = await svc.create(
+      OPERATOR,
+      'co-1',
+      { hostname: 'public.example.com', visibleToClients: true },
+      META,
+    );
+    return (await svc.listChecks(actor, 'co-1', created.id))[0]!;
+  }
+  const HTTP = { redirectsToHttps: false, finalStatus: null, error: RAW };
+  const TLS = { authorized: false, authorizationError: RAW };
+  // The scorer copies the TLS error into its evidence.
+  const SCORE = {
+    breakdown: [
+      { id: 'tls_authorized', evidence: RAW },
+      { id: 'dmarc_policy', evidence: 'p=reject' },
+    ],
+  };
+
+  it('a client gets the statuses without the error text, the keys present', async () => {
+    const check = await read(CLIENT, { http: HTTP, tls: TLS, score: SCORE });
+    expect(check).toMatchObject({
+      tlsStatus: 'FAIL',
+      error: null,
+      details: {
+        http: { redirectsToHttps: false, finalStatus: null, error: null },
+        tls: { authorized: false, authorizationError: null },
+        score: {
+          breakdown: [
+            { id: 'tls_authorized', evidence: 'TLS validator rejected the cert' },
+            { id: 'dmarc_policy', evidence: 'p=reject' },
+          ],
+        },
+      },
+    });
+    expect(JSON.stringify(check)).not.toContain('10.0.0.5');
+  });
+
+  it('adds no http or tls block to a check that has none', async () => {
+    expect((await read(CLIENT, {})).details).toEqual({});
+  });
+
+  it('staff are unchanged', async () => {
+    expect(await read(OPERATOR, { http: HTTP, tls: TLS, score: SCORE })).toMatchObject({
+      error: RAW,
+      details: { http: { error: RAW }, tls: { authorizationError: RAW }, score: SCORE },
+    });
+  });
+});
+
 describe('DomainsService — archive/restore', () => {
   it('allows re-monitoring the same hostname after archive', async () => {
     const { svc } = makeStubs();

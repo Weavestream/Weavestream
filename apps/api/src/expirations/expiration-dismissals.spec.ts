@@ -194,6 +194,54 @@ describe('ExpirationsService with dismissals', () => {
   });
 });
 
+describe('ExpirationsService asset fields hidden from clients', () => {
+  const FIELDS = [
+    { id: 'f-visible', slug: 'warranty_end', name: 'Warranty end', visibleToClients: true },
+    { id: 'f-hidden', slug: 'planned_termination', name: 'Planned termination', visibleToClients: false },
+  ].map((f) => ({ ...f, fieldType: 'DATE', options: { isExpiry: true } }));
+
+  async function slugsFor(role: string) {
+    const prisma = {
+      assetField: {
+        findMany: jest.fn(async ({ where }: { where: { visibleToClients?: boolean } }) =>
+          FIELDS.filter((f) => where.visibleToClients === undefined || f.visibleToClients === where.visibleToClients),
+        ),
+      },
+      assetFieldValue: {
+        findMany: jest.fn(async ({ where }: { where: { assetFieldId: { in: string[] } } }) =>
+          where.assetFieldId.in.map((assetFieldId) => ({
+            assetFieldId,
+            value: '2026-01-01',
+            asset: {
+              id: DOMAIN,
+              name: 'Agreement',
+              companyId: CO,
+              assetLayout: { id: 'l-1', name: 'Contract', icon: null, color: null },
+            },
+          })),
+        ),
+      },
+      company: { findMany: jest.fn(async () => [{ id: CO, name: 'Acme', slug: 'acme' }]) },
+      monitoredDomain: { findMany: jest.fn(async () => []) },
+      password: { findMany: jest.fn(async () => []) },
+    };
+    const svc = new ExpirationsService(
+      prisma as never,
+      { loadMap: jest.fn().mockResolvedValue(new Map()) } as never,
+    );
+    const rows = await svc.list({ actor: { ...(ACTOR as object), role } as never, companyId: CO });
+    return rows.map((r) => (r.kind === 'asset-field' ? r.fieldSlug : r.kind)).sort();
+  }
+
+  it('a client user gets only fields visible to clients', async () => {
+    await expect(slugsFor('CLIENT_USER')).resolves.toEqual(['warranty_end']);
+  });
+
+  it('staff get both', async () => {
+    await expect(slugsFor('OPERATOR')).resolves.toEqual(['planned_termination', 'warranty_end']);
+  });
+});
+
 describe('alert items map to the same dismissal key as feed rows', () => {
   it.each([
     [{ id: `${DOMAIN}:tls`, kind: 'domain_tls' }, expirationDismissalKey('domain', DOMAIN, 'tls', '2026-01-01T00:00:00Z')],

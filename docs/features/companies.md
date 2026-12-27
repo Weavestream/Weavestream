@@ -42,7 +42,7 @@ The `type` field classifies tenants for filtering and reporting:
 
 ## Parent-Child Hierarchy
 
-Companies can be nested under a parent company to model organisational structure (e.g. a corporate parent with subsidiary sites). Cycle prevention is enforced — a company cannot be its own ancestor.
+Companies can be nested under a parent company to model organisational structure (e.g. a corporate parent with subsidiary sites). Cycle prevention is enforced — a company cannot be its own ancestor. Client users do not see the parent or child companies.
 
 ## Starred Companies
 

@@ -234,7 +234,10 @@ export const saveAssetFieldsSchema = z.object({
         position: z.number().int().min(0),
         isRequired: z.boolean().default(false),
         isUniquePerCompany: z.boolean().default(false),
-        visibleToClients: z.boolean().default(true),
+        // No default: absent keeps the stored value of an existing field, so
+        // a caller that omits it cannot expose a field hidden from clients.
+        // A new field defaults to visible (AssetLayoutsService.saveFields).
+        visibleToClients: z.boolean().optional(),
         isPrimary: z.boolean().default(false),
         showInTable: z.boolean().default(false),
         options: z.record(z.string(), z.unknown()).default({}),

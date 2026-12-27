@@ -232,7 +232,7 @@ export const PERMISSIONS: Record<Action, PermissionRule> = {
     scope: 'company',
     allowFull: true,
     allowReadonly: true,
-    note: 'CLIENT_USER sees only related articles whose visibleToClients=true; filter applied by RelationsService.listRelated.',
+    note: 'CLIENT_USER sees only related articles whose visibleToClients=true, and no link written by an asset-reference field hidden from clients; filter applied by RelationsService.listRelated.',
   },
   'relation.write': {
     scope: 'company',

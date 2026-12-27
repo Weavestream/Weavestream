@@ -23,6 +23,14 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 - A domain that changes while a Cloudflare domain sync runs is now skipped and updated by the next sync. If a sync stops partway, the domains it already updated are still checked right away.
 - Adding or changing an integration now saves its audit log entry in the same step, so neither can exist without the other. The entry for a new Cloudflare integration also shows when automatic archiving is on.
 
+### Security
+
+- **Client users no longer get hidden expiry dates.** The company **Expiring soon** feed returned the name and date of asset fields hidden from clients to a client user who called the API directly. It now leaves these fields out.
+- **Client users no longer see links made by a hidden asset-reference field.** The linked items of an asset showed the linked asset and the field's link label, also when the field was hidden from clients. The list of link labels is now empty for client users.
+- **Saving layout fields through the API no longer exposes a hidden field by omission.** When `visibleToClients` is left out for an existing field, the field keeps its setting. Before, it became visible to clients. The layout editor always sends the setting and was not affected.
+- **Client users no longer see the names of parent and child companies.** These can be other tenants.
+- **Client users no longer see the error text of domain checks,** which can contain internal addresses. They still see each check's status and results.
+
 ## [1.19.1] - 2026-12-23
 
 ### Fixed

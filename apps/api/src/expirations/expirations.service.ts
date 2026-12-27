@@ -34,7 +34,7 @@ const MAX_RESULTS = 500;
 interface ComputeOptions {
   /** When set, results are limited to a single tenant. */
   companyId?: string;
-  /** Viewer's role — drives CLIENT_USER domain visibility filtering. */
+  /** Viewer — drives CLIENT_USER visibility filtering in all 3 sources. */
   actor: AuthedUser;
   /** Return dismissed rows too, annotated with `dismissal`. Default: hide them. */
   includeDismissed?: boolean;
@@ -121,6 +121,8 @@ export class ExpirationsService {
         archivedAt: null,
         fieldType: { in: ['DATE', 'DATETIME'] },
         options: { path: ['isExpiry'], equals: true },
+        // A field hidden from clients never reaches a client user.
+        ...(options.actor.role === 'CLIENT_USER' ? { visibleToClients: true } : {}),
       },
       select: {
         id: true,
@@ -169,6 +171,8 @@ export class ExpirationsService {
         assetFieldId: { in: Array.from(byId.keys()) },
         ...(options.companyId ? { companyId: options.companyId } : {}),
         asset: { archivedAt: null },
+        // Again on the read of the values: the field can be hidden meanwhile.
+        ...(options.actor.role === 'CLIENT_USER' ? { assetField: { visibleToClients: true } } : {}),
       },
       include: {
         asset: {

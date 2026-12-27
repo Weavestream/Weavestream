@@ -7,6 +7,7 @@ import type {
   RelationPort,
   RelationReplaceCtx,
 } from '../field-types/field-type-strategy.js';
+import { assetReferenceRelationType } from '../field-types/strategies/asset-reference.strategy.js';
 import {
   canReadPassword,
   passwordReadWhereFor,
@@ -119,15 +120,14 @@ export const RELATION_ENTITY_TYPE: Record<RelationEndpointKind, string> = {
 };
 
 /**
- * Most hidden endpoint ids (assets, articles and passwords together) that
- * `listRelationTypes` will put in its exclusion lists. Each id is bound
- * twice, once in the source-side list and once in the target-side list, so
- * the full budget is 20,000 bind parameters: under PostgreSQL's limit of
- * 32,767, with a margin of roughly 12,000 for everything else in the query.
- * Past the budget the label list falls back, for the kind that overflowed,
- * to links that touch no record of that kind.
+ * Most hidden password ids that `listRelationTypes` will put in its exclusion
+ * lists. Each id is bound twice, once in the source-side list and once in the
+ * target-side list, so the full budget is 20,000 bind parameters: under
+ * PostgreSQL's limit of 32,767, with a margin of roughly 12,000 for everything
+ * else in the query. Past the budget the label list falls back to links that
+ * touch no password.
  */
-const HIDDEN_ENDPOINT_ID_BUDGET = 10_000;
+const HIDDEN_PASSWORD_ID_BUDGET = 10_000;
 
 export interface ListRelatedInput {
   actor: PasswordAccessActor;
@@ -135,6 +135,14 @@ export interface ListRelatedInput {
   entityType: RelationEndpointKind;
   entityId: string;
 }
+
+type RelationLinkKey = {
+  sourceType: string;
+  sourceId: string;
+  targetType: string;
+  targetId: string;
+  relationType: string;
+};
 
 export interface LinkedItem {
   /** The Relation row id — used as the delete key. */
@@ -589,12 +597,18 @@ export class RelationsService implements RelationPort {
       orderBy: { createdAt: 'desc' },
     });
 
+    const isHiddenFieldLink =
+      input.actor.role === 'CLIENT_USER'
+        ? await this.hiddenFieldLinkTest(input.companyId, rows)
+        : () => false;
+
     interface Counterpart {
       kind: RelationEndpointKind;
       id: string;
     }
     const counterparts: Array<{ row: (typeof rows)[number]; counterpart: Counterpart }> = [];
     for (const row of rows) {
+      if (isHiddenFieldLink(row)) continue;
       const isOutgoing = row.sourceType === entityTypeDb && row.sourceId === input.entityId;
       const otherType = isOutgoing ? row.targetType : row.sourceType;
       const otherId = isOutgoing ? row.targetId : row.sourceId;
@@ -728,31 +742,99 @@ export class RelationsService implements RelationPort {
   }
 
   /**
+   * Tells which of `rows` were written by an ASSET_REFERENCE field that
+   * client users may not see. Such a link would disclose the value of the
+   * hidden field (the linked asset) and the field's slug (the label), from
+   * either end of the link.
+   *
+   * Such a field links assets only, so other links are never affected. A
+   * relation row does not name its field, so it is judged by its label and
+   * target against the reference fields of its source asset:
+   *   - a live visible field with this label holds the target: shown;
+   *   - a hidden or archived field has this label: hidden;
+   *   - no field has this label, but a hidden field holds the target: hidden.
+   *     A label keeps its old text when the field's slug or label changes.
+   */
+  private async hiddenFieldLinkTest(
+    companyId: string,
+    rows: RelationLinkKey[],
+  ): Promise<(row: RelationLinkKey) => boolean> {
+    const isAssetLink = (r: RelationLinkKey) =>
+      r.sourceType === 'Asset' && r.targetType === 'Asset';
+    const sourceIds = [
+      ...new Set(rows.filter(isAssetLink).map((r) => r.sourceId)),
+    ];
+    if (sourceIds.length === 0) return () => false;
+    const sources = await this.prisma.asset.findMany({
+      where: { companyId, id: { in: sourceIds } },
+      select: {
+        id: true,
+        assetLayout: {
+          select: {
+            fields: {
+              where: { fieldType: 'ASSET_REFERENCE' },
+              select: {
+                id: true,
+                slug: true,
+                options: true,
+                visibleToClients: true,
+                archivedAt: true,
+              },
+            },
+          },
+        },
+        fieldValues: {
+          where: { assetField: { fieldType: 'ASSET_REFERENCE' } },
+          select: { assetFieldId: true, value: true },
+        },
+      },
+    });
+    const sourceById = new Map(sources.map((a) => [a.id, a]));
+    return (row) => {
+      const source = isAssetLink(row) ? sourceById.get(row.sourceId) : undefined;
+      if (!source) return false;
+      const fields = source.assetLayout.fields.map((f) => ({
+        hasLabel: assetReferenceRelationType(f) === row.relationType,
+        shown: f.visibleToClients && f.archivedAt === null,
+        holdsTarget: source.fieldValues.some(
+          (v) =>
+            v.assetFieldId === f.id && Array.isArray(v.value) && v.value.includes(row.targetId),
+        ),
+      }));
+      const owners = fields.filter((f) => f.hasLabel);
+      if (owners.some((f) => f.shown && f.holdsTarget)) return false;
+      if (owners.length > 0) return owners.some((f) => !f.shown);
+      return (
+        row.relationType !== MANUAL_RELATION_TYPE &&
+        fields.some((f) => !f.shown && f.holdsTarget)
+      );
+    };
+  }
+
+  /**
    * Distinct relationType strings seen in this company, for the
    * `<datalist>` autocomplete in the Add-Link modal. Capped to 50.
+   *
+   * Client users get an empty list: they cannot create links, and a label
+   * can be the slug of a field hidden from them.
    */
   async listRelationTypes(
     companyId: string,
     q: string | undefined,
     actor: PasswordAccessActor,
   ): Promise<string[]> {
+    if (actor.role === 'CLIENT_USER') return [];
     const needle = q?.trim();
     const labelFilter = needle
       ? { relationType: { contains: needle, mode: 'insensitive' as const } }
       : {};
 
-    // A label that occurs only on links to records the actor cannot open
+    // A label that occurs only on links to passwords the actor cannot open
     // must not be listed: it would disclose that such a link exists and what
     // it is called. Exclude those LINKS in the query (not the labels
     // afterwards), so a label also used on a visible link stays and the
     // distinct/take-50 cap applies to what the actor may see.
-    //
-    // Passwords: the password-access predicate, for every role but super
-    // admin. Client readers also lose archived passwords, archived assets
-    // and articles that are archived or hidden from clients, which is the
-    // exact predicate `listRelated` applies to a counterpart. Staff keep
-    // seeing links to assets and articles as before.
-    const exclusion = await this.hiddenEndpointExclusion(companyId, actor);
+    const exclusion = await this.hiddenPasswordExclusion(companyId, actor);
 
     const rows = await this.prisma.relation.findMany({
       where: { companyId, ...labelFilter, ...exclusion },
@@ -765,64 +847,33 @@ export class RelationsService implements RelationPort {
   }
 
   /**
-   * Relation filter that removes every link touching an endpoint the actor
-   * cannot open (see `listRelationTypes`). One read per kind, bounded by
-   * `HIDDEN_ENDPOINT_ID_BUDGET` across all kinds; nothing for a super admin.
+   * Relation filter that removes every link touching a password the actor
+   * cannot open (see `listRelationTypes`). Nothing for a super admin.
    */
-  private async hiddenEndpointExclusion(
+  private async hiddenPasswordExclusion(
     companyId: string,
     actor: PasswordAccessActor,
   ): Promise<Prisma.RelationWhereInput> {
     if (actor.role === 'SUPER_ADMIN') return {};
-    const isClient = actor.role === 'CLIENT_USER';
-    let budget = HIDDEN_ENDPOINT_ID_BUDGET;
-    const clauses: Prisma.RelationWhereInput[] = [];
-    const exclude = (type: string, ids: string[]): void => {
-      if (ids.length > budget) {
-        // Too many ids to list: fail closed for this kind.
-        clauses.push({ sourceType: { not: type }, targetType: { not: type } });
-        return;
-      }
-      if (ids.length === 0) return;
-      budget -= ids.length;
-      clauses.push({
-        NOT: {
-          OR: [
-            { sourceType: type, sourceId: { in: ids } },
-            { targetType: type, targetId: { in: ids } },
-          ],
-        },
-      });
-    };
-    const take = () => budget + 1;
-
     const passwords = await this.prisma.password.findMany({
-      where: {
-        companyId,
-        NOT: isClient
-          ? { archivedAt: null, ...passwordReadWhereFor(actor) }
-          : passwordReadWhereFor(actor),
-      },
+      where: { companyId, NOT: passwordReadWhereFor(actor) },
       select: { id: true },
-      take: take(),
+      take: HIDDEN_PASSWORD_ID_BUDGET + 1,
     });
-    exclude('Password', passwords.map((row) => row.id));
-
-    if (isClient) {
-      const assets = await this.prisma.asset.findMany({
-        where: { companyId, archivedAt: { not: null } },
-        select: { id: true },
-        take: take(),
-      });
-      exclude('Asset', assets.map((row) => row.id));
-      const articles = await this.prisma.article.findMany({
-        where: { companyId, NOT: { archivedAt: null, visibleToClients: true } },
-        select: { id: true },
-        take: take(),
-      });
-      exclude('Article', articles.map((row) => row.id));
+    if (passwords.length === 0) return {};
+    if (passwords.length > HIDDEN_PASSWORD_ID_BUDGET) {
+      // Too many ids to list: fail closed.
+      return { sourceType: { not: 'Password' }, targetType: { not: 'Password' } };
     }
-    return clauses.length > 0 ? { AND: clauses } : {};
+    const ids = passwords.map((row) => row.id);
+    return {
+      NOT: {
+        OR: [
+          { sourceType: 'Password', sourceId: { in: ids } },
+          { targetType: 'Password', targetId: { in: ids } },
+        ],
+      },
+    };
   }
 
   /**

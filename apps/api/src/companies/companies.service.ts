@@ -246,18 +246,19 @@ export class CompaniesService {
     // caller has FULL or READONLY effective access via membership or
     // operator globalAccess, so we don't repeat that check here.
 
+    // Notes, quick notes, the sticky note, the creator's id and the related
+    // companies (parent and children can be other tenants) are staff-only.
+    // Contact and address fields stay for every reader.
+    const staff = actor.role !== 'CLIENT_USER';
     const [logo, childrenCount, star] = await Promise.all([
       this.resolveLogo(company.logoUpload),
-      this.prisma.company.count({ where: { parentCompanyId: id } }),
+      staff ? this.prisma.company.count({ where: { parentCompanyId: id } }) : 0,
       this.prisma.starredCompany.findUnique({
         where: { userId_companyId: { userId: actor.id, companyId: id } },
         select: { createdAt: true },
       }),
     ]);
 
-    // Notes, quick notes, the sticky note and the creator's id are
-    // staff-only. Contact and address fields stay for every reader.
-    const staff = actor.role !== 'CLIENT_USER';
     return {
       id: company.id,
       name: company.name,
@@ -272,8 +273,8 @@ export class CompaniesService {
 
       type: company.type,
       quickNotes: staff ? company.quickNotes : null,
-      parentCompanyId: company.parentCompanyId,
-      parent: company.parent,
+      parentCompanyId: staff ? company.parentCompanyId : null,
+      parent: staff ? company.parent : null,
       childrenCount,
 
       contactName: company.contactName,
@@ -303,11 +304,12 @@ export class CompaniesService {
 
   /**
    * Direct children of `id`, for the "Children" menu on the company
-   * overview. Deliberately NOT filtered by the caller's access to each
-   * child, and archived children are included: the list has to agree
-   * with `childrenCount` above, and a child's existence (id + name) is
-   * visible by design — the same rule as the unconditional `parent`
-   * ref. Opening a child the caller cannot read still hits that
+   * overview. For staff it is deliberately NOT filtered by the caller's
+   * access to each child, and archived children are included: the list
+   * has to agree with `childrenCount` above, and a child's existence
+   * (id + name) is visible to staff by design — the same rule as the
+   * `parent` ref. A client user gets an empty list: a related company
+   * can be another tenant. Opening a child the caller cannot read still hits that
    * company's own `company.read` guard. The route guard has already
    * verified `company.read` on `id` itself.
    *
@@ -315,7 +317,8 @@ export class CompaniesService {
    * client compares `items.length` with the count to say when the list
    * is truncated.
    */
-  async listChildren(id: string) {
+  async listChildren(actor: AuthedUser, id: string) {
+    if (actor.role === 'CLIENT_USER') return { items: [] };
     const items = await this.prisma.company.findMany({
       where: { parentCompanyId: id },
       select: { id: true, name: true, slug: true, archivedAt: true },

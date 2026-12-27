@@ -1,3 +1,4 @@
+import { saveAssetFieldsSchema } from '@weavestream/shared';
 import { AssetLayoutsService } from './asset-layouts.service.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 
@@ -364,5 +365,68 @@ describe('AssetLayoutsService.saveFields search reindex', () => {
     const { service, searchIndex } = harness(field);
     await save(service, field, CHOICES_BEFORE);
     expect(searchIndex.reindexLayout).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * `saveFields` takes the whole field list. A caller that leaves out
+ * `visibleToClients` must not expose a field that is hidden from clients.
+ */
+describe('AssetLayoutsService.saveFields client visibility', () => {
+  async function save(existing: MockFieldRow, flag: { visibleToClients?: boolean }) {
+    const rows = [existing];
+    const tx = {
+      assetField: {
+        updateMany: jest.fn(),
+        update: jest.fn(),
+        create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'f-new', ...data })),
+      },
+      assetLayout: { update: jest.fn(async () => makeLayoutRow(rows)) },
+    };
+    const prisma = {
+      assetLayout: { findUnique: jest.fn(async () => makeLayoutRow(rows)) },
+      $transaction: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
+    };
+    const audit = { log: jest.fn() };
+    const searchIndex = { reindexLayout: jest.fn().mockResolvedValue(0) };
+    const service = new AssetLayoutsService(
+      prisma as never,
+      audit as never,
+      { get: () => ({ optionsSchema: { safeParse: () => ({ success: true }) } }) } as never,
+      searchIndex as never,
+    );
+    const ID = '66666666-6666-4666-8666-666666666666';
+    existing.id = ID;
+    const base = { fieldType: 'TEXT', isPrimary: false, ...flag };
+    // Through the real schema: its defaults are part of what is tested.
+    const input = saveAssetFieldsSchema.parse({
+      fields: [
+        { ...base, id: ID, name: existing.name, slug: existing.slug, position: 0, isPrimary: true },
+        { ...base, name: 'Added', slug: 'added', position: 1 },
+      ],
+    });
+    await service.saveFields(OPERATOR, 'l-1', input, {}, { ip: '203.0.113.1', userAgent: 'jest' });
+    return {
+      updated: tx.assetField.update.mock.calls[0]![0].data as Record<string, unknown>,
+      created: tx.assetField.create.mock.calls[0]![0].data,
+      searchIndex,
+    };
+  }
+
+  it('keeps a hidden field hidden when the flag is absent; a new field defaults to visible', async () => {
+    const { updated, created, searchIndex } = await save(makeField({ visibleToClients: false }), {});
+    // Prisma leaves a column alone when its value is undefined.
+    expect(updated.visibleToClients).toBeUndefined();
+    expect(created.visibleToClients).toBe(true);
+    expect(searchIndex.reindexLayout).not.toHaveBeenCalled();
+  });
+
+  it('still changes visibility when the flag is sent', async () => {
+    const { updated, created, searchIndex } = await save(makeField({ visibleToClients: true }), {
+      visibleToClients: false,
+    });
+    expect(updated.visibleToClients).toBe(false);
+    expect(created.visibleToClients).toBe(false);
+    expect(searchIndex.reindexLayout).toHaveBeenCalledWith('l-1');
   });
 });
