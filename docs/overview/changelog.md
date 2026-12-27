@@ -13,6 +13,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+
+- **A demo for the browser extension.** `apps/browser-extension-demo` is a small site with fake companies and logins, for people who want to try Weavestream Autofill before they set up a server. It runs on Cloudflare and has no connection to a real Weavestream server.
+
 ### Fixed
 
 - **Browser extension:** a change to another server no longer shows "Could not save the connection" after it was saved, and **Remove connection** now shows the empty form after it deletes the key.

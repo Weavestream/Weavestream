@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-theme-pref="system">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Weavestream Autofill demo</title>
+    <meta name="description" content="Try the Weavestream Autofill extension for Chrome with fake data." />
+    <link rel="icon" href="/icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <img src="/icon.png" alt="" width="28" height="28" />
+      <strong>Weavestream</strong><span>Autofill demo</span>
+    </header>
+    <main>
+      <h1>Try the Autofill extension</h1>
+      <p class="lead">
+        This site acts as a small Weavestream server for the <b>Weavestream Autofill</b> extension for
+        Chrome. All companies and logins are invented, and the demo stores nothing.
+      </p>
+
+      <section>
+        <h2><span>1</span> Connect the extension</h2>
+        <p>Open the extension settings, paste these 2 values, and select <b>Test and connect</b>.</p>
+        <p>
+          <b>Do you already use the extension?</b> It keeps only 1 connection, so the demo replaces yours.
+          Use a separate Chrome profile for the demo.
+        </p>
+        <div class="field">
+          <label for="server">Weavestream server URL</label>
+          <div class="copy">
+            <input id="server" class="mono" readonly />
+            <button type="button" data-copy="server">Copy</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="key">API key</label>
+          <div class="copy">
+            <input id="key" class="mono" readonly />
+            <button type="button" data-copy="key">Copy</button>
+          </div>
+          <p class="help">This key is public. It opens only the fake data of this demo.</p>
+        </div>
+        <p id="copied" class="help" role="status"></p>
+      </section>
+
+      <section>
+        <h2><span>2</span> Fill this login</h2>
+        <p>
+          Reload this page after you connect. Then select the Weavestream logo in a field and choose a
+          company.
+        </p>
+        <form id="login">
+          <h3>Demo customer portal</h3>
+          <div class="field">
+            <label for="username">Email</label>
+            <input id="username" name="username" type="email" autocomplete="username" required />
+          </div>
+          <div class="field">
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required />
+          </div>
+          <button class="primary" type="submit">Sign in</button>
+          <p id="result" role="status"></p>
+          <p class="help">Do not enter a real password. This form sends nothing.</p>
+        </form>
+      </section>
+
+      <section>
+        <h2><span>3</span> More to try</h2>
+        <ul>
+          <li><b>Right-click:</b> right-click a field above and select <b>Fill with Weavestream</b>.</li>
+          <li><b>Search:</b> open the extension from the toolbar and search for <q>router</q>.</li>
+          <li><b>TOTP code:</b> search for <q>firewall</q>, open the <b>…</b> menu, and select <b>Copy TOTP code</b>.</li>
+          <li><b>Reason to view:</b> search for <q>domain</q> and copy the password. The extension asks for a reason first.</li>
+          <li>
+            <b>Fill with 1 click:</b> in the extension settings, set <b>Company scope</b> to 1 company and
+            save. Reload this page and select the logo again.
+          </li>
+        </ul>
+      </section>
+    </main>
+    <footer>
+      <a href="https://github.com/Weavestream/Weavestream">Weavestream on GitHub</a>
+      <a href="https://docs.weavestream.io">Documentation</a>
+    </footer>
+  </body>
+</html>

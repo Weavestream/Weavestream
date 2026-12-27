@@ -236,6 +236,12 @@ importers:
         specifier: ^9.14.0
         version: 9.39.5(jiti@2.7.0)
 
+  apps/browser-extension-demo:
+    devDependencies:
+      eslint:
+        specifier: ^9.14.0
+        version: 9.39.5(jiti@2.7.0)
+
   apps/mcp:
     dependencies:
       '@modelcontextprotocol/sdk':

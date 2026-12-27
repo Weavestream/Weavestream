@@ -1,0 +1,17 @@
+{
+  "name": "weavestream-extension-demo",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "extension-demo.weavestream.io", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  // Visitors can type anything into a request, so keep no logs.
+  "observability": { "enabled": false },
+  "assets": {
+    "directory": "./public",
+    // Only the API runs code. Cloudflare serves the pages for free.
+    "run_worker_first": ["/api/*"],
+    // The extension links to web app pages that the demo does not have.
+    "not_found_handling": "404-page"
+  }
+}
