@@ -12,7 +12,7 @@ description: Fill logins from the Password Vault into websites with the Weavestr
 ## Install
 
 !!!info Coming to the Chrome Web Store
-The extension is not available yet. This page will link to it when it is in the Chrome Web Store.
+We are in the process of publishing the extension to the Chrome Web Store. This page will link to it when it is available.
 !!!
 
 During the installation, Chrome warns that the extension can read and change data on all websites. It needs this to find login fields and fill them.
