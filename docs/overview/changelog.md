@@ -13,6 +13,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- **Browser extension:** a change to another server no longer shows "Could not save the connection" after it was saved, and **Remove connection** now shows the empty form after it deletes the key.
+
 ## [1.21.0] - 2026-12-27
 
 ### Added

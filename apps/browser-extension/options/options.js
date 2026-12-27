@@ -172,7 +172,6 @@ async function connect() {
     return fail(err.message);
   }
 
-  const oldOrigin = saved.serverUrl;
   // Keep the key away from content scripts before it is stored, not after.
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   await changeKey(async () => {
@@ -181,15 +180,13 @@ async function connect() {
       serverUrl: origin,
       apiKey: sealed,
       // A company belongs to its server.
-      ...(oldOrigin === origin ? {} : { companyId: '', companyName: '' }),
+      ...(saved.serverUrl === origin ? {} : { companyId: '', companyName: '' }),
     });
     // Leftovers open nothing that is still stored, so a failure here is harmless.
     await forgetOldKeys(sealed.id).catch(() => {});
   });
   // Asks Chrome not to clear the encryption key when the disk is full.
   await navigator.storage.persist().catch(() => {});
-  // The old server is not used any more, so give its access back.
-  if (oldOrigin && oldOrigin !== origin) await chrome.permissions.remove(pattern(oldOrigin));
   await readSaved();
   companies = list;
   await followRename();
@@ -198,12 +195,10 @@ async function connect() {
 }
 
 async function removeConnection() {
-  const { serverUrl } = saved;
   await changeKey(async () => {
     await chrome.storage.local.remove(['serverUrl', 'apiKey', 'companyId', 'companyName']);
     await forgetOldKeys().catch(() => {}); // The API key itself is gone already.
   });
-  await chrome.permissions.remove(pattern(serverUrl));
   await readSaved();
   companies = null;
   showConnect();
