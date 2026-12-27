@@ -137,7 +137,7 @@ test('popup fill on another site asks first, for that exact document', async () 
   state.frames = [frame(0, 'https://other.test/', 'password')];
   const ask = await fillPortal();
   assert.deepEqual(ask, {
-    ok: true, needsConfirm: true, documentId: 'doc-0', site: 'https://other.test',
+    ok: true, needsConfirm: true, documentId: 'doc-0', site: 'https://other.test', ownSite: false,
   });
   assert.equal(reveals().length, 0);
 
@@ -147,6 +147,63 @@ test('popup fill on another site asks first, for that exact document', async () 
 
   const done = await fillPortal({ confirmedDocumentId: 'doc-after-navigation' });
   assert.equal(done.filled, true);
+});
+
+test('a promised review asks first, also for a frame at the saved site', async () => {
+  state.frames = [frame(5, 'https://portal.test/embed', 'password')];
+  const ask = await fillPortal({ review: true });
+  assert.deepEqual([ask.needsConfirm, ask.ownSite, ask.documentId], [true, true, 'doc-5']);
+  assert.equal(reveals().length, 0);
+  const done = await fillPortal({ review: true, confirmedDocumentId: 'doc-5' });
+  assert.equal(done.filled, true);
+});
+
+test('a popup search says which results belong to the open page', async () => {
+  state.settings.matchSubdomains = true;
+  state.records.push(
+    record(1, 2, 'Portal admin', 'https://other.test'),
+    record(1, 3, 'Portal tenant', 'https://sub.portal.test'),
+  );
+  const res = await send(
+    { type: 'search', q: 'portal', pageUrl: 'https://sub.portal.test/login' }, popup,
+  );
+  const kinds = Object.fromEntries(res.items.map((item, i) => [item.name, res.kinds[i]]));
+  assert.deepEqual(kinds, { Portal: 'subdomain', 'Portal admin': null, 'Portal tenant': 'exact' });
+  // A new tab has no address that a login can match.
+  const blank = await send({ type: 'search', q: 'portal', pageUrl: undefined }, popup);
+  assert.deepEqual(blank.kinds, [null, null, null]);
+});
+
+test('the popup gets only the password of the version that it shows', async () => {
+  const { id, companyId, updatedAt } = state.records[0];
+  const ask = { type: 'reveal', id, companyId, updatedAt };
+  assert.equal((await send(ask, popup)).password, 'secret of Portal');
+  state.serverVersion = '2026-02-02T00:00:00.000Z';
+  assert.equal((await send(ask, popup)).code, 'PasswordChanged');
+  assert.equal((await send({ ...ask, updatedAt: undefined }, popup)).ok, false);
+});
+
+test('"Show all" lists the scope in parts, and only for the popup', async () => {
+  const list = { type: 'listAll', offset: 0, pageUrl: 'https://portal.test/' };
+  const res = await send(list, popup);
+  assert.deepEqual([res.items.length, res.kinds, res.truncated], [1, ['exact'], false]);
+  assert.equal(res.items[0].notesSecretish, undefined);
+  state.settings.companyId = uuid(1);
+  await send({ ...list, offset: 200 }, popup);
+  assert.deepEqual(state.calls, [
+    'GET /api/v1/passwords?offset=0',
+    `GET /api/v1/passwords?companyId=${uuid(1)}&offset=200`,
+  ]);
+});
+
+test('open pages hear about the button and the theme, and nothing else', async () => {
+  state.settings.theme = 'dark';
+  await listeners.changed({ apiKey: {} }, 'local');
+  assert.equal(state.sent.length, 0);
+  await listeners.changed({ theme: {} }, 'local');
+  assert.deepEqual(state.sent.map((m) => m.msg), [
+    { type: 'uiChanged', showButton: true, theme: 'dark' },
+  ]);
 });
 
 test('popup fill on a subdomain of the saved site asks first', async () => {
@@ -173,6 +230,7 @@ test('a page gets its matches without the internal list fields', async () => {
   const page = senderOf(frame(0, 'https://portal.test/', 'password'));
   const res = await send({ type: 'matchForPage' }, page);
   assert.equal(res.autoFill, true);
+  assert.deepEqual(Object.keys(res).sort(), ['autoFill', 'matches', 'ok', 'truncated']);
   assert.deepEqual(Object.keys(res.matches[0]).sort(), [
     'companyId', 'companyName', 'hasTotp', 'id', 'name', 'updatedAt', 'url', 'username',
   ]);
@@ -286,7 +344,7 @@ test('a page may reveal only an entry that matches it and is in scope', async ()
 
 test('a page cannot use the popup actions or another extension the messages', async () => {
   const page = senderOf(frame(0, 'https://portal.test/', 'password'));
-  for (const type of ['search', 'totp', 'fillTab', 'getState', 'matchForTab']) {
+  for (const type of ['search', 'listAll', 'totp', 'fillTab', 'getState', 'matchForTab']) {
     assert.equal((await send({ ...state.records[0], type }, page)).ok, false, type);
   }
   assert.equal((await send({ type: 'getState' }, { ...popup, id: 'other' })).ok, false);

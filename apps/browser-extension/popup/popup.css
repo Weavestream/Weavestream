@@ -1,194 +1,281 @@
-:root {
-  --bg: #0b1120;
-  --surface: #0f172a;
-  --line: #1e293b;
-  --line-2: #334155;
-  --text: #e2e8f0;
-  --muted: #94a3b8;
-  --accent: #7dd3fc;
-  --danger: #fecaca;
-}
-
-* {
-  box-sizing: border-box;
-}
-
 body {
-  width: 380px;
-  max-height: 560px;
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 13px/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   display: flex;
   flex-direction: column;
+  width: 390px;
+  /* Room for the row menu when there is only one row. Chrome allows 600px. */
+  min-height: 320px;
+  max-height: 600px;
+  overflow: hidden;
 }
-
-header {
+main {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  color: var(--accent);
-}
+/* ---- search ---- */
 
-#openOptions {
-  background: none;
-  border: none;
+.find {
+  flex-shrink: 0;
+  padding: 14px 14px 10px;
+}
+.searchBox {
+  position: relative;
+}
+.searchBox svg {
+  position: absolute;
+  top: 10px;
+  left: 11px;
   color: var(--muted);
-  font-size: 16px;
-  cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 6px;
-}
-#openOptions:hover {
-  color: var(--text);
-  background: var(--line);
-}
-
-.banner {
-  margin: 10px 12px 0;
-  padding: 10px;
-  border: 1px solid var(--line-2);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.banner button {
-  background: var(--accent);
-  color: #082f49;
-  border: none;
-  border-radius: 6px;
-  padding: 6px 10px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.searchRow {
-  padding: 10px 12px 4px;
+  pointer-events: none;
 }
 #search {
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line-2);
-  background: var(--surface);
-  color: var(--text);
-  outline: none;
+  height: 36px;
+  padding-left: 34px;
+  font-size: 13.5px;
 }
-#search:focus {
-  border-color: var(--accent);
+.scope {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 9px;
+  font-size: 12.5px;
+}
+.scope span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scope svg {
+  flex-shrink: 0;
+}
+#error {
+  margin-top: 10px;
 }
 
-.companyLine {
-  padding: 0 12px 6px;
-  color: var(--muted);
-  font-size: 11px;
-  min-height: 14px;
-}
+/* ---- results ---- */
 
 .results {
-  list-style: none;
-  margin: 0;
-  padding: 0 6px 8px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  scrollbar-width: thin;
+  /* Keeps a row that gets the focus out from under the fixed heading. */
+  scroll-padding-top: 40px;
+  outline: none;
 }
-
-.row {
-  padding: 8px 6px;
-  border-bottom: 1px solid var(--line);
-}
-.rowMain {
-  min-width: 0;
-}
-.rowName {
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.rowSub {
-  color: var(--muted);
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rowActions {
+.groupHead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
-  gap: 6px;
-  margin-top: 6px;
-}
-.act {
-  background: var(--surface);
-  border: 1px solid var(--line-2);
-  color: var(--text);
-  border-radius: 6px;
-  padding: 4px 9px;
-  font-size: 11px;
-  cursor: pointer;
-}
-.act:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.act:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.act.fill {
-  background: #0c4a6e;
-  border-color: #0ea5e9;
-  color: #e0f2fe;
-}
-
-.revealed {
-  margin-top: 6px;
-  padding: 6px 8px;
-  background: var(--surface);
-  border: 1px dashed var(--line-2);
-  border-radius: 6px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  word-break: break-all;
-  color: #86efac;
-}
-
-.empty {
-  padding: 18px 12px;
+  gap: 7px;
+  padding: 8px 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line-2);
+  font-size: 12.5px;
+  font-weight: 400;
   color: var(--muted);
+}
+.groupHead strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text);
+}
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 10px;
+  padding: 10px 10px 10px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line-2);
+}
+.row > .iconBtn {
+  grid-column: 4;
+  margin-left: -4px;
+}
+.lines {
+  min-width: 0;
+  grid-column: 2;
+}
+/* Without the company tile, the text starts at the edge. */
+.lines:first-child {
+  margin-left: -10px;
+}
+.lines > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lines .first {
+  font-weight: 600;
+}
+.lines .mono {
+  font-size: 12px;
+  color: var(--muted);
+}
+.lines .mono.other {
+  color: var(--warn-text);
+}
+.lines .sub.done {
+  color: var(--ok-text);
+}
+.secret {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  padding: 3px 3px 3px 9px;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: var(--panel-2);
+}
+.secret code {
+  flex: 1;
+  min-width: 0;
+  max-height: 90px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.note {
+  padding: 10px 14px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.more {
+  padding: 12px 14px;
   text-align: center;
 }
-
-.hidden {
-  display: none !important;
+.blank + .more {
+  padding-top: 0;
+}
+.blank {
+  padding: 30px 24px 14px;
+  text-align: center;
+  color: var(--muted);
+}
+.blank strong {
+  display: block;
+  margin-bottom: 3px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.blank .btn {
+  margin-top: 12px;
 }
 
-.toast {
+/* ---- row menu ---- */
+
+.menu {
   position: fixed;
-  bottom: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: #14532d;
-  color: #bbf7d0;
-  border: 1px solid #16a34a;
-  padding: 6px 12px;
-  border-radius: 8px;
-  font-size: 12px;
   z-index: 10;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  width: 200px;
+  padding: 5px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow-2);
+}
+.menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.menu button:hover,
+.menu button:focus-visible {
+  background: var(--panel-2);
+}
+.menu svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+/* ---- questions and setup ---- */
+
+.panel {
+  gap: 12px;
+  padding: 20px 18px 16px;
+  overflow-y: auto;
+}
+.panel h1 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+}
+.panel h1 svg {
+  color: var(--warn-text);
+}
+.panel .who {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sites {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.sites dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+/* Never cut: the end of a host name says who owns it. */
+.sites dd {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sites dd + dt {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-2);
+}
+.sites dd.target {
+  color: var(--warn-text);
+}
+.sites dd.none {
+  font-family: var(--sans);
+}
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+.help + .actions {
+  margin-top: 14px;
+}
+.panel.setup {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
 }

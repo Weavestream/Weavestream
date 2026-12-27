@@ -1,0 +1,273 @@
+/* Weavestream Autofill — shared look of the popup and the settings page.
+ *
+ * Colors come from `color-tokens.css`, an exact copy of
+ * `packages/shared/styles/color-tokens.css` (a test compares the two, because
+ * this folder has no build step). Sizes, radii and button tones follow
+ * `apps/web/src/components/ui`. */
+@import 'color-tokens.css';
+
+@font-face {
+  font-family: 'Inter Tight';
+  font-weight: 100 900;
+  font-display: block;
+  src: url('../fonts/inter-tight-latin.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 400 800;
+  font-display: block;
+  src: url('../fonts/jetbrains-mono-latin.woff2') format('woff2');
+}
+
+:root {
+  --sans: 'Inter Tight', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  /* Small colored text needs more contrast than the plain tones give on light. */
+  --ink: 0%;
+  --accent-text: color-mix(in oklab, var(--accent), #000 var(--ink));
+  --warn-text: color-mix(in oklab, var(--warn), #000 var(--ink));
+  --danger-text: color-mix(in oklab, var(--danger), #000 var(--ink));
+  --ok-text: color-mix(in oklab, var(--ok), #000 var(--ink));
+  color-scheme: dark;
+}
+[data-theme='light'] {
+  --ink: 32%;
+  color-scheme: light;
+}
+
+html:not([data-theme]) body {
+  visibility: hidden;
+}
+
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+h1,
+h2,
+p {
+  margin: 0;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+a {
+  color: var(--accent-text);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mono,
+code,
+dd {
+  font-family: var(--mono);
+  /* The font draws `!=` or `->` as one sign, which is wrong for a password. */
+  font-variant-ligatures: none;
+}
+.muted {
+  color: var(--muted);
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- header ---- */
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 46px;
+  flex-shrink: 0;
+  padding: 0 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line-2);
+}
+.top #mark {
+  display: flex;
+}
+.top .name {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.1px;
+}
+.top .product {
+  padding-left: 9px;
+  border-left: 1px solid var(--line-2);
+  color: var(--muted);
+}
+.top .iconBtn {
+  margin-left: auto;
+}
+
+/* ---- buttons ---- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.1px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.btn:hover {
+  background: var(--panel-2);
+}
+.btn.primary {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.btn.primary:hover {
+  background: color-mix(in oklch, var(--accent) 22%, transparent);
+}
+.btn.warn {
+  background: var(--warn-soft);
+  border-color: color-mix(in oklch, var(--warn) 45%, transparent);
+  color: var(--warn-text);
+  font-weight: 600;
+}
+.btn.warn:hover {
+  background: color-mix(in oklch, var(--warn) 22%, transparent);
+}
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+}
+.btn.ghost:hover {
+  background: var(--panel-2);
+}
+.btn.danger {
+  color: var(--danger-text);
+}
+.btn:disabled,
+.btn[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.iconBtn:hover,
+.iconBtn[aria-expanded='true'] {
+  background: var(--panel-2);
+}
+.iconBtn:disabled,
+.iconBtn[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---- fields ---- */
+
+.label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.input {
+  display: block;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: var(--panel-2);
+}
+.input::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
+.input:focus-visible {
+  outline: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.help {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ---- error banner ---- */
+
+.error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 6px 7px 10px;
+  border: 1px solid color-mix(in oklch, var(--danger) 45%, transparent);
+  border-radius: 5px;
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: 12.5px;
+}
+.error > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.error > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.error .iconBtn {
+  width: 20px;
+  height: 20px;
+  color: inherit;
+}
+
+/* ---- company initials ---- */
+
+.ws-company {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border: 1px solid color-mix(in oklch, var(--company) 30%, transparent);
+  border-radius: 4px;
+  background: color-mix(in oklch, var(--company) 18%, transparent);
+  color: color-mix(in oklab, var(--company), #000 var(--ink));
+  font: 600 12px/1 var(--mono);
+}

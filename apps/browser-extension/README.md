@@ -16,8 +16,12 @@ folder is the extension. `package.json` exists only for `pnpm test` and
 | `content.js` | Runs in every http(s) frame. Finds login fields, draws the button and the picker, writes the values |
 | `lib/match.js` | URL rules: does a saved address belong to a page |
 | `lib/api.js` | API client |
-| `popup/` | Vault search, fill, copy, reveal, TOTP |
-| `options/` | Server, key, company scope, switches |
+| `popup/` | Logins for the open page, vault search, fill, copy, reveal, TOTP, and the questions before a fill |
+| `options/` | Connection, company scope, switches, theme |
+| `ui/parts.js` | Icons, the Weavestream mark, and company initials. Shared with `content.js`, so it is a classic script |
+| `ui/ui.css`, `ui/theme.js` | Look of the popup and the settings page |
+| `ui/color-tokens.css` | Exact copy of `packages/shared/styles/color-tokens.css`. After a change there: `cp packages/shared/styles/color-tokens.css apps/browser-extension/ui/` |
+| `fonts/` | Inter Tight and JetBrains Mono, Latin subset, under the SIL Open Font License |
 
 ## Security rules
 
@@ -45,6 +49,19 @@ Keep these when you change the extension. The tests cover them.
 - **Never fill a `new-password` field**, and pair a text field with a password only
   when it is the username field of that password.
 - **An incomplete list is not "no entry".** Say so when the server had more.
+- **Copy and show are 2 actions.** Copy never puts the password on the screen, and
+  no message contains a secret.
+- **The stored key does not go back into the settings page.** A new server address
+  always needs a newly typed key.
+- **No opacity, filter, transform or animation on our controls in a page.** Chrome
+  then reports them as not visible, and the click check refuses them.
+- **No file of the extension is open to web pages** (`web_accessible_resources`). A
+  page could use it to detect the extension. So the controls in a page use system
+  fonts.
+- **The picker does not select a row when it opens.** Enter must not fill a login
+  that the user did not choose.
+- **The reason question in a page is Chrome's own dialog.** The page can read what
+  is typed into a form that we draw there.
 
 ## Known limits
 

@@ -236,10 +236,12 @@ function makeStubs(
         where: Prisma.PasswordWhereInput;
         select?: unknown;
         orderBy?: unknown;
+        skip?: number;
         take?: number;
       }) {
         return passwords
           .filter((p) => matchPassword(p, args.where))
+          .slice(args.skip ?? 0)
           .slice(0, args.take)
           .map((p) => ({ ...p, company: { name: `Name of ${p.companyId}` } }));
       },
@@ -520,12 +522,12 @@ describe('PasswordsService — search', () => {
     actor: AuthedUser,
     memberOf: string[] = [],
     passwords = rows(),
-    query: { q: string; companyId?: string } = { q: 'shared.test' },
+    query: { q: string; companyId?: string; offset?: number } = { q: 'shared.test' },
   ) {
     const { svc, prisma } = makeStubs({ passwords });
     prisma.membership.findMany = jest.fn(async () => memberOf.map((companyId) => ({ companyId })));
     const findMany = jest.spyOn(prisma.password, 'findMany');
-    return { result: svc.search(actor, query), findMany };
+    return { result: svc.search(actor, { offset: 0, ...query }), findMany };
   }
   const ids = async (r: Promise<{ items: { id: string }[] }>) => (await r).items.map((i) => i.id);
 
@@ -551,6 +553,18 @@ describe('PasswordsService — search', () => {
     const { result, findMany } = search({ ...OPERATOR, globalAccess: 'NONE' });
     expect(await result).toEqual({ items: [], truncated: false });
     expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('lists only readable entries when there is no search text', async () => {
+    const all = { q: '' };
+    const member: AuthedUser = { ...OPERATOR, globalAccess: 'NONE' };
+    expect(await ids(search(member, ['co-2'], rows(), all).result)).toEqual(['pwd-2']);
+    expect(await ids(search(OPERATOR, [], rows(), all).result)).toEqual([
+      'pwd-1',
+      'pwd-2',
+      'pwd-other',
+    ]);
+    expect(await ids(search(CLIENT, ['co-1'], rows(), all).result)).toEqual(['pwd-client']);
   });
 
   it('applies the password access rule per company', async () => {
@@ -586,6 +600,9 @@ describe('PasswordsService — search', () => {
     const out = await search(SUPER, [], many).result;
     expect(out.items).toHaveLength(PASSWORD_SEARCH_LIMIT);
     expect(out.truncated).toBe(true);
+    const rest = { q: '', offset: PASSWORD_SEARCH_LIMIT };
+    const next = await search(SUPER, [], many, rest).result;
+    expect(next).toMatchObject({ items: [{ id: `pwd-${PASSWORD_SEARCH_LIMIT}` }], truncated: false });
   });
 });
 

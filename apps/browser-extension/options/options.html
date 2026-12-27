@@ -4,86 +4,121 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Weavestream Autofill — Settings</title>
+    <link rel="stylesheet" href="../ui/ui.css" />
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
-    <main>
-      <h1>
-        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-          <path fill="currentColor" d="M12 1.5 3.5 5v6.1c0 5.05 3.6 9.76 8.5 11.4 4.9-1.64 8.5-6.35 8.5-11.4V5L12 1.5zm0 2.1 6.5 2.7v4.8c0 4.07-2.75 7.8-6.5 9.32-3.75-1.52-6.5-5.25-6.5-9.32V6.3L12 3.6z"/>
-          <circle fill="currentColor" cx="12" cy="11" r="2.6"/>
-          <path fill="currentColor" d="M11 12.8h2v4h-2z"/>
-        </svg>
-        Weavestream Autofill
-      </h1>
-      <p class="lede">
-        Connect the extension to your self-hosted Weavestream vault. A fill
-        button then appears inside login fields on every site.
-      </p>
+    <header class="top">
+      <span id="mark"></span>
+      <span class="name">Weavestream</span>
+      <span class="product">Autofill</span>
+    </header>
 
-      <section>
-        <h2>Connection</h2>
-        <label>
-          Server URL
-          <input id="serverUrl" type="url" placeholder="https://weavestream.example.com" spellcheck="false" />
-        </label>
-        <p class="hint">
-          Example: <code>https://weavestream.example.com</code> — enter just the base URL
-          (no trailing path like <code>/me</code> or <code>/api/v1</code>). Use
-          <code>https://</code> (or <code>http://localhost:3000</code> for local dev).
-        </p>
-        <label>
-          API key
-          <span class="keyRow">
-            <input id="apiKey" type="password" placeholder="ws_0123456789abcdef01_…" autocomplete="off" spellcheck="false" />
-            <button id="toggleKey" type="button" title="Show/hide">Show</button>
-          </span>
-        </label>
-        <p class="hint">
-          Example format: <code>ws_&lt;18-hex-id&gt;_&lt;secret&gt;</code>. How to get one:
-          1) Admin enables <strong>Allow API keys</strong> in <strong>Admin → Settings → API &amp; MCP</strong>.
-          2) Make sure <strong>2FA (TOTP)</strong> is enabled on your account.
-          3) Go to <code>https://yourdomain.com/me?tab=api-keys</code> → <strong>New API key</strong>,
-          enable <strong>“Allow this key to reveal stored passwords”</strong>, leave
-          <strong>“Allow this key to make changes”</strong> off, then copy and paste the token above.
-        </p>
+    <main>
+      <h1 id="title">Autofill settings</h1>
+
+      <!-- Connected: a summary only. The key never comes back to this page. -->
+      <section id="summary" hidden>
+        <div class="headRow">
+          <h2>Connection</h2>
+          <span id="status" role="status"></span>
+        </div>
+        <div id="server" class="mono server"></div>
+        <div class="muted">API key configured</div>
+        <p id="statusDetail" class="help bad" hidden></p>
         <div class="btnRow">
-          <button id="testBtn" type="button">Test connection</button>
-          <span id="testResult" class="testResult"></span>
+          <button id="testBtn" class="btn" type="button">Test connection</button>
+          <button id="changeBtn" class="btn ghost" type="button">Change connection</button>
         </div>
       </section>
 
-      <section>
-        <h2>Scope</h2>
-        <label>
-          Company
-          <select id="companySelect">
-            <option value="">All visible companies (search everywhere)</option>
-          </select>
-        </label>
-        <p class="hint">
-          Pick one company to restrict autofill to it, or leave “All visible
-          companies” to match across every company your key can see.
-        </p>
-      </section>
+      <!-- First-time setup, and "Change connection". -->
+      <form id="connect" class="card" novalidate hidden>
+        <h2 id="connectTitle"></h2>
+        <div class="field">
+          <label class="label" for="serverUrl">Weavestream server URL</label>
+          <input id="serverUrl" class="input" type="url" placeholder="https://weavestream.example.com" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="field">
+          <label class="label" for="apiKey">API key</label>
+          <div class="keyRow">
+            <input id="apiKey" class="input mono" type="password" placeholder="ws_…" autocomplete="off" spellcheck="false" />
+            <button id="toggleKey" class="btn" type="button">Show</button>
+          </div>
+          <p id="keepKey" class="help" hidden>Leave this empty to keep the current key.</p>
+        </div>
+        <details>
+          <summary>How to create an API key</summary>
+          <ol>
+            <li>An administrator turns on <strong>Allow API keys</strong> in <strong>Admin → Settings → API &amp; MCP</strong>.</li>
+            <li>Turn on 2-factor authentication for your account.</li>
+            <li>Open <a id="keysLink" target="_blank" rel="noopener noreferrer">your API keys</a><span id="keysHint"> (enter the server URL first to get a link)</span> and create a key with a short expiry.</li>
+            <li>Turn on <strong>Allow this key to reveal stored passwords</strong>. Leave <strong>Allow this key to make changes</strong> off.</li>
+          </ol>
+        </details>
+        <p class="notice"><span id="noticeIcon"></span><span>Chrome stores the key unencrypted in this browser profile. The key can reveal every password that you can. Use a separate key for each computer, and revoke it if the computer is lost.</span></p>
+        <p id="connectResult" class="help" role="status"></p>
+        <div class="btnRow">
+          <button id="connectBtn" class="btn primary" type="submit">Test and connect</button>
+          <button id="cancelConnect" class="btn ghost" type="button">Cancel</button>
+          <button id="removeBtn" class="btn ghost danger end" type="button">Remove connection</button>
+        </div>
+      </form>
 
-      <section>
-        <h2>Behaviour</h2>
-        <label class="check">
-          <input id="showButton" type="checkbox" checked />
-          Show the fill icon inside login fields
-        </label>
-        <label class="check">
-          <input id="matchSubdomains" type="checkbox" />
-          Match subdomains (app.example.com also offers example.com entries)
-        </label>
-      </section>
+      <form id="prefs" hidden>
+        <section>
+          <h2>Autofill</h2>
+          <div class="field">
+            <label class="label" for="company">Company scope</label>
+            <div class="combo">
+              <input id="company" class="input" type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="companyList" aria-describedby="companyHelp" autocomplete="off" spellcheck="false" />
+              <ul id="companyList" role="listbox" aria-label="Company scope" hidden></ul>
+            </div>
+            <p id="companyHelp" class="help">Applies to suggestions and vault searches.</p>
+          </div>
+          <label class="choice">
+            <input id="showButton" type="checkbox" />
+            <span>Show the fill icon in login fields</span>
+          </label>
+          <label class="choice">
+            <input id="matchSubdomains" type="checkbox" />
+            <span>Suggest logins from parent domains
+              <small>On app.example.com, also offer logins for example.com. You choose before filling.</small></span>
+          </label>
+        </section>
 
-      <div class="btnRow save">
-        <button id="saveBtn" type="button">Save settings</button>
-        <span id="saveResult" class="testResult"></span>
-      </div>
+        <section>
+          <h2>Appearance</h2>
+          <div class="two">
+            <div>
+              <label class="label" for="theme">Theme</label>
+              <select id="theme" class="input">
+                <option value="system">System</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </div>
+            <div>
+              <label class="label" for="accent">Accent color</label>
+              <select id="accent" class="input">
+                <option value="lime">Lime</option>
+                <option value="amber">Amber</option>
+                <option value="iris">Iris</option>
+                <option value="coral">Coral</option>
+                <option value="teal">Teal</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <div class="btnRow right">
+          <span id="saveResult" class="help" role="status"></span>
+          <button id="cancelBtn" class="btn ghost" type="button" disabled>Cancel</button>
+          <button id="saveBtn" class="btn primary" type="submit" disabled>Save changes</button>
+        </div>
+      </form>
     </main>
+    <script src="../ui/parts.js"></script>
     <script type="module" src="options.js"></script>
   </body>
 </html>

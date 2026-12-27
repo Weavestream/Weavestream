@@ -7,7 +7,7 @@ const shared = globals([
 ]);
 const dom = globals([
   'document', 'window', 'navigator', 'Node', 'Event', 'KeyboardEvent', 'HTMLInputElement',
-  'IntersectionObserver', 'MutationObserver', 'requestAnimationFrame', 'Response',
+  'IntersectionObserver', 'MutationObserver', 'requestAnimationFrame', 'Response', 'CSSStyleSheet',
 ]);
 
 export default [
@@ -23,5 +23,5 @@ export default [
       eqeqeq: 'error',
     },
   },
-  { files: ['content.js'], languageOptions: { sourceType: 'script' } },
+  { files: ['content.js', 'ui/parts.js'], languageOptions: { sourceType: 'script' } },
 ];

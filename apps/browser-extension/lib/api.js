@@ -4,7 +4,7 @@
  *
  * Endpoints (global prefix `api`, version `1`):
  *   GET  /api/v1/companies                                -> { items: [...] }
- *   GET  /api/v1/passwords?q=...&companyId=...            -> { items, truncated }
+ *   GET  /api/v1/passwords?q=...&companyId=...&offset=...  -> { items, truncated }
  *   POST /api/v1/companies/:companyId/passwords/:id/reveal -> { password, totpSecret? }
  *   POST /api/v1/companies/:companyId/passwords/:id/totp   -> { code, validUntil, ... }
  *
@@ -143,14 +143,14 @@ export class WeavestreamApi {
   }
 
   /**
-   * GET /api/v1/passwords?q=&companyId= — one company, or all that the key's
-   * owner can see. No secrets. A server without this route also ignores
+   * GET /api/v1/passwords?q=&companyId=&offset= — one company, or all that the
+   * key's owner can see. No text lists everything, in parts. No secrets. A server without this route also ignores
    * `expectedUpdatedAt`, so there is no fallback to an older route.
    */
-  async searchPasswords(q, companyId) {
+  async searchPasswords(q, companyId, offset) {
     let data;
     try {
-      data = await this.request('/api/v1/passwords', { query: { q, companyId } });
+      data = await this.request('/api/v1/passwords', { query: { q, companyId, offset } });
     } catch (err) {
       if (err.status !== 404) throw err;
       throw new ApiError(404, 'This Weavestream server is too old for the extension. Update it.');

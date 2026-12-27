@@ -241,11 +241,11 @@ export class PasswordsService {
    * of them. A company the actor cannot see gives no rows. Metadata
    * only, under the same two rules as `list`: company access, then the
    * password access rule for each entry. `truncated` says that more entries
-   * match than one response carries.
+   * match than one response carries; `offset` gets the next ones.
    */
   async search(
     actor: AuthedUser,
-    { q, companyId }: PasswordSearchInput,
+    { q, companyId, offset }: PasswordSearchInput,
   ): Promise<{
     items: (SerializedPasswordSummary & { companyName: string })[];
     truncated: boolean;
@@ -262,6 +262,7 @@ export class PasswordsService {
         AND: [q ? { OR: textMatch(q) } : {}, passwordReadWhereFor(actor)],
       },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      skip: offset,
       take: PASSWORD_SEARCH_LIMIT + 1,
       select: { ...this.listSelect, company: { select: { name: true } } },
     });

@@ -17,13 +17,15 @@
   if (window.__wsAutofillLoaded) return;
   window.__wsAutofillLoaded = true;
 
-  const PICKER_CLASS = 'ws-autofill-picker';
+  const { icon, brandMark, companyMark } = globalThis.WsParts;
   const LOGIN_NAME = /user|e-?mail|login|identifier|account|handle|\buid\b/i;
   /** Names that mark a username-first step, when `autocomplete` does not. */
   const LOGIN_STEP_NAME = /^(user_?name|user_?id|login(fmt|_?id)?|identifier|okta-signin-username)$/i;
 
   /** null until the first login field is found and the worker is asked. */
   let showButton = null;
+  /** 'system', 'light' or 'dark', from the settings page. */
+  let theme = 'system';
 
   // ---- form discovery ----
 
@@ -154,8 +156,100 @@
 
   // ---- closed Shadow DOM host (isolates UI from page JS & overflow clipping) ----
 
+  /**
+   * The colors of `ui/color-tokens.css` that the controls use. They are set on
+   * `.ws`, not on `:host`: the page can restyle the host element, but nothing
+   * inside the closed root. No web font, because the page would have to be able
+   * to load a file of the extension, and could then detect it.
+   *
+   * Keep opacity, filters, transforms and animations out of here. With them,
+   * Chrome reports a control as not visible and `isHonestClick` refuses it.
+   */
+  const STYLES = `
+    .ws {
+      all: initial;
+      --surface: #111; --panel-2: #1c1c1c; --line: #2a2a2a; --text: #ededed; --muted: #8a8a8a;
+      --accent: oklch(0.86 0.18 125); --ok: oklch(0.78 0.14 160); --info: oklch(0.75 0.12 240);
+      --warn: oklch(0.82 0.14 75); --ink: 0%; color-scheme: dark;
+      position: fixed; box-sizing: border-box; pointer-events: auto;
+      background: var(--surface); color: var(--text); border: 1px solid var(--line);
+      font: 13px/1.45 'Inter Tight', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    .ws.light {
+      --surface: #fff; --panel-2: #f6f6f4; --line: #e2e0d9; --text: #0f0f0f; --muted: #6a6a66;
+      --accent: oklch(0.62 0.19 135); --ok: oklch(0.58 0.14 160); --info: oklch(0.58 0.14 240);
+      --warn: oklch(0.62 0.16 65); --ink: 32%; color-scheme: light;
+    }
+    .ws * { box-sizing: border-box; }
+    .fill {
+      z-index: 2147483646; display: flex; align-items: center; justify-content: center;
+      width: 20px; height: 20px; border-radius: 5px; cursor: pointer;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    }
+    .fill:hover { background: var(--panel-2); }
+    .fill:focus-visible, .row:focus-visible, .close:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: -1px;
+    }
+    .picker, .message {
+      z-index: 2147483647; border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    }
+    .picker { width: 320px; max-width: calc(100vw - 16px); max-height: 300px; overflow-y: auto; scrollbar-width: thin; outline: none; }
+    .head {
+      display: flex; align-items: center; gap: 8px; padding: 9px 12px;
+      font-weight: 600; border-bottom: 1px solid var(--line);
+    }
+    .row {
+      all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px;
+      width: 100%; padding: 8px 12px; cursor: pointer;
+    }
+    .row + .row { border-top: 1px solid var(--line); }
+    .row:hover, .row:focus-visible { background: var(--panel-2); }
+    .lines { flex: 1; min-width: 0; }
+    .lines div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .first { font-weight: 600; }
+    .mono { font: 12px/1.5 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; font-variant-ligatures: none; color: var(--muted); }
+    .note { padding: 9px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+    .ws-company {
+      display: grid; place-items: center; flex-shrink: 0; width: 30px; height: 30px; border-radius: 4px;
+      border: 1px solid color-mix(in oklch, var(--company) 30%, transparent);
+      background: color-mix(in oklch, var(--company) 18%, transparent);
+      color: color-mix(in oklab, var(--company), #000 var(--ink));
+      font: 600 12px/1 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+    }
+    .message {
+      bottom: 16px; right: 16px; display: flex; align-items: flex-start; gap: 9px;
+      width: max-content; max-width: min(340px, calc(100vw - 32px)); padding: 10px 8px 10px 12px;
+    }
+    .message > svg { flex-shrink: 0; margin-top: 2px; color: color-mix(in oklab, var(--warn), #000 var(--ink)); }
+    .close {
+      all: unset; display: grid; place-items: center; flex-shrink: 0; width: 20px; height: 20px;
+      border-radius: 5px; color: var(--muted); cursor: pointer;
+    }
+    .close:hover { background: var(--panel-2); }
+  `;
+
+  const MESSAGE_MS = 8000;
+
   let shadowHost = null;
   let shadowRoot = null;
+
+  const systemLight = window.matchMedia('(prefers-color-scheme: light)');
+  const isLight = () => (theme === 'system' ? systemLight.matches : theme === 'light');
+
+  /** A top-level control with the current theme. */
+  function control(tag, className) {
+    const el = document.createElement(tag);
+    el.className = `ws ${className}`;
+    el.classList.toggle('light', isLight());
+    return el;
+  }
+
+  function applyTheme() {
+    for (const el of shadowRoot?.querySelectorAll('.ws') || []) {
+      el.classList.toggle('light', isLight());
+    }
+  }
+  systemLight.addEventListener('change', applyTheme);
 
   function ensureShadowRoot() {
     if (shadowRoot && shadowHost.isConnected) return shadowRoot;
@@ -164,6 +258,9 @@
       shadowHost.style.cssText =
         'all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
       shadowRoot = shadowHost.attachShadow({ mode: 'closed' });
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(STYLES);
+      shadowRoot.adoptedStyleSheets = [sheet];
     }
     document.documentElement.appendChild(shadowHost);
     return shadowRoot;
@@ -205,27 +302,11 @@
   }
 
   function createButton(field) {
-    const btn = document.createElement('button');
+    const btn = control('button', 'fill');
     btn.type = 'button';
     btn.setAttribute('aria-label', 'Fill with Weavestream');
     btn.title = 'Fill with Weavestream';
-    // Constant markup: no page or vault value goes into it.
-    btn.innerHTML =
-      '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">' +
-      '<path fill="currentColor" d="M12 1.5 3.5 5v6.1c0 5.05 3.6 9.76 8.5 11.4 4.9-1.64 8.5-6.35 8.5-11.4V5L12 1.5zm0 2.1 6.5 2.7v4.8c0 4.07-2.75 7.8-6.5 9.32-3.75-1.52-6.5-5.25-6.5-9.32V6.3L12 3.6z"/>' +
-      '<circle fill="currentColor" cx="12" cy="11" r="2.6"/>' +
-      '<path fill="currentColor" d="M11 12.8h2v4h-2z"/>' +
-      '</svg>';
-    btn.style.cssText =
-      'all:initial;position:fixed;z-index:2147483646;pointer-events:auto;box-sizing:border-box;width:20px;height:20px;border-radius:5px;' +
-      'display:flex;align-items:center;justify-content:center;cursor:pointer;' +
-      'background:#0f172a;color:#7dd3fc;border:1px solid #334155;box-shadow:0 1px 3px rgba(0,0,0,.35);';
-    btn.addEventListener('mouseenter', () => {
-      btn.style.background = '#1e293b';
-    });
-    btn.addEventListener('mouseleave', () => {
-      btn.style.background = '#0f172a';
-    });
+    btn.append(brandMark(12));
     btn.addEventListener('click', (e) => {
       if (isHonestClick(e, btn)) void startFill(field);
     });
@@ -245,7 +326,10 @@
       if (fields.length === 0) return;
       const res = await send({ type: 'getUi' });
       // `uiChanged` can arrive first; it is newer.
-      if (showButton === null) showButton = Boolean(res.ok && res.showButton);
+      if (showButton === null) {
+        showButton = Boolean(res.ok && res.showButton);
+        theme = res.theme || theme;
+      }
       return scan();
     }
     const wanted = new Set(showButton ? fields : []);
@@ -306,19 +390,23 @@
     }
   }
 
-  async function revealWithReason({ companyId, id, updatedAt }) {
+  async function revealWithReason({ companyId, id, updatedAt, companyName, name }) {
     const msg = { type: 'reveal', companyId, id, updatedAt };
     const res = await send(msg);
     if (res.ok || res.code !== 'ReasonRequired') return res;
-    // Chrome blocks prompt() in a frame from another site.
-    const reason = window.prompt('This credential requires a reason to view. Why?');
+    // Chrome's own dialog, because the page can read what is typed into a form
+    // of ours. Chrome blocks it in a frame from another site.
+    const entry = [name, companyName].filter(Boolean).join(' · ');
+    const reason = window.prompt(
+      `Weavestream: why do you need the password of "${entry}"? The audit log keeps your answer.`,
+    );
     if (reason && reason.trim()) return send({ ...msg, reason });
     return {
       ok: false,
       error:
         window.top === window
           ? 'No reason given. Nothing was filled.'
-          : 'This credential needs a reason. Fill it from the toolbar button.',
+          : 'This login needs a reason. Fill it from the toolbar button.',
     };
   }
 
@@ -326,7 +414,7 @@
     const gone = () => flashMessage('The login form changed. The password was not filled. Try again.');
     if (!isSameLogin(login)) return gone();
     if (!login.pw) {
-      if (!match.username) return flashMessage('This entry has no username.');
+      if (!match.username) return flashMessage('This login has no username.');
       if (!writeLogin(login, match.username, null)) gone();
       return;
     }
@@ -343,12 +431,13 @@
     const login = loginFor(field);
     try {
       removePicker();
+      removeMessage();
       const res = await send({ type: 'matchForPage' });
       if (!res.ok) return flashMessage(res.error || 'Could not reach Weavestream.');
       const { matches, truncated } = res;
-      const more = truncated ? 'More entries can match. Search in the toolbar button.' : '';
+      const more = truncated ? 'More logins can match. Search in the toolbar button.' : '';
       if (!matches.length) {
-        return flashMessage(more || 'No Weavestream entry matches this site.');
+        return flashMessage(more || 'No Weavestream login is saved for this site.');
       }
       if (res.autoFill) return await fillFromMatch(matches[0], login);
       showPicker(field, login, matches, more);
@@ -359,44 +448,49 @@
 
   function showPicker(field, login, matches, note) {
     removePicker();
-    const box = document.createElement('div');
-    box.className = PICKER_CLASS;
-    box.style.cssText =
-      'position:fixed;z-index:2147483647;pointer-events:auto;box-sizing:border-box;width:300px;max-height:260px;overflow-y:auto;' +
-      'background:#0f172a;border:1px solid #334155;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.45);' +
-      'font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#e2e8f0;';
-    const line = (text, css) => {
+    const box = control('div', 'picker');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'Choose a Weavestream login');
+    box.tabIndex = -1;
+    const line = (className, text) => {
       const el = document.createElement('div');
+      el.className = className;
       el.textContent = text;
-      el.style.cssText = `font:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;${css}`;
       return el;
     };
-    for (const m of matches) {
+    const head = line('head', '');
+    head.append(brandMark(14), 'Choose a login');
+    box.append(head);
+    const rows = matches.map((m) => {
       const row = document.createElement('button');
       row.type = 'button';
-      row.style.cssText =
-        'all:initial;font:inherit;display:block;width:100%;box-sizing:border-box;padding:8px 10px;cursor:pointer;' +
-        'border-bottom:1px solid #1e293b;';
-      row.append(
-        line(m.name || '(unnamed)', 'font-weight:600;color:#7dd3fc;'),
-        line([m.username, m.companyName].filter(Boolean).join(' · '), 'color:#94a3b8;'),
-        // The saved address, so that a match on a shared address is visible.
-        line(m.url || '', 'color:#94a3b8;'),
-      );
-      row.addEventListener('mouseenter', () => {
-        row.style.background = '#1e293b';
-      });
-      row.addEventListener('mouseleave', () => {
-        row.style.background = 'transparent';
-      });
+      row.className = 'row';
+      const lines = document.createElement('div');
+      lines.className = 'lines';
+      lines.append(line('first', m.name || '(unnamed)'), line('', m.companyName || ''));
+      if (m.username) lines.append(line('mono', m.username));
+      // The saved address, so that a match on a shared address is visible.
+      lines.append(line('mono', m.url || ''));
+      row.append(companyMark(m.companyId, m.companyName), lines);
       row.addEventListener('click', (e) => {
         if (!isHonestClick(e, box)) return;
         removePicker();
         void fillFromMatch(m, login);
       });
-      box.appendChild(row);
-    }
-    if (note) box.appendChild(line(note, 'padding:8px 10px;color:#fca5a5;white-space:normal;'));
+      return row;
+    });
+    box.append(...rows);
+    if (note) box.append(line('note', note));
+    box.addEventListener('keydown', (e) => {
+      const at = rows.indexOf(shadowRoot.activeElement);
+      const to = { ArrowDown: at + 1, ArrowUp: Math.max(at, 0) - 1, Home: 0, End: -1 }[e.key];
+      if (to === undefined && e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (to !== undefined) return rows.at(to % rows.length).focus();
+      removePicker();
+      field.focus();
+    });
 
     ensureShadowRoot().appendChild(box);
     const at = field.getBoundingClientRect();
@@ -405,6 +499,8 @@
     box.style.top = `${fit(at.bottom + 4, window.innerHeight - size.height)}px`;
     box.style.left = `${fit(at.right - size.width, window.innerWidth - size.width)}px`;
     paintObserver.observe(box);
+    // The box, not the first row: Enter must not fill what the user did not choose.
+    box.focus({ preventScroll: true });
     setTimeout(() => document.addEventListener('click', closeOnOutsideClick, true), 0);
   }
 
@@ -416,22 +512,34 @@
   function removePicker() {
     document.removeEventListener('click', closeOnOutsideClick, true);
     if (!shadowRoot) return;
-    for (const box of shadowRoot.querySelectorAll(`.${PICKER_CLASS}`)) {
+    for (const box of shadowRoot.querySelectorAll('.picker')) {
       paintObserver.unobserve(box);
       box.remove();
     }
   }
 
+  let messageTimer = 0;
+  function removeMessage() {
+    clearTimeout(messageTimer);
+    shadowRoot?.querySelector('.message')?.remove();
+  }
+
   function flashMessage(text) {
-    const el = document.createElement('div');
+    removeMessage();
+    const el = control('div', 'message');
     el.setAttribute('role', 'alert');
-    el.textContent = text;
-    el.style.cssText =
-      'position:fixed;z-index:2147483647;bottom:16px;right:16px;max-width:320px;pointer-events:auto;background:#7f1d1d;color:#fecaca;' +
-      'border:1px solid #b91c1c;border-radius:8px;padding:8px 12px;' +
-      'font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 4px 12px rgba(0,0,0,.4);';
+    const body = document.createElement('div');
+    body.className = 'lines';
+    body.textContent = text;
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'close';
+    close.setAttribute('aria-label', 'Dismiss');
+    close.append(icon('x', 12));
+    close.addEventListener('click', removeMessage);
+    el.append(icon('warn', 14), body, close);
     ensureShadowRoot().appendChild(el);
-    setTimeout(() => el.remove(), 3500);
+    messageTimer = setTimeout(removeMessage, MESSAGE_MS);
   }
 
   // ---- messages from the worker ----
@@ -469,7 +577,8 @@
       } else if (isLoginField && contextField.isConnected) void startFill(contextField);
       else flashMessage('Right-click a username or password field.');
     } else if (msg.type === 'uiChanged') {
-      showButton = msg.showButton;
+      ({ showButton, theme } = msg);
+      applyTheme();
       void scan();
     }
   });

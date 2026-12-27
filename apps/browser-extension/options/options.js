@@ -1,186 +1,405 @@
 /**
- * Weavestream Autofill — options page.
- * Stores server URL + API key in chrome.storage.local and lets the user
- * pick the company scope. Company list is fetched through the same API
- * client the background worker uses.
+ * Weavestream Autofill — settings page.
+ * Two states: a form that tests and stores the connection, and a summary with
+ * the preferences. Uses the same API client as the background worker.
  */
 
 import { WeavestreamApi, normalizeOrigin, isValidApiKeyFormat } from '../lib/api.js';
+import { applyTheme, loadTheme } from '../ui/theme.js';
 
+const { icon, brandMark } = globalThis.WsParts;
 const $ = (sel) => document.querySelector(sel);
 
+const summaryEl = $('#summary');
+const connectEl = $('#connect');
+const prefsEl = $('#prefs');
 const serverEl = $('#serverUrl');
 const keyEl = $('#apiKey');
 const toggleKeyBtn = $('#toggleKey');
 const testBtn = $('#testBtn');
-const testResult = $('#testResult');
-const companySelect = $('#companySelect');
+const connectBtn = $('#connectBtn');
+const removeBtn = $('#removeBtn');
+const companyEl = $('#company');
+const companyListEl = $('#companyList');
 const showButtonEl = $('#showButton');
 const matchSubdomainsEl = $('#matchSubdomains');
+const themeEl = $('#theme');
+const accentEl = $('#accent');
 const saveBtn = $('#saveBtn');
-const saveResult = $('#saveResult');
+const cancelBtn = $('#cancelBtn');
+
+const ALL = { id: '', name: 'All visible companies' };
+
+/** The settings as stored. A stored key belongs to its server only. */
+let saved = {};
+/** Every company that the key can see, or null when that is not known. */
+let companies = null;
+/** The scope that the form shows. */
+let scope = ALL;
 
 function setResult(el, text, ok) {
   el.textContent = text;
-  el.style.color = ok ? '#86efac' : '#fca5a5';
+  el.classList.toggle('ok', ok === true);
+  el.classList.toggle('bad', ok === false);
 }
 
-toggleKeyBtn.addEventListener('click', () => {
-  const showing = keyEl.type === 'text';
-  keyEl.type = showing ? 'password' : 'text';
-  toggleKeyBtn.textContent = showing ? 'Show' : 'Hide';
-});
-
-async function hasOriginPermission(origin) {
-  if (!origin) return false;
-  return chrome.permissions.contains({ origins: [`${origin}/*`] });
-}
-
-async function requestOriginPermission(origin) {
-  if (!origin) return false;
-  return chrome.permissions.request({ origins: [`${origin}/*`] });
-}
-
-/** The server and key as stored. A stored key belongs to its server only. */
-let saved = { origin: '', apiKey: '' };
-
-/** Stops a mistyped address from getting the key of the real server. */
-function isKeyOfOtherServer(origin, apiKey) {
-  return Boolean(saved.apiKey) && apiKey === saved.apiKey && origin !== saved.origin;
-}
-const OTHER_SERVER = 'The server changed. Enter an API key from the new server.';
-
-function addCompanyOption(id, name) {
-  const opt = document.createElement('option');
-  opt.value = id;
-  opt.textContent = name;
-  companySelect.appendChild(opt);
-}
-
-/** Fill the scope list. A selected company that is gone is reported, not dropped silently. */
-function showCompanies(companies) {
-  const selected = companySelect.value;
-  const selectedName = companySelect.selectedOptions[0]?.textContent || '';
-  companySelect.replaceChildren();
-  addCompanyOption('', 'All visible companies (search everywhere)');
-  for (const c of companies) addCompanyOption(c.id, c.name);
-  if (!selected) return;
-  if (!companies.some((c) => c.id === selected)) {
-    addCompanyOption(selected, selectedName);
-    setResult(testResult, 'The selected company is not available. Pick another scope.', false);
-  }
-  companySelect.value = selected;
-}
-
-async function loadCompaniesIntoSelect() {
-  const api = new WeavestreamApi(serverEl.value, keyEl.value);
-  if (!api.configured) return;
-  if (!(await hasOriginPermission(api.origin))) {
-    setResult(testResult, `Grant access to ${api.origin} by clicking Test connection or Save settings.`, false);
-    return;
-  }
+/** Run an action with its buttons off, also when it fails. */
+async function whileBusy(buttons, action) {
+  for (const b of buttons) b.disabled = true;
   try {
-    showCompanies(await api.listCompanies());
-  } catch (err) {
-    setResult(testResult, `Could not load companies: ${err.message}`, false);
+    return await action();
+  } finally {
+    for (const b of buttons) b.disabled = false;
   }
 }
 
-testBtn.addEventListener('click', async () => {
-  setResult(testResult, 'Testing…', true);
-  const api = new WeavestreamApi(serverEl.value, keyEl.value);
-  if (!api.configured) {
-    setResult(testResult, 'Enter a valid https:// server URL (or http://localhost) and an API key.', false);
-    return;
-  }
-  if (!isValidApiKeyFormat(api.apiKey)) {
-    setResult(testResult, 'Invalid API key format (expected ws_<18-hex>_<secret>).', false);
-    return;
-  }
-  if (isKeyOfOtherServer(api.origin, api.apiKey)) {
-    setResult(testResult, OTHER_SERVER, false);
-    return;
-  }
-  const granted = await requestOriginPermission(api.origin);
-  if (!granted) {
-    setResult(testResult, `Permission denied for ${api.origin}.`, false);
-    return;
-  }
-  try {
-    const companies = await api.listCompanies();
-    setResult(testResult, `Connected — ${companies.length} compan${companies.length === 1 ? 'y' : 'ies'} visible.`, true);
-    showCompanies(companies);
-  } catch (err) {
-    setResult(testResult, err.message, false);
-  }
-});
+const pattern = (origin) => ({ origins: [`${origin}/*`] });
 
-saveBtn.addEventListener('click', async () => {
-  const origin = normalizeOrigin(serverEl.value);
-  if (!origin) {
-    setResult(saveResult, 'Server URL must use https:// (http:// is allowed only for localhost).', false);
-    return;
-  }
-  const apiKey = keyEl.value.trim();
-  if (apiKey && !isValidApiKeyFormat(apiKey)) {
-    setResult(saveResult, 'Invalid API key format (expected ws_<18-hex>_<secret>).', false);
-    return;
-  }
-  if (isKeyOfOtherServer(origin, apiKey)) {
-    setResult(saveResult, OTHER_SERVER, false);
-    return;
-  }
-  if (apiKey) {
-    const granted = await requestOriginPermission(origin);
+// ---- connection ----
+
+async function readSaved() {
+  const s = await chrome.storage.local.get([
+    'serverUrl', 'apiKey', 'companyId', 'companyName', 'showButton', 'matchSubdomains', 'theme', 'accent',
+  ]);
+  saved = {
+    serverUrl: s.serverUrl || '',
+    apiKey: s.apiKey || '',
+    companyId: s.companyId || '',
+    companyName: s.companyName || '',
+    showButton: s.showButton !== false,
+    matchSubdomains: s.matchSubdomains === true,
+    theme: s.theme || 'system',
+    accent: s.accent || 'lime',
+  };
+}
+
+function setStatus(text, ok, detail = '') {
+  setResult($('#status'), text, ok);
+  $('#statusDetail').textContent = detail;
+  $('#statusDetail').hidden = !detail;
+}
+
+/**
+ * A scope that is gone is reported and kept: dropping it would silently widen
+ * the scope to every company.
+ */
+function showScopeHelp() {
+  const gone = companies && scope.id && !companies.some((c) => c.id === scope.id);
+  setResult(
+    $('#companyHelp'),
+    gone
+      ? 'The selected company is not available. Choose another scope.'
+      : 'Applies to suggestions and vault searches.',
+    gone ? false : undefined,
+  );
+}
+
+/** The popup names the company of a limited scope, so keep that name current. */
+async function followRename() {
+  const now = companies.find((c) => c.id === saved.companyId);
+  if (!now || now.name === saved.companyName) return;
+  await chrome.storage.local.set({ companyName: now.name });
+  saved.companyName = now.name;
+  if (scope.id !== now.id) return;
+  scope = { id: now.id, name: now.name };
+  // Not while the user types in the picker.
+  if (companyListEl.hidden) companyEl.value = now.name;
+}
+
+/** `ask`: a click by the user, so Chrome may show its permission question. */
+async function checkConnection(ask) {
+  setStatus('Checking…');
+  const { serverUrl, apiKey } = saved;
+  try {
+    const granted = ask
+      ? await chrome.permissions.request(pattern(serverUrl))
+      : await chrome.permissions.contains(pattern(serverUrl));
     if (!granted) {
-      setResult(saveResult, `Permission denied for ${origin}.`, false);
-      return;
+      const how = ask ? '' : ' Select Test connection to allow it.';
+      return setStatus('Not connected', false, `Chrome does not allow access to ${serverUrl}.${how}`);
     }
+    const list = await new WeavestreamApi(serverUrl, apiKey).listCompanies();
+    // The connection can change while the server answers.
+    if (serverUrl !== saved.serverUrl || apiKey !== saved.apiKey) return undefined;
+    companies = list;
+    await followRename();
+    showScopeHelp();
+    return setStatus('Connected', true);
+  } catch (err) {
+    return setStatus('Not connected', false, err.message);
   }
-  const companyId = companySelect.value;
-  let companyName = '';
-  if (companyId) {
-    const opt = companySelect.selectedOptions[0];
-    companyName = opt ? opt.textContent : '';
+}
+
+async function connect() {
+  const result = $('#connectResult');
+  const fail = (text) => setResult(result, text, false);
+  const origin = normalizeOrigin(serverEl.value);
+  if (!origin) return fail('Enter an https:// address. http:// works only for localhost.');
+  const typed = keyEl.value.trim();
+  // Stops a mistyped address from getting the key of the real server.
+  if (saved.apiKey && origin !== saved.serverUrl && (!typed || typed === saved.apiKey)) {
+    return fail('The server changed. Enter an API key from the new server.');
   }
-  const oldOrigin = saved.origin;
+  const apiKey = typed || saved.apiKey;
+  if (!isValidApiKeyFormat(apiKey)) return fail('Enter an API key. It starts with ws_.');
+
+  setResult(result, 'Testing…');
+  // First, while Chrome still counts this as the user's click.
+  if (!(await chrome.permissions.request(pattern(origin)))) {
+    return fail(`Chrome does not allow access to ${origin}.`);
+  }
+  let list;
+  try {
+    list = await new WeavestreamApi(origin, apiKey).listCompanies();
+  } catch (err) {
+    return fail(err.message);
+  }
+
+  const oldOrigin = saved.serverUrl;
   // Keep the key away from content scripts before it is stored, not after.
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   await chrome.storage.local.set({
     serverUrl: origin,
     apiKey,
-    companyId,
-    companyName,
-    showButton: showButtonEl.checked,
-    matchSubdomains: matchSubdomainsEl.checked,
+    // A company belongs to its server.
+    ...(oldOrigin === origin ? {} : { companyId: '', companyName: '' }),
   });
-  saved = { origin, apiKey };
-  setResult(saveResult, 'Saved.', true);
-  setTimeout(() => setResult(saveResult, '', true), 2000);
   // The old server is not used any more, so give its access back.
-  if (oldOrigin && oldOrigin !== origin) {
-    await chrome.permissions.remove({ origins: [`${oldOrigin}/*`] });
-  }
+  if (oldOrigin && oldOrigin !== origin) await chrome.permissions.remove(pattern(oldOrigin));
+  await readSaved();
+  companies = list;
+  await followRename();
+  setStatus('Connected', true);
+  return showSettings();
+}
+
+async function removeConnection() {
+  const { serverUrl } = saved;
+  await chrome.storage.local.remove(['serverUrl', 'apiKey', 'companyId', 'companyName']);
+  await chrome.permissions.remove(pattern(serverUrl));
+  await readSaved();
+  companies = null;
+  showConnect();
+}
+
+// ---- which state the page shows ----
+
+function showKeysLink() {
+  const origin = normalizeOrigin(serverEl.value);
+  const link = $('#keysLink');
+  if (origin) link.href = `${origin}/me?tab=api-keys`;
+  else link.removeAttribute('href');
+  $('#keysHint').hidden = Boolean(origin);
+}
+
+function disarmRemove() {
+  removeBtn.dataset.armed = '';
+  removeBtn.textContent = 'Remove connection';
+}
+
+function showConnect() {
+  const change = Boolean(saved.apiKey);
+  $('#title').textContent = change ? 'Autofill settings' : 'Connect to Weavestream';
+  $('#connectTitle').textContent = change ? 'Change connection' : 'Connection';
+  serverEl.value = saved.serverUrl;
+  keyEl.value = '';
+  keyEl.type = 'password';
+  toggleKeyBtn.textContent = 'Show';
+  $('#keepKey').hidden = !change;
+  $('#cancelConnect').hidden = !change;
+  removeBtn.hidden = !change;
+  disarmRemove();
+  setResult($('#connectResult'), '');
+  showKeysLink();
+  summaryEl.hidden = true;
+  prefsEl.hidden = true;
+  connectEl.hidden = false;
+  serverEl.focus();
+}
+
+function showSettings() {
+  $('#title').textContent = 'Autofill settings';
+  $('#server').textContent = saved.serverUrl;
+  keyEl.value = '';
+  connectEl.hidden = true;
+  summaryEl.hidden = false;
+  prefsEl.hidden = false;
+  showPrefs();
+}
+
+// ---- preferences ----
+
+function showPrefs() {
+  scope = saved.companyId
+    ? { id: saved.companyId, name: saved.companyName || 'Selected company' }
+    : ALL;
+  companyEl.value = scope.name;
+  showButtonEl.checked = saved.showButton;
+  matchSubdomainsEl.checked = saved.matchSubdomains;
+  themeEl.value = saved.theme;
+  accentEl.value = saved.accent;
+  prefsChanged();
+}
+
+const formPrefs = () => ({
+  companyId: scope.id,
+  companyName: scope.id ? scope.name : '',
+  showButton: showButtonEl.checked,
+  matchSubdomains: matchSubdomainsEl.checked,
+  theme: themeEl.value,
+  accent: accentEl.value,
 });
 
-(async () => {
-  const s = await chrome.storage.local.get([
-    'serverUrl',
-    'apiKey',
-    'companyId',
-    'companyName',
-    'showButton',
-    'matchSubdomains',
-  ]);
-  saved = { origin: s.serverUrl || '', apiKey: s.apiKey || '' };
-  serverEl.value = s.serverUrl || '';
-  keyEl.value = s.apiKey || '';
-  showButtonEl.checked = s.showButton !== false;
-  matchSubdomainsEl.checked = s.matchSubdomains === true;
-  // Before the list loads: a failed load must not widen the scope on Save.
-  if (s.companyId) {
-    addCompanyOption(s.companyId, s.companyName || 'Selected company');
-    companySelect.value = s.companyId;
+function prefsChanged() {
+  const prefs = formPrefs();
+  applyTheme(prefs);
+  showScopeHelp();
+  // The name follows the id, and a rename on the server is not a change here.
+  const dirty = Object.keys(prefs).some((k) => k !== 'companyName' && prefs[k] !== saved[k]);
+  saveBtn.disabled = !dirty;
+  cancelBtn.disabled = !dirty;
+  if (dirty) setResult($('#saveResult'), '');
+}
+
+async function savePrefs() {
+  let ok = true;
+  try {
+    await chrome.storage.local.set(formPrefs());
+    await readSaved();
+  } catch {
+    ok = false;
   }
-  if (s.serverUrl && s.apiKey) await loadCompaniesIntoSelect();
+  // Clears the old message, so the new one comes after it.
+  prefsChanged();
+  setResult($('#saveResult'), ok ? 'Saved' : 'Could not save. Try again.', ok);
+}
+
+// ---- company picker ----
+
+let options = [];
+let active = -1;
+
+function setActive(index) {
+  active = index;
+  Array.from(companyListEl.children).forEach((el, i) => {
+    el.setAttribute('aria-selected', String(i === active));
+    if (i === active) el.scrollIntoView({ block: 'nearest' });
+  });
+  if (options[active]) companyEl.setAttribute('aria-activedescendant', `company-${active}`);
+  else companyEl.removeAttribute('aria-activedescendant');
+}
+
+function openCompanies(filter) {
+  const text = filter.trim().toLowerCase();
+  options = [ALL, ...(companies || [])].filter((c) => c.name.toLowerCase().includes(text));
+  const items = options.map((c, i) => {
+    const li = document.createElement('li');
+    li.id = `company-${i}`;
+    li.setAttribute('role', 'option');
+    li.textContent = c.name;
+    // `mousedown`, so that the field does not lose the focus first.
+    li.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      pickCompany(c);
+    });
+    return li;
+  });
+  if (!companies || !options.length) {
+    const li = document.createElement('li');
+    li.className = 'none';
+    li.textContent = companies ? 'No company found' : 'The company list is not loaded. Test the connection.';
+    items.push(li);
+  }
+  companyListEl.replaceChildren(...items);
+  companyListEl.hidden = false;
+  companyEl.setAttribute('aria-expanded', 'true');
+  setActive(text ? (options.length ? 0 : -1) : options.findIndex((c) => c.id === scope.id));
+}
+
+/** Close the list. Text that was typed but not picked does not count. */
+function closeCompanies() {
+  companyListEl.hidden = true;
+  companyEl.setAttribute('aria-expanded', 'false');
+  companyEl.removeAttribute('aria-activedescendant');
+  companyEl.value = scope.name;
+}
+
+function pickCompany(company) {
+  scope = { id: company.id, name: company.name };
+  closeCompanies();
+  prefsChanged();
+}
+
+companyEl.addEventListener('click', () => {
+  if (!companyListEl.hidden) return;
+  companyEl.select();
+  openCompanies('');
+});
+companyEl.addEventListener('input', () => openCompanies(companyEl.value));
+companyEl.addEventListener('blur', closeCompanies);
+companyEl.addEventListener('keydown', (e) => {
+  const open = !companyListEl.hidden;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!open) return openCompanies('');
+    if (options.length) {
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      setActive((Math.max(active, step < 0 ? 0 : -1) + step + options.length) % options.length);
+    }
+  } else if (e.key === 'Enter' && open) {
+    e.preventDefault();
+    if (options[active]) pickCompany(options[active]);
+  } else if (e.key === 'Escape' && open) {
+    e.preventDefault();
+    closeCompanies();
+  }
+  return undefined;
+});
+
+// ---- events ----
+
+testBtn.addEventListener('click', () => whileBusy([testBtn], () => checkConnection(true)));
+$('#changeBtn').addEventListener('click', showConnect);
+$('#cancelConnect').addEventListener('click', showSettings);
+connectEl.addEventListener('submit', (e) => {
+  e.preventDefault();
+  // Also Cancel and the fields: a cancelled attempt must not replace the key.
+  void whileBusy([connectBtn, removeBtn, $('#cancelConnect'), serverEl, keyEl], async () => {
+    try {
+      await connect();
+    } catch {
+      setResult($('#connectResult'), 'Could not save the connection. Try again.', false);
+    }
+  });
+});
+// The key is shown only once in Weavestream, so one click does not remove it.
+removeBtn.addEventListener('click', () => {
+  if (removeBtn.dataset.armed) return void whileBusy([connectBtn, removeBtn], removeConnection);
+  removeBtn.dataset.armed = 'yes';
+  removeBtn.textContent = 'Remove the key from this browser?';
+  return undefined;
+});
+removeBtn.addEventListener('blur', disarmRemove);
+serverEl.addEventListener('input', showKeysLink);
+toggleKeyBtn.addEventListener('click', () => {
+  const showing = keyEl.type === 'text';
+  keyEl.type = showing ? 'password' : 'text';
+  toggleKeyBtn.textContent = showing ? 'Show' : 'Hide';
+});
+prefsEl.addEventListener('change', prefsChanged);
+prefsEl.addEventListener('submit', (e) => {
+  e.preventDefault();
+  void savePrefs();
+});
+cancelBtn.addEventListener('click', showPrefs);
+
+$('#mark').append(brandMark(20));
+$('#noticeIcon').append(icon('warn', 14));
+
+(async () => {
+  await loadTheme();
+  await readSaved();
+  if (!saved.serverUrl || !saved.apiKey) return showConnect();
+  showSettings();
+  return checkConnection(false);
 })();

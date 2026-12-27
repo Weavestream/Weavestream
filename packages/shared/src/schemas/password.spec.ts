@@ -171,12 +171,15 @@ describe('totpConfigSchema secret', () => {
 });
 
 describe('passwordSearchSchema', () => {
-  it('needs a text, or one company to search in', () => {
+  it('takes a text, a company, or neither', () => {
     const companyId = '5ac00000-0000-4000-8000-000000000001';
-    expect(passwordSearchSchema.parse({ q: ' a ' })).toEqual({ q: 'a' });
-    expect(passwordSearchSchema.parse({ companyId })).toEqual({ q: '', companyId });
-    expect(passwordSearchSchema.safeParse({}).success).toBe(false);
-    expect(passwordSearchSchema.safeParse({ q: '  ' }).success).toBe(false);
+    expect(passwordSearchSchema.parse({ q: ' a ' })).toEqual({ q: 'a', offset: 0 });
+    expect(passwordSearchSchema.parse({ companyId })).toEqual({ q: '', companyId, offset: 0 });
+    expect(passwordSearchSchema.parse({ offset: '200' })).toEqual({ q: '', offset: 200 });
     expect(passwordSearchSchema.safeParse({ q: 'a', companyId: 'x' }).success).toBe(false);
+  });
+
+  it.each(['-1', '1.5', 'x', '1000001'])('refuses the offset %j', (offset) => {
+    expect(passwordSearchSchema.safeParse({ offset }).success).toBe(false);
   });
 });

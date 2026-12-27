@@ -245,17 +245,14 @@ export type PasswordFilterInput = z.infer<typeof passwordFilterSchema>;
 
 /**
  * Query of `GET /passwords`: a text search across every company the caller
- * can see, or in one of them. Only a search in one company may omit the text.
+ * can see, or in one of them. Without a text it lists every entry. `offset`
+ * gets the entries after the first `PASSWORD_SEARCH_LIMIT`.
  */
-export const passwordSearchSchema = z
-  .object({
-    q: z.string().trim().max(200).default(''),
-    companyId: z.guid().optional(),
-  })
-  .refine((v) => v.q !== '' || v.companyId !== undefined, {
-    path: ['q'],
-    message: 'Enter a search text.',
-  });
+export const passwordSearchSchema = z.object({
+  q: z.string().trim().max(200).default(''),
+  companyId: z.guid().optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+});
 export type PasswordSearchInput = z.infer<typeof passwordSearchSchema>;
 
 /** Most entries that one `GET /passwords` search returns. */

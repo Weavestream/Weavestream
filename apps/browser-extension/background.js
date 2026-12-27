@@ -29,6 +29,7 @@ async function getSettings() {
     'companyName',
     'showButton',
     'matchSubdomains',
+    'theme',
   ]);
   return {
     serverUrl: stored.serverUrl || '',
@@ -37,6 +38,7 @@ async function getSettings() {
     companyName: stored.companyName || '',
     showButton: stored.showButton !== false,
     matchSubdomains: stored.matchSubdomains === true,
+    theme: stored.theme || 'system',
   };
 }
 
@@ -71,11 +73,13 @@ function findEntries(api, { companyId }, q, { fresh = false } = {}) {
 }
 
 /**
- * Decrypt one entry for a page. `entry` is the list row whose address was
- * checked against that page, and the server refuses if it changed since: the
- * new password of a moved entry must not go to its old site.
+ * Decrypt one entry for a page or the popup. `entry` is the list row that was
+ * checked against that page or shown to the user, and the server refuses if it
+ * changed since: the new password of a moved entry must not go to its old site.
  */
-async function revealForPage(api, entry, reason) {
+async function revealVersion(api, entry, reason) {
+  // Without a version the server would not check.
+  if (!entry.updatedAt) throw new ApiError(400, 'This entry has no version. Update the Weavestream server.');
   try {
     return await api.reveal(entry.companyId, entry.id, {
       reason,
@@ -125,6 +129,7 @@ async function matchesForPage(api, settings, pageUrl) {
   );
   return {
     matches: found.map((m) => publicItem(m.item)),
+    kinds: found.map((m) => m.kind),
     truncated,
     // One click may fill only when there is nothing to choose or to doubt.
     autoFill:
@@ -137,7 +142,12 @@ async function matchesForPage(api, settings, pageUrl) {
   };
 }
 
-async function searchVault(api, settings, q) {
+/**
+ * Results of a popup search. `kinds` says for each one how its saved address
+ * matches the open page, so the popup never offers another site's login as one
+ * for this page.
+ */
+async function searchVault(api, settings, q, pageUrl) {
   const { items, truncated } = await findEntries(api, settings, q);
   // Best matches first: name starts with the text, then contains it.
   const needle = q.toLowerCase();
@@ -145,7 +155,22 @@ async function searchVault(api, settings, q) {
   const sorted = items
     .map((item) => ({ item, name: String(item.name || '').toLowerCase() }))
     .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
-  return { items: sorted.map((s) => publicItem(s.item)), truncated };
+  return forPopup(settings, sorted.map((s) => s.item), truncated, pageUrl);
+}
+
+function forPopup(settings, items, truncated, pageUrl) {
+  const opts = { subdomains: settings.matchSubdomains };
+  return {
+    items: items.map(publicItem),
+    kinds: items.map((item) => matchUrl(item.url, pageUrl, opts)),
+    truncated,
+  };
+}
+
+/** Every entry in scope, in parts and in the server's order: "Show all" in the popup. */
+async function listVault(api, settings, offset, pageUrl) {
+  const { items, truncated } = await api.searchPasswords('', settings.companyId, offset);
+  return forPopup(settings, items, truncated, pageUrl);
 }
 
 // ---- who is asking ----
@@ -237,13 +262,20 @@ async function fillOneDocument(api, settings, msg) {
   const kinds = new Map(frames.map((f) => [f, matchUrl(msg.url, f.url, opts)]));
   const own = frames.find((f) => kinds.get(f) === 'exact');
   const target = own || frames.find((f) => kinds.get(f)) || frames[0];
-  if (!own && msg.confirmedDocumentId !== target.documentId) {
-    return { needsConfirm: true, documentId: target.documentId, site: new URL(target.url).origin };
+  // `review`: the popup promised a question, also when a frame of the page is
+  // at the entry's own site.
+  if ((!own || msg.review) && msg.confirmedDocumentId !== target.documentId) {
+    return {
+      needsConfirm: true,
+      documentId: target.documentId,
+      site: new URL(target.url).origin,
+      ownSite: Boolean(own),
+    };
   }
 
   // A page that asks for only the username needs no reveal and no audit row.
   const password = target.hasPassword
-    ? (await revealForPage(api, msg, msg.reason)).password
+    ? (await revealVersion(api, msg, msg.reason)).password
     : null;
   let res;
   try {
@@ -284,22 +316,24 @@ async function handle(msg, sender) {
   switch (msg && msg.type) {
     // From content scripts.
     case 'getUi':
-      return { showButton: settings.showButton };
+      return { showButton: settings.showButton, theme: settings.theme };
 
     case 'matchForPage': {
       const pageUrl = frameUrl(sender);
       if (!pageUrl) throw new ApiError(403, 'Autofill is not available in this frame.');
-      return matchesForPage(api, settings, pageUrl);
+      const { matches, truncated, autoFill } = await matchesForPage(api, settings, pageUrl);
+      return { matches, truncated, autoFill };
     }
 
     case 'reveal': {
       assertIds(msg);
       if (isExtensionPage(sender)) {
-        const { password } = await api.reveal(msg.companyId, msg.id, { reason: msg.reason });
+        // The version that the popup shows, like a fill.
+        const { password } = await revealVersion(api, msg, msg.reason);
         return { password };
       }
       const entry = await entryForFrame(api, settings, msg, sender);
-      const { password } = await revealForPage(api, entry, msg.reason);
+      const { password } = await revealVersion(api, entry, msg.reason);
       // The username of the same version, not the one that the page still shows.
       return { username: entry.username, password };
     }
@@ -311,11 +345,16 @@ async function handle(msg, sender) {
         configured: api.configured,
         companyId: settings.companyId,
         companyName: settings.companyName,
+        serverUrl: api.origin,
       };
 
     case 'search':
       assertExtensionPage(sender);
-      return searchVault(api, settings, String(msg.q || ''));
+      return searchVault(api, settings, String(msg.q || ''), msg.pageUrl);
+
+    case 'listAll':
+      assertExtensionPage(sender);
+      return listVault(api, settings, msg.offset, msg.pageUrl);
 
     case 'matchForTab':
       assertExtensionPage(sender);
@@ -359,13 +398,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true; // keep the message channel open for the async response
 });
 
-// Content scripts cannot read the settings, so tell them about this one.
+// Content scripts cannot read the settings, so tell them about these two.
 chrome.storage.onChanged.addListener(async (changes, area) => {
-  if (area !== 'local' || !('showButton' in changes)) return;
-  const showButton = changes.showButton.newValue !== false;
+  if (area !== 'local' || !('showButton' in changes || 'theme' in changes)) return;
+  const { showButton, theme } = await getSettings();
   for (const tab of await chrome.tabs.query({})) {
     // Rejects for tabs without the content script, such as chrome:// pages.
-    chrome.tabs.sendMessage(tab.id, { type: 'uiChanged', showButton }).catch(() => {});
+    chrome.tabs.sendMessage(tab.id, { type: 'uiChanged', showButton, theme }).catch(() => {});
   }
 });
 
