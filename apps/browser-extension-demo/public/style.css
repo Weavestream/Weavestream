@@ -98,6 +98,9 @@ ul {
 li {
   margin-bottom: 8px;
 }
+.end {
+  margin-top: 16px;
+}
 form {
   max-width: 360px;
   padding: 18px;

@@ -7,7 +7,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "zip": "node pack.mjs"
   },
   "devDependencies": {
     "eslint": "^9.14.0"
