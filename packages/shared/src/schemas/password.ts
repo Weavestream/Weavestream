@@ -113,6 +113,13 @@ export const revealPasswordSchema = z
   .object({
     reason: z.string().max(500).optional(),
     includeTotpSecret: z.boolean().optional(),
+    /**
+     * The `updatedAt` of the entry that the caller checked. When it is set
+     * and the entry changed since then, the reveal fails with a 409
+     * `PasswordChanged`, so a new secret never goes to a destination that
+     * was approved for the old URL (browser autofill).
+     */
+    expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
   })
   .default({});
 export type RevealPasswordInput = z.infer<typeof revealPasswordSchema>;
@@ -235,6 +242,24 @@ export const passwordFilterSchema = z.object({
     .optional(),
 });
 export type PasswordFilterInput = z.infer<typeof passwordFilterSchema>;
+
+/**
+ * Query of `GET /passwords`: a text search across every company the caller
+ * can see, or in one of them. Only a search in one company may omit the text.
+ */
+export const passwordSearchSchema = z
+  .object({
+    q: z.string().trim().max(200).default(''),
+    companyId: z.guid().optional(),
+  })
+  .refine((v) => v.q !== '' || v.companyId !== undefined, {
+    path: ['q'],
+    message: 'Enter a search text.',
+  });
+export type PasswordSearchInput = z.infer<typeof passwordSearchSchema>;
+
+/** Most entries that one `GET /passwords` search returns. */
+export const PASSWORD_SEARCH_LIMIT = 200;
 
 /** Fields a user may restore individually from a historical version. */
 export const PASSWORD_RESTORE_FIELDS = [

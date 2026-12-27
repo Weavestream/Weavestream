@@ -1,79 +1,64 @@
 # Weavestream Autofill — Chrome extension
 
-A Keeper/1Password-style browser extension that auto-fills logins from your
-self-hosted [Weavestream](https://github.com/Weavestream/Weavestream)
-**Password Vault**. No third party in the loop: the extension talks only to
-your own Weavestream server, using a revocable API key.
+Fills logins from a self-hosted Weavestream Password Vault. The extension talks
+only to your own Weavestream server, with an API key. How to install and use
+it: [docs/features/browser-extension.md](../../docs/features/browser-extension.md).
 
-## What it does
+Manifest V3, plain JavaScript, no build step, and no runtime dependencies: this
+folder is the extension. `package.json` exists only for `pnpm test` and
+`pnpm lint`.
 
-- **Inline fill icon** — a small lock icon appears inside every password field
-  on every site. Click it and the extension matches vault entries by the
-  page's hostname (subdomain-aware), reveals the secret, and fills username +
-  password. Several matches → an inline picker.
-- **Popup vault browser** — click the toolbar icon to search your vault,
-  fill the active tab, copy usernames, reveal/copy passwords, and copy live
-  **TOTP** codes for entries that store one.
-- **Right-click fill** — "Fill with Weavestream" in the context menu on any
-  editable field.
-- **Company scope** — restrict autofill to one company, or search across all
-  companies your key can see.
-
-## Install (load unpacked)
-
-1. Open `chrome://extensions`.
-2. Enable **Developer mode** (top right).
-3. Click **Load unpacked** and select this folder
-   (`weavestream-autofill-extension/`).
-4. Pin the icon to the toolbar.
-
-## Connect to your vault
-
-1. An administrator must enable **Allow API keys** in **Admin → Settings → API & MCP** (off by default).
-2. Ensure two-factor authentication (TOTP) is enabled on your account (`/me?tab=security`).
-3. In Weavestream, open your account menu → **API keys** (`/me?tab=api-keys`).
-4. Create a key and enable **"Allow this key to reveal stored passwords"** —
-   without this flag the key can list entries but every reveal is denied.
-   Leave **"Allow this key to make changes"** off (the extension only reads and reveals).
-   Copy the token (`ws_<keyId>_<secret>`); it is shown only once.
-5. In the extension, open **Settings** (gear icon in the popup, or right-click
-   the icon → Options).
-6. Enter your **Server URL** (e.g. `https://weavestream.example.com` — the
-   same origin you use to open Weavestream) and paste the **API key**.
-7. Press **Test connection**, pick a **Company** (or keep "All visible
-   companies"), then **Save settings**.
-
-That's it — visit any login page and click the lock icon inside the password
-field.
-
-## How it works
+## Files
 
 | Piece | Role |
 |---|---|
-| `manifest.json` | MV3 manifest; content script on all pages, `<all_urls>` host access for cross-origin API calls |
-| `lib/api.js` | Shared API client: `GET /api/v1/companies`, `GET …/passwords?q=`, `POST …/passwords/:id/reveal`, `POST …/passwords/:id/totp`, bearer `ws_…` auth, hostname matching |
-| `background.js` | Service worker: settings, 60 s list cache, match/search/reveal/TOTP, context menu, forwards fills to tabs |
-| `content.js` | Finds password fields, injects the fill button, fills via native setters + `input`/`change` events (React/Vue-safe), inline picker and reason prompt |
-| `popup/` | Vault search, fill/copy/reveal/TOTP actions |
-| `options/` | Server URL, API key, company scope, behaviour toggles |
+| `background.js` | Service worker. Holds the key, calls the API, matches entries to a page, and chooses the one document that a fill goes to |
+| `content.js` | Runs in every http(s) frame. Finds login fields, draws the button and the picker, writes the values |
+| `lib/match.js` | URL rules: does a saved address belong to a page |
+| `lib/api.js` | API client |
+| `popup/` | Vault search, fill, copy, reveal, TOTP |
+| `options/` | Server, key, company scope, switches |
 
-## Security notes
+## Security rules
 
-- The API key lives in `chrome.storage.local` on this machine only (never
-  synced, never logged). Revoke it any time from `/me?tab=api-keys`.
-- Reveals are audited server-side (`password.revealed`) with your key's owner
-  as the actor — the same audit trail as the web vault.
-- Credentials with **Reason to view** prompt for a reason before revealing.
-- Authenticated requests never follow redirects, so the bearer token can't
-  leak to a redirect target.
-- The extension stores no vault data on disk; the in-memory list cache lives
-  only in the service worker and expires after 60 seconds.
+Keep these when you change the extension. The tests cover them.
 
-## Limits / notes
+- **A content script is not trusted.** It shares a process with the website. It
+  gets no key, no vault list, and no password before a fill. Extension storage
+  is closed to it (`setAccessLevel`, which needs Chrome 140 for local storage).
+- **Chrome says who is asking, not the message.** The page address, frame, and
+  document come from `sender`. A sandboxed frame (origin `null`) gets nothing.
+- **A password goes to one document.** Send `fill` with a `documentId`. A message
+  without a target reaches every frame in the tab, advertisements included.
+- **A subdomain is another site.** One owner does not always control them all, and
+  the suffix list in `lib/match.js` is not complete. Always show the choice.
+- **One click fills only a clear match.** Several entries, a subdomain match, a
+  private address, a plain `http` page, or an incomplete list all need a choice.
+- **Check and reveal use the same version of an entry.** `expectedUpdatedAt`
+  makes the server refuse when the entry changed after its address was checked.
+- **Fill the login that the user chose, or nothing.** The page can replace its
+  form while the password loads.
+- **Another site needs consent for that exact document.** If the page navigates
+  after the question, the answer no longer counts.
+- **The page can hide or cover our controls.** A click counts only when Chrome
+  reports the control as painted with nothing on top (`trackVisibility`).
+- **Never fill a `new-password` field**, and pair a text field with a password only
+  when it is the username field of that password.
+- **An incomplete list is not "no entry".** Say so when the server had more.
 
-- Reveal is throttled server-side (30/min per IP) — normal browsing never
-  hits it.
-- Matching is hostname-based (exact + subdomain). Entries without a URL never
-  auto-match; use the popup search for those.
-- Built for Manifest V3, no build step, no dependencies — the folder above is
-  the shippable extension.
+## Known limits
+
+- The click check runs in the page's process. An attacker who takes over that
+  process with a Chrome exploit can ask for the entries of that same site
+  without a click. The worker still refuses every other site.
+- Chrome reports a covered control with a short delay. Code on the matching site
+  can hide the button just before a click. The toolbar and the right-click menu
+  belong to the browser and do not have this limit.
+- `www.example.com` and `example.com` count as one site.
+- The server compares saved addresses as text. An address saved with full-width or
+  percent-encoded characters in the host is not found.
+- Login forms inside a site's own shadow DOM or a modal `<dialog>` may not show
+  the button.
+- The API key is stored unencrypted in the Chrome profile. Anyone who can read
+  the profile folder can use the key until it is revoked or expires.
+- A copied password stays in the clipboard until something replaces it.

@@ -12,6 +12,7 @@ import type {
   Prisma,
   TotpAlgo,
 } from '@prisma/client';
+import { PASSWORD_SEARCH_LIMIT } from '@weavestream/shared';
 import { PasswordsService } from './passwords.service.js';
 import { computePasswordStrength } from './password-strength.js';
 import { passwordVaultAad } from '../crypto/secret-encryption.service.js';
@@ -100,8 +101,17 @@ function matchPassword(
   ) {
     return false;
   }
-  if (where.companyId && (where.companyId as string) !== row.companyId)
+  if (typeof where.companyId === 'object' && where.companyId !== null) {
+    const { in: ids, notIn } = where.companyId as { in?: string[]; notIn?: string[] };
+    if (ids && !ids.includes(row.companyId)) return false;
+    if (notIn?.includes(row.companyId)) return false;
+  } else if (where.companyId && where.companyId !== row.companyId) {
     return false;
+  }
+  for (const key of ['name', 'username', 'url'] as const) {
+    const text = (where[key] as { contains?: string } | undefined)?.contains;
+    if (text && !(row[key] ?? '').toLowerCase().includes(text.toLowerCase())) return false;
+  }
   if (
     typeof where.assetId === 'string' &&
     where.assetId !== (row.assetId ?? '')
@@ -226,8 +236,12 @@ function makeStubs(
         where: Prisma.PasswordWhereInput;
         select?: unknown;
         orderBy?: unknown;
+        take?: number;
       }) {
-        return passwords.filter((p) => matchPassword(p, args.where));
+        return passwords
+          .filter((p) => matchPassword(p, args.where))
+          .slice(0, args.take)
+          .map((p) => ({ ...p, company: { name: `Name of ${p.companyId}` } }));
       },
       async create(args: { data: Prisma.PasswordUncheckedCreateInput }) {
         passwordSeq += 1;
@@ -484,6 +498,94 @@ describe('PasswordsService — list', () => {
 
     const list = await svc.list(SUPER, 'co-1', {});
     expect(list.map((p) => p.id).sort()).toEqual(['pwd-a', 'pwd-b']);
+  });
+});
+
+describe('PasswordsService — search', () => {
+  const rows = () => [
+    passwordRow({ id: 'pwd-1', companyId: 'co-1', url: 'https://shared.test' }),
+    passwordRow({ id: 'pwd-2', companyId: 'co-2', url: 'https://SHARED.test/login' }),
+    passwordRow({ id: 'pwd-other', companyId: 'co-1', url: 'https://other.test' }),
+    passwordRow({ id: 'pwd-old', companyId: 'co-1', url: 'https://shared.test', archivedAt: now() }),
+    passwordRow({ id: 'pwd-theirs', url: 'https://shared.test', restrictedToUserIds: ['else'] }),
+    passwordRow({
+      id: 'pwd-client',
+      companyId: 'co-1',
+      url: 'https://shared.test',
+      visibleToClients: true,
+      restrictedToUserIds: ['else'],
+    }),
+  ];
+  function search(
+    actor: AuthedUser,
+    memberOf: string[] = [],
+    passwords = rows(),
+    query: { q: string; companyId?: string } = { q: 'shared.test' },
+  ) {
+    const { svc, prisma } = makeStubs({ passwords });
+    prisma.membership.findMany = jest.fn(async () => memberOf.map((companyId) => ({ companyId })));
+    const findMany = jest.spyOn(prisma.password, 'findMany');
+    return { result: svc.search(actor, query), findMany };
+  }
+  const ids = async (r: Promise<{ items: { id: string }[] }>) => (await r).items.map((i) => i.id);
+
+  it('returns readable entries of every company to a global operator', async () => {
+    const { result } = search({ ...OPERATOR, globalAccess: 'READONLY' });
+    expect(await ids(result)).toEqual(['pwd-1', 'pwd-2']);
+    expect((await result).items[1]?.companyName).toBe('Name of co-2');
+  });
+
+  it('limits an operator without global access to active memberships', async () => {
+    expect(await ids(search({ ...OPERATOR, globalAccess: 'NONE' }, ['co-2']).result)).toEqual(['pwd-2']);
+  });
+
+  it('narrows to one company, and never widens access to it', async () => {
+    const one = { q: '', companyId: 'co-2' };
+    expect(await ids(search(OPERATOR, [], rows(), one).result)).toEqual(['pwd-2']);
+    const member: AuthedUser = { ...OPERATOR, globalAccess: 'NONE' };
+    expect(await ids(search(member, ['co-2'], rows(), one).result)).toEqual(['pwd-2']);
+    expect(await ids(search(member, ['co-1'], rows(), one).result)).toEqual([]);
+  });
+
+  it('returns nothing, and asks nothing, without a membership', async () => {
+    const { result, findMany } = search({ ...OPERATOR, globalAccess: 'NONE' });
+    expect(await result).toEqual({ items: [], truncated: false });
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('applies the password access rule per company', async () => {
+    const actor: AuthedUser = {
+      ...OPERATOR,
+      globalAccess: 'FULL',
+      passwordAccess: { byDefault: true, allowCompanyIds: [], denyCompanyIds: ['co-1'] },
+    };
+    expect(await ids(search(actor).result)).toEqual(['pwd-2']);
+    expect(
+      await ids(search({ ...actor, passwordAccess: NO_PASSWORD_ACCESS }).result),
+    ).toEqual([]);
+  });
+
+  it('gives a client user only client-visible entries of their company', async () => {
+    const { result } = search(CLIENT, ['co-1']);
+    expect(await ids(result)).toEqual(['pwd-client']);
+    expect((await result).items[0]).toMatchObject({ restrictedToUserIds: [], createdBy: null });
+  });
+
+  it('leaves out archived companies and never returns ciphertext', async () => {
+    const { result, findMany } = search(SUPER);
+    expect(JSON.stringify(await result)).not.toContain('ENC(');
+    expect(findMany.mock.calls[0]?.[0]).toMatchObject({
+      where: { company: { archivedAt: null }, archivedAt: null },
+    });
+  });
+
+  it('reports a truncated result', async () => {
+    const many = Array.from({ length: PASSWORD_SEARCH_LIMIT + 1 }, (_, i) =>
+      passwordRow({ id: `pwd-${i}`, url: 'https://shared.test' }),
+    );
+    const out = await search(SUPER, [], many).result;
+    expect(out.items).toHaveLength(PASSWORD_SEARCH_LIMIT);
+    expect(out.truncated).toBe(true);
   });
 });
 
@@ -863,6 +965,21 @@ describe('PasswordsService — reveal', () => {
     expect(out).toEqual({ password: 'hunter2' });
     expect(audit.log).toHaveBeenCalledTimes(1);
     expect(audit.log.mock.calls[0]?.[0].action).toBe('password.revealed');
+  });
+
+  it('refuses, without an audit row, when the entry changed after the caller read it', async () => {
+    const { svc, audit } = makeStubs({
+      passwords: [passwordRow({ id: 'pwd-a', passwordCiphertext: 'ENC(hunter2)' })],
+    });
+    const reveal = (expectedUpdatedAt: string) =>
+      svc.reveal(OPERATOR, 'co-1', 'pwd-a', { expectedUpdatedAt }, META);
+
+    await expect(reveal('2025-12-31T00:00:00.000Z')).rejects.toMatchObject({
+      status: 409,
+      response: { error: 'PasswordChanged' },
+    });
+    expect(audit.log).not.toHaveBeenCalled();
+    await expect(reveal('2026-01-01T00:00:00.000Z')).resolves.toEqual({ password: 'hunter2' });
   });
 
   it('requires a reason when requireReasonToView=true', async () => {

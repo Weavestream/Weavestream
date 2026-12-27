@@ -12,6 +12,7 @@ pnpm monorepo. Setup, ports, and commands: [docs/development/index.md](docs/deve
 | `apps/web` | Next.js desktop UI (read `apps/web/AGENTS.md`: this Next.js version differs from training data) |
 | `apps/mobile` | Vite PWA served at `/m` (field technicians) |
 | `apps/worker` | BullMQ processors; loads API code from `apps/api/dist` |
+| `apps/browser-extension` | Chrome extension that fills vault logins (read its `README.md` security rules first) |
 | `apps/mcp` | Standalone stdio MCP client (the remote MCP server lives in `apps/api/src/mcp`) |
 | `packages/shared` | Zod schemas, env parsing, formatters, queue contracts — shared by every app |
 | `packages/db` | Prisma schema and hand-written SQL migrations |

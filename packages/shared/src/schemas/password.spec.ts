@@ -1,6 +1,7 @@
 import {
   createPasswordSchema,
   passwordVersionSummarySchema,
+  passwordSearchSchema,
   restorePasswordVersionSchema,
   totpConfigSchema,
   updatePasswordSchema,
@@ -166,5 +167,16 @@ describe('totpConfigSchema secret', () => {
 
   it.each(['AB======', 'MZXW6YTBOI======', 'JBSWY3DPEHPK3PXP'])('accepts %j', (v) => {
     expect(secret.safeParse(v).success).toBe(true);
+  });
+});
+
+describe('passwordSearchSchema', () => {
+  it('needs a text, or one company to search in', () => {
+    const companyId = '5ac00000-0000-4000-8000-000000000001';
+    expect(passwordSearchSchema.parse({ q: ' a ' })).toEqual({ q: 'a' });
+    expect(passwordSearchSchema.parse({ companyId })).toEqual({ q: '', companyId });
+    expect(passwordSearchSchema.safeParse({}).success).toBe(false);
+    expect(passwordSearchSchema.safeParse({ q: '  ' }).success).toBe(false);
+    expect(passwordSearchSchema.safeParse({ q: 'a', companyId: 'x' }).success).toBe(false);
   });
 });

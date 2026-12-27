@@ -4,7 +4,7 @@
  *
  * Endpoints (global prefix `api`, version `1`):
  *   GET  /api/v1/companies                                -> { items: [...] }
- *   GET  /api/v1/companies/:companyId/passwords?q=...     -> { items: [PasswordSummary] }
+ *   GET  /api/v1/passwords?q=...&companyId=...            -> { items, truncated }
  *   POST /api/v1/companies/:companyId/passwords/:id/reveal -> { password, totpSecret? }
  *   POST /api/v1/companies/:companyId/passwords/:id/totp   -> { code, validUntil, ... }
  *
@@ -23,15 +23,9 @@ export class ApiError extends Error {
   }
 }
 
-export function isLoopbackHost(host) {
-  const h = String(host || '').trim().toLowerCase();
-  return (
-    h === 'localhost' ||
-    h === '127.0.0.1' ||
-    h === '[::1]' ||
-    h === '::1' ||
-    h.endsWith('.localhost')
-  );
+/** The only http hosts that the manifest can ask permission for. */
+function isLocalDevHost(host) {
+  return host === 'localhost' || host === '127.0.0.1';
 }
 
 export function normalizeOrigin(raw) {
@@ -40,7 +34,7 @@ export function normalizeOrigin(raw) {
   try {
     const u = new URL(trimmed);
     if (u.protocol === 'https:') return u.origin;
-    if (u.protocol === 'http:' && isLoopbackHost(u.hostname)) return u.origin;
+    if (u.protocol === 'http:' && isLocalDevHost(u.hostname)) return u.origin;
     return '';
   } catch {
     return '';
@@ -58,7 +52,7 @@ export function isValidUuid(value) {
   return UUID_PATTERN.test(String(value || '').trim());
 }
 
-export class WeaveApi {
+export class WeavestreamApi {
   /**
    * @param {string} baseUrl e.g. https://weavestream.example.com
    * @param {string} apiKey  e.g. ws_<keyId>_<secret>
@@ -83,9 +77,8 @@ export class WeaveApi {
         if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
       }
     }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let res;
+    let text;
     try {
       res = await fetch(url.toString(), {
         method,
@@ -95,29 +88,24 @@ export class WeaveApi {
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: controller.signal,
+        // Covers the response body as well as the headers.
+        signal: AbortSignal.timeout(timeoutMs),
         // Never leak bearer tokens via redirects, cookies, referrers, or HTTP cache.
         redirect: 'error',
         credentials: 'omit',
         cache: 'no-store',
         referrerPolicy: 'no-referrer',
       });
+      text = await res.text();
     } catch (err) {
-      clearTimeout(timer);
-      if (err && err.name === 'AbortError') throw new ApiError(0, 'Request timed out.');
-      const detail = err && err.message ? err.message : String(err);
-      if (detail === 'Failed to fetch') {
-        throw new ApiError(
-          0,
-          'Could not reach server (check URL, HTTPS, and that the server does not redirect API requests).',
-        );
-      }
-      throw new ApiError(0, `Network error: ${detail}`);
+      if (err && err.name === 'TimeoutError') throw new ApiError(0, 'Request timed out.');
+      throw new ApiError(
+        0,
+        'Could not reach server (check URL, HTTPS, and that the server does not redirect API requests).',
+      );
     }
-    clearTimeout(timer);
 
     let data = null;
-    const text = await res.text();
     if (text) {
       try {
         data = JSON.parse(text);
@@ -135,28 +123,53 @@ export class WeaveApi {
     return data;
   }
 
-  /** GET /api/v1/companies — companies the key's owner can see. */
+  /** GET /api/v1/companies — every company the key's owner can see, all pages. */
   async listCompanies() {
-    const data = await this.request('/api/v1/companies', { query: { limit: 200 } });
-    return (data && data.items) || [];
+    const items = [];
+    let cursor;
+    do {
+      const data = await this.request('/api/v1/companies', { query: { limit: 200, cursor } });
+      if (!data || !Array.isArray(data.items)) {
+        throw new ApiError(0, 'This address did not answer like a Weavestream server.');
+      }
+      items.push(...data.items);
+      // A repeated cursor would loop forever.
+      if (data.nextCursor && data.nextCursor === cursor) {
+        throw new ApiError(0, 'The server returned an incomplete company list.');
+      }
+      cursor = data.nextCursor || undefined;
+    } while (cursor);
+    return items;
   }
 
-  /** GET /api/v1/companies/:companyId/passwords?q= — never carries secrets. */
-  async listPasswords(companyId, q) {
-    const data = await this.request(
-      `/api/v1/companies/${encodeURIComponent(companyId)}/passwords`,
-      { query: { q: q || undefined } },
-    );
-    return (data && data.items) || [];
+  /**
+   * GET /api/v1/passwords?q=&companyId= — one company, or all that the key's
+   * owner can see. No secrets. A server without this route also ignores
+   * `expectedUpdatedAt`, so there is no fallback to an older route.
+   */
+  async searchPasswords(q, companyId) {
+    let data;
+    try {
+      data = await this.request('/api/v1/passwords', { query: { q, companyId } });
+    } catch (err) {
+      if (err.status !== 404) throw err;
+      throw new ApiError(404, 'This Weavestream server is too old for the extension. Update it.');
+    }
+    if (!data || !Array.isArray(data.items)) {
+      throw new ApiError(0, 'The server returned an incomplete password list.');
+    }
+    return { items: data.items, truncated: Boolean(data.truncated) };
   }
 
   /**
    * POST .../reveal — decrypts the secret; audited server-side as
    * `password.revealed`. `reason` is required when the record has
    * requireReasonToView (server answers 400 error=ReasonRequired).
+   * `expectedUpdatedAt` is the version whose address was checked: the server
+   * answers 409 error=PasswordChanged when the entry changed since then.
    */
-  async reveal(companyId, id, reason) {
-    const body = reason ? { reason } : {};
+  async reveal(companyId, id, { reason, expectedUpdatedAt } = {}) {
+    const body = { reason: reason || undefined, expectedUpdatedAt };
     return this.request(
       `/api/v1/companies/${encodeURIComponent(companyId)}/passwords/${encodeURIComponent(id)}/reveal`,
       { method: 'POST', body },
@@ -170,83 +183,4 @@ export class WeaveApi {
       { method: 'POST', body: {} },
     );
   }
-}
-
-/**
- * Hostname matching, Keeper-style:
- *  - normalize (lowercase, strip leading "www.")
- *  - exact match, or the record host is a subdomain of the page host
- *    (app.github.com matches github.com), or vice versa on shared suffix.
- */
-export function normalizeHost(host) {
-  return String(host || '').trim().toLowerCase().replace(/^www\./, '');
-}
-
-/**
- * Common two-label public suffixes we must never treat as a registrable domain
- * when matching subdomains (prevents `co.uk` from matching every `.co.uk` site).
- */
-const MULTI_PART_PUBLIC_SUFFIXES = new Set([
-  'co.uk', 'org.uk', 'gov.uk', 'ac.uk', 'me.uk', 'net.uk',
-  'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au',
-  'co.nz', 'net.nz', 'org.nz',
-  'co.jp', 'or.jp', 'ne.jp', 'ac.jp', 'go.jp',
-  'com.br', 'net.br', 'org.br',
-  'co.in', 'net.in', 'org.in',
-  'co.za', 'org.za',
-  'com.mx', 'com.cn', 'com.tw', 'com.sg', 'com.hk',
-]);
-
-function isSafeSubdomainBase(host) {
-  const labels = host.split('.').filter(Boolean);
-  if (labels.length < 2) return false;
-  if (labels.length === 2 && MULTI_PART_PUBLIC_SUFFIXES.has(host)) return false;
-  return true;
-}
-
-/**
- * Parse a record URL or bare hostname into `{ host, protocol }`.
- */
-function parseTarget(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return { host: '', protocol: '' };
-  if (/^https?:\/\//i.test(s)) {
-    try {
-      const u = new URL(s);
-      return { host: normalizeHost(u.hostname), protocol: u.protocol.toLowerCase() };
-    } catch {
-      return { host: '', protocol: '' };
-    }
-  }
-  return {
-    host: normalizeHost(s.split('/')[0].split('?')[0].split('#')[0]),
-    protocol: '',
-  };
-}
-
-/**
- * Hostname + scheme matching:
- *  - normalize (lowercase, strip leading "www.")
- *  - refuse protocol downgrade (`https://` record never auto-matches `http://` page,
- *    except on loopback dev hosts)
- *  - exact match, or (when `subdomains` is true) the page host is a subdomain of
- *    a safe multi-label record host (e.g. `login.example.com` matches `example.com`).
- *    Never leaks a subdomain-scoped credential up to a parent domain.
- */
-export function hostMatches(recordUrl, pageHostOrUrl, { subdomains = true, pageProtocol } = {}) {
-  if (!recordUrl) return false;
-  const rec = parseTarget(recordUrl);
-  const page = parseTarget(pageHostOrUrl);
-  const proto = String(pageProtocol || page.protocol || '').toLowerCase();
-  if (!rec.host || !page.host) return false;
-
-  // Prevent HTTPS -> HTTP downgrade autofill on non-loopback hosts.
-  if (rec.protocol === 'https:' && proto === 'http:' && !isLoopbackHost(page.host)) {
-    return false;
-  }
-
-  if (rec.host === page.host) return true;
-  if (!subdomains) return false;
-  if (!isSafeSubdomainBase(rec.host)) return false;
-  return page.host.endsWith('.' + rec.host);
 }

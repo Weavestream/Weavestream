@@ -19,20 +19,22 @@ import {
   createPasswordFolderSchema,
   createPasswordSchema,
   passwordFilterSchema,
+  passwordSearchSchema,
   restorePasswordVersionSchema,
   revealPasswordSchema,
   updatePasswordFolderSchema,
   updatePasswordSchema,
   type CreatePasswordFolderInput,
   type CreatePasswordInput,
+  type PasswordSearchInput,
   type RestorePasswordVersionInput,
   type RevealPasswordInput,
   type UpdatePasswordFolderInput,
   type UpdatePasswordInput,
 } from '@weavestream/shared';
 import { CurrentUser, type AuthedUser } from '../common/current-user.decorator.js';
-import { ZodBody } from '../common/zod-validation.pipe.js';
-import { RequirePermission } from '../rbac/require-permission.decorator.js';
+import { ZodBody, ZodParam } from '../common/zod-validation.pipe.js';
+import { AuthedOnly, RequirePermission } from '../rbac/require-permission.decorator.js';
 import { PasswordsService } from './passwords.service.js';
 import { requestMetaOf as meta } from '../common/request-meta.js';
 import { VaultReveal } from '../auth/vault-reveal.decorator.js';
@@ -218,6 +220,25 @@ export class PasswordsController {
     @Req() req: Request,
   ) {
     return this.passwords.restoreVersion(actor, companyId, id, version, meta(req), dto.fields);
+  }
+}
+
+/**
+ * Search across companies, for the browser extension. `@AuthedOnly()` like
+ * `/search`: there is no single company to check, so `searchAll` filters on
+ * the companies and entries that the actor can read. It returns no secret.
+ */
+@Controller({ path: 'passwords', version: '1' })
+export class PasswordSearchController {
+  constructor(private readonly passwords: PasswordsService) {}
+
+  @Get()
+  @AuthedOnly()
+  async search(
+    @CurrentUser() actor: AuthedUser,
+    @Query(new ZodParam(passwordSearchSchema)) query: PasswordSearchInput,
+  ) {
+    return this.passwords.search(actor, query);
   }
 }
 

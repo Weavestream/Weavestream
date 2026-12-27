@@ -12,12 +12,13 @@ import type {
   CreatePasswordFolderInput,
   PasswordFilterInput,
   PasswordRestoreField,
+  PasswordSearchInput,
   RevealPasswordInput,
   TotpConfigInput,
   UpdatePasswordFolderInput,
   UpdatePasswordInput,
 } from '@weavestream/shared';
-import { PASSWORD_RESTORE_FIELDS } from '@weavestream/shared';
+import { PASSWORD_RESTORE_FIELDS, PASSWORD_SEARCH_LIMIT } from '@weavestream/shared';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createGuardrails, generate as generateTotp, type HashAlgorithm } from 'otplib';
 import { computeHibpRangeHash } from './hibp-range-hash.js';
@@ -32,12 +33,19 @@ import {
 import { isProgrammatic, type AuthedUser } from '../common/current-user.decorator.js';
 import { EnvService } from '../config/env.service.js';
 import { QueuesService } from '../queues/queues.service.js';
+import { allowedCompanyIds } from '../rbac/permission.service.js';
 import { StarsService } from '../stars/stars.service.js';
 import { computePasswordStrength } from './password-strength.js';
 import {
   canReadPassword,
   passwordReadWhereFor,
 } from './password-access-policy.js';
+
+/** The plain-text columns that a password search looks in. */
+function textMatch(q: string): Prisma.PasswordWhereInput[] {
+  const contains = { contains: q, mode: 'insensitive' } as const;
+  return [{ name: contains }, { username: contains }, { url: contains }];
+}
 
 export interface AuditMeta {
   ip: string;
@@ -206,11 +214,7 @@ export class PasswordsService {
     if (filters.assetId) where.assetId = filters.assetId;
     if (filters.tag) where.tags = { has: filters.tag };
     if (filters.q) {
-      searchOr.push(
-        { name: { contains: filters.q, mode: 'insensitive' } },
-        { username: { contains: filters.q, mode: 'insensitive' } },
-        { url: { contains: filters.q, mode: 'insensitive' } },
-      );
+      searchOr.push(...textMatch(filters.q));
     }
     if (filters.stale) {
       // Stale = either rotation reminder has elapsed since lastRotatedAt
@@ -230,6 +234,43 @@ export class PasswordsService {
       select: this.listSelect,
     });
     return rows.map((row) => this.toSummary(row, actor));
+  }
+
+  /**
+   * Text search across every active company that the actor can see, or in one
+   * of them. A company the actor cannot see gives no rows. Metadata
+   * only, under the same two rules as `list`: company access, then the
+   * password access rule for each entry. `truncated` says that more entries
+   * match than one response carries.
+   */
+  async search(
+    actor: AuthedUser,
+    { q, companyId }: PasswordSearchInput,
+  ): Promise<{
+    items: (SerializedPasswordSummary & { companyName: string })[];
+    truncated: boolean;
+  }> {
+    const allowed = await allowedCompanyIds(this.prisma, actor);
+    let companyIds = allowed && [...allowed];
+    if (companyId) companyIds = !allowed || allowed.has(companyId) ? [companyId] : [];
+    if (companyIds?.length === 0) return { items: [], truncated: false };
+    const rows = await this.prisma.password.findMany({
+      where: {
+        ...(companyIds ? { companyId: { in: companyIds } } : {}),
+        company: { archivedAt: null },
+        archivedAt: null,
+        AND: [q ? { OR: textMatch(q) } : {}, passwordReadWhereFor(actor)],
+      },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      take: PASSWORD_SEARCH_LIMIT + 1,
+      select: { ...this.listSelect, company: { select: { name: true } } },
+    });
+    return {
+      items: rows
+        .slice(0, PASSWORD_SEARCH_LIMIT)
+        .map((row) => ({ ...this.toSummary(row, actor), companyName: row.company.name })),
+      truncated: rows.length > PASSWORD_SEARCH_LIMIT,
+    };
   }
 
   async getDetail(
@@ -842,6 +883,15 @@ export class PasswordsService {
     meta: AuditMeta,
   ): Promise<PasswordRevealPayload> {
     const row = await this.loadForReveal(actor, companyId, id);
+    if (
+      input.expectedUpdatedAt &&
+      row.updatedAt.getTime() !== new Date(input.expectedUpdatedAt).getTime()
+    ) {
+      throw new ConflictException({
+        error: 'PasswordChanged',
+        message: 'This entry changed. Reload it and try again.',
+      });
+    }
     if (row.requireReasonToView && !input.reason) {
       throw new BadRequestException({
         error: 'ReasonRequired',

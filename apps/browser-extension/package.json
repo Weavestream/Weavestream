@@ -1,0 +1,15 @@
+{
+  "name": "@weavestream/browser-extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chrome extension that fills logins from the Weavestream Password Vault.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "eslint": "^9.14.0"
+  }
+}

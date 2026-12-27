@@ -13,6 +13,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+
+- **Weavestream Autofill, a Chrome extension for the Password Vault.** It fills logins on websites from a button in the login field, the right-click menu, or a toolbar search, and it copies TOTP codes. It uses an API key that you create for it, and it asks before it fills when several clients' entries match, the page uses plain `http`, or the address is private. A new read-only API route, `GET /api/v1/passwords`, searches the vault entries of every company that the caller can see, without secrets. See [Browser Extension](../features/browser-extension.md). Thanks to [@onlinegill](https://github.com/onlinegill) for the contribution. ([#187](https://github.com/Weavestream/Weavestream/pull/187))
+
 ## [1.20.0] - 2026-12-27
 
 ### Added

@@ -3,8 +3,6 @@
  * Talks to the background service worker only; never touches the API directly.
  */
 
-import { hostMatches } from '../lib/api.js';
-
 const $ = (sel) => document.querySelector(sel);
 
 const searchEl = $('#search');
@@ -14,19 +12,21 @@ const bannerEl = $('#setupBanner');
 const companyLineEl = $('#companyLine');
 const rowTemplate = $('#rowTemplate');
 
-let debounce = 0;
-let matchSubdomains = true;
+const MAX_ROWS = 100;
 
-function send(msg) {
-  return new Promise((resolve) => {
-    chrome.runtime.sendMessage(msg, (response) => {
-      if (chrome.runtime.lastError) {
-        resolve({ ok: false, error: chrome.runtime.lastError.message || 'Extension error.' });
-        return;
-      }
-      resolve(response);
-    });
-  });
+let debounce = 0;
+/** Number of the newest search. An older answer that arrives late is dropped. */
+let latestSearch = 0;
+let allCompanies = false;
+/** The tab that was in front when the popup opened. Fill never goes elsewhere. */
+let activeTab = null;
+
+async function send(msg) {
+  try {
+    return (await chrome.runtime.sendMessage(msg)) || { ok: false, error: 'Extension error.' };
+  } catch {
+    return { ok: false, error: 'Extension error. Close and open this window.' };
+  }
 }
 
 async function copyText(text) {
@@ -53,19 +53,50 @@ function toast(text) {
   setTimeout(() => el.remove(), 2200);
 }
 
-async function revealForRow(item) {
-  let res = await send({ type: 'reveal', companyId: item.companyId, id: item.id });
-  if (res && res.ok) return res;
-  if (res && res.code === 'ReasonRequired') {
-    const reason = window.prompt('This credential requires a reason to view. Why?');
-    if (!reason) return null;
-    res = await send({ type: 'reveal', companyId: item.companyId, id: item.id, reason });
+/** Send a request that can need a reason; ask for one only when it does. */
+async function sendWithReason(msg) {
+  const res = await send(msg);
+  if (res.ok || res.code !== 'ReasonRequired') return res;
+  const reason = window.prompt('This credential requires a reason to view. Why?');
+  if (!reason || !reason.trim()) return { ok: false, error: 'No reason given.' };
+  return send({ ...msg, reason });
+}
+
+/** Disable a button while its action runs, also when the action fails. */
+function onClick(btn, action) {
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      await action();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+async function fill(item) {
+  const msg = {
+    type: 'fillTab',
+    tabId: activeTab?.id,
+    companyId: item.companyId,
+    id: item.id,
+    url: item.url,
+    updatedAt: item.updatedAt,
+    username: item.username,
+  };
+  let res = await sendWithReason(msg);
+  if (res.ok && res.needsConfirm) {
+    const saved = item.url ? `is saved for ${item.url}` : 'has no saved address';
+    const question = `"${item.name}" ${saved}. This page is ${res.site}. Fill it here anyway?`;
+    if (!window.confirm(question)) return;
+    // Consent counts only for the document that the user was asked about.
+    res = await sendWithReason({ ...msg, confirmedDocumentId: res.documentId });
   }
-  if (!res || !res.ok) {
-    toast(res && res.error ? res.error : 'Reveal failed.');
-    return null;
-  }
-  return res;
+  if (!res.ok) toast(res.error || 'Could not fill.');
+  // The rows are out of date, so load them again.
+  if (res.code === 'PasswordChanged') return runSearch();
+  if (!res.ok) return;
+  toast(res.needsConfirm ? 'The page changed. Try again.' : 'Filled into active tab.');
 }
 
 function renderRow(item) {
@@ -81,29 +112,7 @@ function renderRow(item) {
   const totpBtn = node.querySelector('.totp');
   if (!item.hasTotp) totpBtn.classList.add('hidden');
 
-  node.querySelector('.fill').addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    if (item.url) {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      const tabUrl = tab && tab.url ? tab.url : '';
-      if (tabUrl && !hostMatches(item.url, tabUrl, { subdomains: matchSubdomains })) {
-        const ok = window.confirm(
-          `This credential is saved for ${item.url}, which does not match the current tab (${tabUrl}). Fill anyway?`,
-        );
-        if (!ok) return;
-      }
-    }
-    btn.disabled = true;
-    const res = await revealForRow(item);
-    btn.disabled = false;
-    if (!res) return;
-    const fillRes = await send({ type: 'fillTab', username: item.username || '', password: res.password });
-    toast(
-      fillRes && fillRes.ok
-        ? 'Filled into active tab.'
-        : (fillRes && fillRes.error) || 'Could not fill — open a page with a login form.',
-    );
-  });
+  onClick(node.querySelector('.fill'), () => fill(item));
 
   node.querySelector('.copyUser').addEventListener('click', async () => {
     if (!item.username) return toast('No username on this entry.');
@@ -111,53 +120,61 @@ function renderRow(item) {
     toast('Username copied.');
   });
 
-  showPassBtn.addEventListener('click', async () => {
+  onClick(showPassBtn, async () => {
     if (!revealedEl.classList.contains('hidden')) {
       revealedEl.classList.add('hidden');
       revealedEl.textContent = '';
       showPassBtn.textContent = 'Pass';
       return;
     }
-    showPassBtn.disabled = true;
-    const res = await revealForRow(item);
-    showPassBtn.disabled = false;
-    if (!res) return;
+    const res = await sendWithReason({ type: 'reveal', companyId: item.companyId, id: item.id });
+    if (!res.ok) return toast(res.error || 'Reveal failed.');
     revealedEl.textContent = res.password;
     revealedEl.classList.remove('hidden');
     showPassBtn.textContent = 'Hide';
-    await copyText(res.password);
-    toast('Password copied.');
+    toast((await copyText(res.password)) ? 'Password copied.' : 'Could not copy the password.');
   });
 
-  totpBtn.addEventListener('click', async () => {
-    totpBtn.disabled = true;
+  onClick(totpBtn, async () => {
     const res = await send({ type: 'totp', companyId: item.companyId, id: item.id });
-    totpBtn.disabled = false;
-    if (!res || !res.ok) return toast(res && res.error ? res.error : 'TOTP failed.');
-    await copyText(res.code);
-    toast(`TOTP ${res.code} copied.`);
+    if (!res.ok) return toast(res.error || 'TOTP failed.');
+    toast((await copyText(res.code)) ? `TOTP ${res.code} copied.` : `TOTP ${res.code}`);
   });
 
   resultsEl.appendChild(node);
 }
 
+function showNote(text) {
+  emptyEl.textContent = text;
+  emptyEl.classList.toggle('hidden', !text);
+}
+
 async function runSearch() {
+  const search = ++latestSearch;
   const q = searchEl.value.trim();
-  resultsEl.innerHTML = '';
-  emptyEl.classList.add('hidden');
-  const res = await send({ type: 'search', q });
-  if (!res || !res.ok) {
-    emptyEl.textContent = res && res.error ? res.error : 'Search failed.';
-    emptyEl.classList.remove('hidden');
-    return;
+  // Without a search text, "all companies" would load every entry of every
+  // company. Show the entries for the open page instead.
+  const siteOnly = !q && allCompanies;
+  if (siteOnly && !/^https?:/i.test(activeTab?.url || '')) {
+    resultsEl.replaceChildren();
+    return showNote('Type to search all companies.');
   }
-  const items = res.items || [];
-  if (!items.length) {
-    emptyEl.textContent = q ? 'No credentials found.' : 'Vault is empty for the selected scope.';
-    emptyEl.classList.remove('hidden');
-    return;
-  }
-  for (const item of items.slice(0, 100)) renderRow(item);
+  const res = await send(
+    siteOnly ? { type: 'matchForTab', url: activeTab.url } : { type: 'search', q },
+  );
+  if (search !== latestSearch) return;
+
+  resultsEl.replaceChildren();
+  if (!res.ok) return showNote(res.error || 'Search failed.');
+  const items = (siteOnly ? res.matches : res.items) || [];
+  for (const item of items.slice(0, MAX_ROWS)) renderRow(item);
+
+  const notes = [];
+  if (!items.length && siteOnly) notes.push('No entry matches this page.');
+  else if (!items.length) notes.push(q ? 'No credentials found.' : 'This company has no passwords.');
+  if (res.truncated || items.length > MAX_ROWS) notes.push('More entries match. Type more to narrow.');
+  if (siteOnly) notes.push('Type to search all companies.');
+  showNote(notes.join(' '));
 }
 
 searchEl.addEventListener('input', () => {
@@ -170,15 +187,16 @@ $('#setupBtn').addEventListener('click', () => chrome.runtime.openOptionsPage())
 
 (async () => {
   const state = await send({ type: 'getState' });
-  if (!state || !state.configured) {
+  if (!state.ok || !state.configured) {
     bannerEl.classList.remove('hidden');
     searchEl.disabled = true;
     return;
   }
-  if (typeof state.matchSubdomains === 'boolean') matchSubdomains = state.matchSubdomains;
-  companyLineEl.textContent = state.companyName
-    ? `Company: ${state.companyName}`
-    : 'Searching all visible companies';
+  allCompanies = !state.companyId;
+  companyLineEl.textContent = allCompanies
+    ? 'Searching all visible companies'
+    : `Company: ${state.companyName || 'Selected company'}`;
+  [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
   searchEl.focus();
-  runSearch();
+  void runSearch();
 })();

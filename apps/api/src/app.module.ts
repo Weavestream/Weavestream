@@ -46,6 +46,7 @@ import {
 import { PasswordsModule } from './passwords/passwords.module.js';
 import {
   PasswordFoldersController,
+  PasswordSearchController,
   PasswordsController,
 } from './passwords/passwords.controller.js';
 import { ExpirationsModule } from './expirations/expirations.module.js';
@@ -187,6 +188,7 @@ import { httpSerializers } from './common/http-log-serializers.js';
     AuditController,
     DomainsController,
     DomainsAlertsController,
+    PasswordSearchController,
     PasswordsController,
     PasswordFoldersController,
     AlertsController,
