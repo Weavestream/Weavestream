@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
-    "knip": "^6.43.0",
+    "knip": "^6.58.0",
     "prettier": "^3.10.1",
     "typescript": "^5.9.0"
   }
