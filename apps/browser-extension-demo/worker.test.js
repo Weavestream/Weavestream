@@ -29,8 +29,28 @@ const find = async (api, q) => (await api.searchPasswords(q)).items[0];
 test('the demo answers every call that the extension can make', () => {
   // A new method here means that worker.js needs the same call first.
   assert.deepEqual(Object.getOwnPropertyNames(WeavestreamApi.prototype).sort(), [
-    'configured', 'constructor', 'listCompanies', 'request', 'reveal', 'searchPasswords', 'totp',
+    'configured', 'constructor', 'createPassword', 'listCompanies', 'request', 'reveal',
+    'searchPasswords', 'totp', 'updatePassword',
   ]);
+});
+
+test('capture saves a new login and updates a changed password', async () => {
+  const api = client();
+  const created = await api.createPassword(companies[0].id, {
+    name: 'Captured',
+    username: 'cap.user',
+    url: 'https://captured.example',
+    password: 'first',
+  });
+  assert.equal(created.name, 'Captured');
+  assert.equal(created.username, 'cap.user');
+  const updated = await api.updatePassword(companies[0].id, created.id, { password: 'second' });
+  assert.equal(updated.id, created.id);
+  const revealed = await api.reveal(companies[0].id, created.id, {
+    expectedUpdatedAt: updated.updatedAt,
+  });
+  assert.equal(revealed.password, 'second');
+  await assert.rejects(api.createPassword(companies[0].id, { name: 'x' }), { status: 400 });
 });
 
 test('only the demo key connects', async () => {

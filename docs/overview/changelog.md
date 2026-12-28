@@ -15,6 +15,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Added
 
+- **Browser extension: save and update logins after a sign-in.** After a login form is submitted, the extension offers to save the credential when no entry matches the site, or to update the stored password when a unique exact match changed. "Not now" silences the site for the session; a new settings switch turns the behaviour off.
 - **A demo for the browser extension.** `apps/browser-extension-demo` is a small site with fake companies and logins, for people who want to try Weavestream Autofill before they set up a server. It runs on Cloudflare and has no connection to a real Weavestream server.
 
 ### Fixed

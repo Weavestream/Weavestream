@@ -183,4 +183,27 @@ export class WeavestreamApi {
       { method: 'POST', body: {} },
     );
   }
+
+  /**
+   * POST /api/v1/companies/:companyId/passwords — a new credential. Needs a
+   * key minted with write access; without it the server answers 403.
+   */
+  async createPassword(companyId, { name, username, url, password }) {
+    return this.request(`/api/v1/companies/${encodeURIComponent(companyId)}/passwords`, {
+      method: 'POST',
+      body: { name, username: username || undefined, url: url || undefined, password },
+    });
+  }
+
+  /**
+   * PATCH .../passwords/:id — change the stored password. The update route
+   * carries no version check of its own, so the caller compares what it is
+   * about to overwrite first (see `captureCandidate` in the worker).
+   */
+  async updatePassword(companyId, id, { password }) {
+    return this.request(
+      `/api/v1/companies/${encodeURIComponent(companyId)}/passwords/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: { password } },
+    );
+  }
 }

@@ -24,6 +24,7 @@ const companyEl = $('#company');
 const companyListEl = $('#companyList');
 const showButtonEl = $('#showButton');
 const matchSubdomainsEl = $('#matchSubdomains');
+const captureLoginsEl = $('#captureLogins');
 const themeEl = $('#theme');
 const accentEl = $('#accent');
 const saveBtn = $('#saveBtn');
@@ -85,6 +86,7 @@ async function readSaved() {
     companyName: s.companyName || '',
     showButton: s.showButton !== false,
     matchSubdomains: s.matchSubdomains === true,
+    captureLogins: s.captureLogins !== false,
     theme: s.theme || 'system',
     accent: s.accent || 'lime',
   };
@@ -259,6 +261,7 @@ function showPrefs() {
   companyEl.value = scope.name;
   showButtonEl.checked = saved.showButton;
   matchSubdomainsEl.checked = saved.matchSubdomains;
+  captureLoginsEl.checked = saved.captureLogins;
   themeEl.value = saved.theme;
   accentEl.value = saved.accent;
   prefsChanged();
@@ -269,6 +272,7 @@ const formPrefs = () => ({
   companyName: scope.id ? scope.name : '',
   showButton: showButtonEl.checked,
   matchSubdomains: matchSubdomainsEl.checked,
+  captureLogins: captureLoginsEl.checked,
   theme: themeEl.value,
   accent: accentEl.value,
 });

@@ -24,6 +24,7 @@
 
   /** null until the first login field is found and the worker is asked. */
   let showButton = null;
+  let captureLogins = null;
   /** 'system', 'light' or 'dark', from the settings page. */
   let theme = 'system';
 
@@ -226,9 +227,24 @@
       border-radius: 5px; color: var(--muted); cursor: pointer;
     }
     .close:hover { background: var(--panel-2); }
+    .capture {
+      bottom: 16px; right: 16px; display: flex; align-items: center; gap: 8px;
+      width: max-content; max-width: min(360px, calc(100vw - 32px)); padding: 9px 10px 9px 12px;
+    }
+    .capture .go {
+      all: unset; flex-shrink: 0; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+      background: var(--accent); color: #00100a; font-weight: 600;
+    }
+    .capture .go:disabled { cursor: default; background: var(--panel-2); color: var(--muted); }
+    .capture .later {
+      all: unset; flex-shrink: 0; padding: 4px 8px; border-radius: 6px;
+      color: var(--muted); cursor: pointer;
+    }
+    .capture .later:hover { background: var(--panel-2); color: var(--text); }
   `;
 
   const MESSAGE_MS = 8000;
+  const CAPTURE_MS = 12000;
 
   let shadowHost = null;
   let shadowRoot = null;
@@ -329,6 +345,7 @@
       if (showButton === null) {
         showButton = Boolean(res.ok && res.showButton);
         theme = res.theme || theme;
+        captureLogins = res.ok ? res.captureLogins !== false : true;
       }
       return scan();
     }
@@ -542,6 +559,113 @@
     messageTimer = setTimeout(removeMessage, MESSAGE_MS);
   }
 
+  // ---- capture: offer to save or update after a sign-in ----
+
+  const DISMISS_PREFIX = 'ws-capture-dismiss-';
+  function dismissedForHost() {
+    try {
+      return sessionStorage.getItem(DISMISS_PREFIX + location.hostname) === '1';
+    } catch {
+      // Private windows refuse sessionStorage; the prompt simply stays.
+      return false;
+    }
+  }
+  function dismissForHost() {
+    try {
+      sessionStorage.setItem(DISMISS_PREFIX + location.hostname, '1');
+    } catch {
+      // Nothing to remember without sessionStorage.
+    }
+  }
+
+  let captureTimer = 0;
+  function removeCapturePrompt() {
+    clearTimeout(captureTimer);
+    const el = shadowRoot?.querySelector('.capture');
+    if (el) paintObserver.unobserve(el);
+    el?.remove();
+  }
+
+  function showCapturePrompt(action, entry, username, password) {
+    removeCapturePrompt();
+    const el = control('div', 'capture');
+    el.setAttribute('role', 'status');
+    const body = document.createElement('div');
+    body.className = 'lines';
+    body.textContent =
+      action === 'save'
+        ? 'Save this login to Weavestream?'
+        : `Update the stored password for ${entry.name}?`;
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'go';
+    go.textContent = action === 'save' ? 'Save' : 'Update';
+    const later = document.createElement('button');
+    later.type = 'button';
+    later.className = 'later';
+    later.textContent = 'Not now';
+    later.addEventListener('click', () => {
+      dismissForHost();
+      removeCapturePrompt();
+    });
+    go.addEventListener('click', async (e) => {
+      if (!isHonestClick(e, go)) return;
+      go.disabled = true;
+      const res = await send({
+        type: 'captureCommit',
+        action,
+        username,
+        password,
+        companyId: entry ? entry.companyId : undefined,
+        id: entry ? entry.id : undefined,
+        updatedAt: entry ? entry.updatedAt : undefined,
+      });
+      removeCapturePrompt();
+      flashMessage(
+        res && res.ok
+          ? action === 'save'
+            ? 'Saved to Weavestream.'
+            : 'Password updated.'
+          : (res && res.error) || 'Could not save. Try again.',
+      );
+    });
+    el.append(body, go, later);
+    ensureShadowRoot().appendChild(el);
+    paintObserver.observe(el);
+    captureTimer = setTimeout(removeCapturePrompt, CAPTURE_MS);
+  }
+
+  let captureBusy = false;
+  document.addEventListener(
+    'submit',
+    (e) => {
+      if (!e.isTrusted || captureBusy || captureLogins === false || dismissedForHost()) return;
+      const form = e.target;
+      if (!(form instanceof HTMLFormElement)) return;
+      const pw = Array.from(form.querySelectorAll('input[type="password"]')).find(
+        (el) => isVisible(el) && isLoginPassword(el) && el.value !== '',
+      );
+      if (!pw) return;
+      const user = findUsernameInput(pw);
+      captureBusy = true;
+      void (async () => {
+        try {
+          const res = await send({
+            type: 'captureCandidate',
+            username: user ? user.value : '',
+            password: pw.value,
+          });
+          if (res && res.ok && (res.action === 'save' || res.action === 'update')) {
+            showCapturePrompt(res.action, res.entry, user ? user.value : '', pw.value);
+          }
+        } finally {
+          captureBusy = false;
+        }
+      })();
+    },
+    true,
+  );
+
   // ---- messages from the worker ----
 
   /** The field that the user right-clicked last. */
@@ -578,6 +702,7 @@
       else flashMessage('Right-click a username or password field.');
     } else if (msg.type === 'uiChanged') {
       ({ showButton, theme } = msg);
+      if (msg.captureLogins !== undefined) captureLogins = msg.captureLogins;
       applyTheme();
       void scan();
     }

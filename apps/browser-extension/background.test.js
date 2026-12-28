@@ -215,7 +215,7 @@ test('open pages hear about the button and the theme, and nothing else', async (
   assert.equal(state.sent.length, 0);
   await listeners.changed({ theme: {} }, 'local');
   assert.deepEqual(state.sent.map((m) => m.msg), [
-    { type: 'uiChanged', showButton: true, theme: 'dark' },
+    { type: 'uiChanged', showButton: true, theme: 'dark', captureLogins: true },
   ]);
 });
 

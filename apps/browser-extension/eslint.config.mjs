@@ -6,7 +6,8 @@ const shared = globals([
   'chrome', 'crypto', 'indexedDB', 'btoa', 'atob', 'TextEncoder', 'TextDecoder', 'fetch', 'URL', 'AbortSignal', 'setTimeout', 'clearTimeout', 'console',
 ]);
 const dom = globals([
-  'document', 'window', 'navigator', 'Node', 'Event', 'KeyboardEvent', 'HTMLInputElement',
+  'document', 'window', 'navigator', 'Node', 'Event', 'KeyboardEvent', 'HTMLInputElement', 'HTMLFormElement',
+  'sessionStorage', 'location',
   'IntersectionObserver', 'MutationObserver', 'requestAnimationFrame', 'Response', 'CSSStyleSheet',
 ]);
 

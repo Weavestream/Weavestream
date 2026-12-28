@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * Answers the 4 API calls of the Weavestream Autofill extension with fixed,
- * fake data. It stores nothing, logs nothing, and calls no other server.
+ * Answers the 6 API calls of the Weavestream Autofill extension with fake
+ * data. Saves and updates mutate the in-memory demo entries for the life of
+ * the isolate; nothing is logged and no other server is called.
  * `worker.test.js` runs the API client of the extension against it.
  */
 import { DEMO_KEY, companies, entries, isPortal } from './public/data.js';
@@ -83,6 +84,40 @@ async function handle(request) {
   }
   if (request.method === 'GET' && url.pathname === '/api/v1/passwords') {
     return json(200, { items: search(url.searchParams, url.origin), truncated: false });
+  }
+
+  // Capture: a new credential, kept for the life of this isolate only.
+  if (request.method === 'POST' && /^\/api\/v1\/companies\/[^/]+\/passwords$/.test(url.pathname)) {
+    const company = companies.find((c) => c.id === url.pathname.split('/')[4]);
+    const body = await readBody(request);
+    if (!company) return problem(404, 'The demo does not have this.');
+    if (!body || typeof body.password !== 'string' || !body.password) {
+      return problem(400, 'The request is not valid.');
+    }
+    const entry = {
+      id: crypto.randomUUID(),
+      company,
+      name: String(body.name || company.name),
+      username: body.username ?? null,
+      url: body.url ?? null,
+      password: body.password,
+    };
+    entries.push(entry);
+    return json(201, summary(entry, url.origin));
+  }
+
+  // Capture: a changed password on an existing entry.
+  const [, updCompanyId, updId] =
+    url.pathname.match(/^\/api\/v1\/companies\/([^/]+)\/passwords\/([^/]+)$/) ?? [];
+  if (request.method === 'PATCH' && updId) {
+    const entry = entries.find((e) => e.id === updId && e.company.id === updCompanyId);
+    const body = await readBody(request);
+    if (!entry) return problem(404, 'The demo does not have this.');
+    if (!body || typeof body.password !== 'string' || !body.password) {
+      return problem(400, 'The request is not valid.');
+    }
+    entry.password = body.password;
+    return json(200, summary(entry, url.origin));
   }
 
   const [, companyId, id, action] =

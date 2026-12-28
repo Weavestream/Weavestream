@@ -63,6 +63,29 @@ If a page asks for only the username first, the extension fills the username and
 
 `www.example.com` and `example.com` count as the same site. The scheme and port must match too: an entry for `https://` never fills an `http://` page, and an entry for port 8443 does not match port 443.
 
+## Save and update after sign-in
+
+After you submit a login form, the extension can offer to keep the vault in
+step with what you just typed:
+
+- **Save** — when no entry matches the site, it asks "Save this login to
+  Weavestream?" and creates one in the selected company, named after the host,
+  with the username and address you submitted.
+- **Update** — when exactly one entry matches the site and its stored password
+  differs from the one you submitted, it asks to update that entry. The entry
+  is revealed and compared first, so a form that submits the same password
+  again stays quiet.
+- Several matches, a subdomain match, or an incomplete list never prompt: the
+  extension does not guess which entry you meant.
+- **Not now** silences the site for the rest of the tab's session.
+
+Saving needs an API key minted with write access; without it the server
+answers 403 and the prompt says so. The update route carries no version check
+of its own, so an update overwrites whatever the stored password was at that
+moment — the comparison above happens immediately before the write. Turn the
+whole behaviour off with **Ask to save or update logins after a sign-in** in
+the settings page.
+
 ## Appearance
 
 The extension follows the light or dark theme of your computer. Under **Appearance** in the extension settings, you can select a fixed theme and one of the 5 Weavestream accent colors. These settings are separate from those of your Weavestream account.
