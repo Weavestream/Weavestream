@@ -1,6 +1,6 @@
 {
   "version": "4.6.0",
-  "created": "2026-12-02T15:54:00Z",
+  "created": "2026-12-27T17:03:26Z",
   "files": [
     {
       "path": ".nojekyll"
@@ -328,6 +328,12 @@
       "path": "features/audit/index.html"
     },
     {
+      "path": "features/browser-extension.md"
+    },
+    {
+      "path": "features/browser-extension/index.html"
+    },
+    {
       "path": "features/client-portal.md"
     },
     {
@@ -382,6 +388,12 @@
     },
     {
       "path": "features/passwords/index.html"
+    },
+    {
+      "path": "features/racks.md"
+    },
+    {
+      "path": "features/racks/index.html"
     },
     {
       "path": "features/search.md"

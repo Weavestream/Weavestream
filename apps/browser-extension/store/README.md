@@ -77,9 +77,9 @@ Source code (AGPL-3.0): https://github.com/Weavestream/Weavestream
 | Category | Tools |
 | Language | English |
 | Store icon | `icon-128.png` |
-| Screenshots | `screenshot-1.png` to `screenshot-5.png`, in this order |
-| Small promo tile | `promo-440x280.png` |
-| Marquee promo tile | `promo-1400x560.png` |
+| Screenshots | [v2](./v2/) — `screenshot-1.png` to `screenshot-5.png`, in this order |
+| Small promo tile | [v2/promo-440x280.png](./v2/promo-440x280.png) |
+| Marquee promo tile | [v2/promo-1400x560.png](./v2/promo-1400x560.png) |
 | Homepage URL | `https://weavestream.io` |
 | Support URL | `https://github.com/Weavestream/Weavestream/issues` |
 | Official URL | `weavestream.io`, after you verify it in Google Search Console (optional) |

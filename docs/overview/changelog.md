@@ -20,6 +20,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Changed
 
 - **Columns in a layout's asset list now fit their content.** Each field column was at least 240 pixels wide, so a list with short values such as RAM or IP address needed a horizontal scrollbar. Columns now shrink to the header or the longest value, and **Name** shrinks to the longest name, up to its old width of 320 pixels. Values wider than 360 pixels are cut off with an ellipsis; the asset page shows them in full. Thanks to [@DragonRandMCG](https://github.com/DragonRandMCG) for the contribution. ([#202](https://github.com/Weavestream/Weavestream/pull/202))
+- **Weavestream Autofill** has new Chrome Web Store artwork and five screenshots showing how to choose a login, search by company, copy a one-time code, and review a different website before filling.
 
 ### Fixed
 
