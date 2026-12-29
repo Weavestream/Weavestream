@@ -27,6 +27,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Fixed
 
 - **Browser extension:** a change to another server no longer shows "Could not save the connection" after it was saved, and **Remove connection** now shows the empty form after it deletes the key.
+- **An integration page says when it could not load its driver.** When the list of integration drivers could not be read, the page showed the tabs as if the integration had no driver, which hid driver features without a word. It now shows an error and asks you to reload.
 
 ## [1.21.0] - 2026-12-27
 

@@ -16,7 +16,7 @@ import {
 } from '../../../../../lib/server-api/core';
 import { hasCapability } from '../../../../../lib/roles';
 import { PageBody, PageHeader } from '../../../../../components/shell/page-header';
-import { Panel } from '../../../../../components/ui';
+import { ErrorBanner, Panel } from '../../../../../components/ui';
 import { IntegrationTabs } from './integration-tabs';
 import { SecurityIntegrationTabs } from './cloudflare/security-integration-tabs';
 import { SyncHoldsBanner } from './sync-holds-banner';
@@ -52,7 +52,29 @@ export default async function IntegrationDetailPage({
   ]);
 
   const integration = throwUnlessFound(intRes, `/admin/integrations/${id}`);
-  const drivers = driversRes.data?.drivers ?? [];
+  // A failed driver lookup is "unknown", not "no driver": without the
+  // descriptor the tabs would guess the integration's kind and capabilities.
+  if (!driversRes.ok || !driversRes.data) {
+    return (
+      <>
+        <PageHeader
+          crumbs={[
+            { label: 'Admin', href: '/admin' },
+            { label: 'Integrations', href: '/admin/integrations' },
+            { label: integration.name },
+          ]}
+          title={integration.name}
+        />
+        <PageBody>
+          <ErrorBanner
+            title="This integration could not be loaded"
+            detail="Weavestream could not read the list of integration drivers. Reload the page to try again."
+          />
+        </PageBody>
+      </>
+    );
+  }
+  const drivers = driversRes.data.drivers;
   const driver = drivers.find((d) => d.key === integration.driver) ?? null;
   const kind = driver?.capabilities.kind ?? 'pull';
 
