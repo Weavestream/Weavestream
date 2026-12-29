@@ -201,6 +201,15 @@ const resourceDescriptorBaseShape = {
   defaultEnabled: z.boolean().optional(),
   dependsOnResourceKeys: z.array(driverResourceKeySchema).max(64).default([]),
   /**
+   * Resource keys that must not be enabled together with this one, because
+   * the same upstream records would be written twice (e.g. a combined
+   * "devices" resource and its per-kind split). Read symmetrically: either
+   * side naming the other is enough (see `mutuallyExclusiveResourceKeys`).
+   * Turning a resource on is refused while an exclusive sibling is on;
+   * turning one off is always allowed.
+   */
+  mutuallyExclusiveWith: z.array(driverResourceKeySchema).max(64).optional(),
+  /**
    * Guided layout matching ("Map layouts"). `sourceField` is the driver
    * field records are matched on; `layoutHints` / `fieldHints` are
    * lower-case layout and field slug/name hints used to pre-select an
@@ -225,6 +234,13 @@ const resourceDescriptorBaseShape = {
    * resource with `matchSuggestions` is already match-first.
    */
   matchFirst: z.boolean().optional(),
+  /**
+   * Resource keys this resource takes over from: when such a resource of
+   * the same integration is disabled, a record of this resource adopts the
+   * asset a matching record of it bound (same match key, MAC addresses
+   * compared normalised), instead of creating a second asset.
+   */
+  adoptsFromResourceKeys: z.array(z.string().min(1).max(128)).max(8).optional(),
   /**
    * Source fields the driver writes into layout fields (normally the name
    * and the match key). Everything else a record carries goes into its
@@ -376,6 +392,27 @@ export const driverResourceDescriptorSchema = z
   });
 
 export type DriverResourceDescriptor = z.infer<typeof driverResourceDescriptorSchema>;
+
+/**
+ * Every resource key that is mutually exclusive with `key`, read in both
+ * directions: `a` naming `b` makes `b` exclusive with `a` even when `b` does
+ * not name `a` back. Unknown keys and `key` itself are never returned.
+ */
+export function mutuallyExclusiveResourceKeys(
+  resources: ReadonlyArray<{ key: string; mutuallyExclusiveWith?: readonly string[] | undefined }>,
+  key: string,
+): string[] {
+  const exclusive = new Set<string>();
+  for (const resource of resources) {
+    if (resource.key === key) {
+      for (const other of resource.mutuallyExclusiveWith ?? []) exclusive.add(other);
+    } else if (resource.mutuallyExclusiveWith?.includes(key)) {
+      exclusive.add(resource.key);
+    }
+  }
+  exclusive.delete(key);
+  return [...exclusive];
+}
 
 // ---------------------------------------------------------------------
 // OAuth (authorization-code) drivers

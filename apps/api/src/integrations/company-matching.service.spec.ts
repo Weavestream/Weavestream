@@ -108,6 +108,12 @@ describe('IntegrationCompanyMatchingService', () => {
     expect((await setup().service.suggest(full, 'int')).suggestions.map((s) => s.companyId)).toEqual(['a', 'b']);
   });
 
+  it('suggests by name for a driver that lists orgs but reports no email domains (UniFi shape)', async () => {
+    const r = await setup({ orgs: [org('1', 'Example Ltd'), org('2', 'Nowhere Co')] }).service.suggest(admin, 'int');
+    expect(pick(r)).toEqual([['1', 'a', 'name', false]]);
+    expect(r.domainTier).toBe(false);
+  });
+
   it('leaves out organizations that are already mapped', async () => {
     expect((await setup({ mapped: ['1'] }).service.suggest(admin, 'int')).suggestions.map((s) => s.externalOrgId)).toEqual(['2']);
   });

@@ -449,6 +449,11 @@ export class IntegrationSyncRunnerService {
         .map((d) => d.key)
       : [];
     const resourceDescriptor = driver.descriptor?.resources?.find((candidate) => candidate.key === resource.resourceKey);
+    // Adoption (`adoptsFromResourceKeys`): only while those sibling resources are disabled.
+    const adoptFromResourceIds = await this.disabledSiblingResourceIds(
+      mapping.integrationId,
+      resourceDescriptor?.adoptsFromResourceKeys,
+    );
     const activeMappings = resource.fieldMappings.filter((field) => field.targetField && field.targetField.archivedAt === null);
     const integrationPriority = recordFieldDiffs
       ? withFieldOrders(
@@ -842,6 +847,7 @@ export class IntegrationSyncRunnerService {
               previousProvenance: parseProvenance(existing?.provenance),
               claimUnboundMatches: claimUnboundMatches,
               previousAdopted: existing?.adopted === true,
+              ...(adoptFromResourceIds.length > 0 ? { adoptFromResourceIds } : {}),
               matchFirstIndexes,
               ...(recordFieldDiffs ? { recordFieldDiffs: true, keptLocal: keptLocalFingerprints(existing?.fieldResolutions) } : {}),
               ...(coBindSources.length > 0 ? { coBindSources } : {}),
@@ -929,6 +935,26 @@ export class IntegrationSyncRunnerService {
             const diffs = recordFieldDiffs && outcome.targetKind === 'asset'
               ? mergeFieldDiffs(outcome.fieldDiffs ?? {}, existing?.fieldDiffs, existing?.fieldResolutions, writeNow)
               : undefined;
+            if (outcome.targetKind === 'asset' && outcome.reboundFromResource && adoptFromResourceIds.length > 0) {
+              // The adopted asset's binding under a disabled sibling resource moves
+              // to this resource (same row, so no second binding is left behind).
+              // The upsert below then updates that row. The sibling is disabled, so
+              // its own sync never sweeps this row as stale.
+              const sibling = await tx.integrationSyncRecord.findFirst({
+                where: {
+                  integrationCompanyMappingId: mapping.id,
+                  resourceId: { in: [...adoptFromResourceIds] },
+                  assetId: outcome.targetId,
+                },
+                select: { id: true },
+              });
+              if (sibling) {
+                await tx.integrationSyncRecord.update({
+                  where: { id: sibling.id },
+                  data: { resourceId: resource.id, externalId: reconstruction.externalId },
+                });
+              }
+            }
             const binding = await tx.integrationSyncRecord.upsert({
               where: {
                 integrationCompanyMappingId_resourceId_externalId: {
@@ -1443,6 +1469,23 @@ export class IntegrationSyncRunnerService {
     ) {
       throw new BadRequestException('Driver reconstruction input identity does not match its resource context.');
     }
+  }
+
+  /**
+   * Resource ids of this integration that the given keys name and that are
+   * currently DISABLED: the sources a resource may adopt from. An enabled
+   * sibling is never a source (both would fight over the same assets).
+   */
+  private async disabledSiblingResourceIds(
+    integrationId: string,
+    keys: readonly string[] | undefined,
+  ): Promise<string[]> {
+    if (!keys || keys.length === 0) return [];
+    const disabled = await this.prisma.integrationResource.findMany({
+      where: { integrationId, resourceKey: { in: [...keys] }, enabled: false },
+      select: { id: true },
+    });
+    return disabled.map((row) => row.id);
   }
 
   private async findAndMigrateBinding(

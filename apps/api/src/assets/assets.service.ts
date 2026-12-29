@@ -63,6 +63,7 @@ import {
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { INTEGRATION_WRITE_ACTOR } from '../common/integration-write-actor.js';
 import { expandMatchValueVariants } from '../integrations/match-resolver.service.js';
+import { normalizeMacAddress, pickMacAdoptionMatches } from '../integrations/mac-address.js';
 import { hasEligibleNativeBinding } from '../integrations/reconstruction/native-binding-ownership.js';
 import { differenceDisplayValue, parseFieldDiffs } from '../integrations/field-diffs.js';
 import { sourceRecordUrl } from '../integrations/drivers/source-urls.js';
@@ -148,6 +149,12 @@ export interface IntegrationAssetWriteInput {
    * of once per record. Absent: a throwaway index per call.
    */
   matchFirstIndexes?: MatchFirstIndexCache;
+  /**
+   * Adoption (runner-controlled, `adoptsFromResourceKeys`): ids of disabled
+   * sibling resources of this integration. An asset bound under one of them
+   * (same mapping, same match-key MAC) is taken over by this record.
+   */
+  adoptFromResourceIds?: readonly string[];
   /**
    * Co-binding (runner-controlled, with `claimUnboundMatch`): asset
    * external sources (driver keys) whose assets this record may share.
@@ -336,6 +343,9 @@ function identityStanding(
   return { conflict, verified, restricted: guard.unverifiedFillsBlanksOnly && joined && !verified, verifiedWith };
 }
 
+/** Most assets one record scans for legacy adoption; beyond it nothing is adopted (overflow). */
+const LEGACY_ADOPTION_CANDIDATE_LIMIT = 2000;
+
 function legacyIntegrationExternalSource(
   input: IntegrationAssetWriteInput,
 ): string | null {
@@ -399,6 +409,8 @@ export interface IntegrationAssetWriteResult {
   fieldDiffs?: Record<string, IntegrationFieldDiff>;
   /** This write adopted an operator-created asset (match-first). */
   adopted?: boolean;
+  /** This write adopted the asset a disabled sibling resource bound (`adoptFromResourceIds`). */
+  reboundFromResource?: boolean;
   /**
    * A created asset whose identity fact (`identityGuard`) equals
    * that of these existing assets: probably the same person under another
@@ -2035,6 +2047,9 @@ export class AssetsService {
     const target = resolution.target;
     const claimed = resolution.claimed === true;
     const coBound = resolution.coBound === true;
+    // Adoption: the asset is bound under a disabled sibling resource (checked
+    // by the candidate query above), so the eligibility check below is skipped.
+    const adopted = resolution.adopted === true;
     const sameIdentityCandidates = !target
       ? await this.sameIdentityAssets(input, layout, normalizedForMatch, readClient)
       : [];
@@ -2230,6 +2245,7 @@ export class AssetsService {
     // A co-bound asset keeps the identity of the integration that owns it.
     const sameIdentity =
       !target ||
+      adopted ||
       (!coBound && target.externalSource === null) ||
       (target.externalId === input.externalId &&
         (target.externalSource === (input.externalSource ?? null) ||
@@ -2277,7 +2293,7 @@ export class AssetsService {
           )
         : null;
     if (input.dryRun) {
-      if (target && !claimed && !(await this.hasEligibleAssetBinding(readClient, input, target.id))) {
+      if (target && !claimed && !adopted && !(await this.hasEligibleAssetBinding(readClient, input, target.id))) {
         return integrationAssetBlocked(input.companyId, 'ambiguous', 'The existing asset is not owned by an eligible reconstruction binding.', 'manual_ownership', target.id);
       }
       const dryRunValues = classificationValues!;
@@ -2303,6 +2319,7 @@ export class AssetsService {
         fieldChecksums,
         ...(input.recordFieldDiffs ? { fieldDiffs } : {}),
         ...(claimed ? { adopted: true } : {}),
+        ...(adopted ? { reboundFromResource: true } : {}),
         ...(sameIdentityCandidates.length > 0 ? { sameIdentityCandidates } : {}),
       };
     }
@@ -2394,7 +2411,7 @@ export class AssetsService {
     } else {
       targetId = target.id;
       const outcome = await runTransaction(async (tx) => {
-        if (!claimed && !(await this.hasEligibleAssetBinding(tx, input, target.id))) {
+        if (!claimed && !adopted && !(await this.hasEligibleAssetBinding(tx, input, target.id))) {
           return { status: 'blocked' as const };
         }
         let canonicalValues = classificationValues!;
@@ -2431,7 +2448,7 @@ export class AssetsService {
                 // resources racing for the same manual asset cannot both adopt it.
                 // A co-bind pins the owner's identity instead.
                 ...(claimed && !coBound ? { externalSource: null, externalId: null } : {}),
-                ...(coBound ? { externalSource: target!.externalSource, externalId: target!.externalId } : {}),
+                ...(coBound || adopted ? { externalSource: target!.externalSource, externalId: target!.externalId } : {}),
               },
               data: {
                 ...(restored ? { archivedAt: null } : {}),
@@ -2514,7 +2531,12 @@ export class AssetsService {
             companyId: input.companyId,
             ip: INTEGRATION_AUDIT_META.ip,
             userAgent: INTEGRATION_AUDIT_META.userAgent,
-            after: { integrationId: input.integrationId, change: plannedChange },
+            after: {
+              integrationId: input.integrationId,
+              change: plannedChange,
+              // The binding of a disabled sibling resource moves to this one (the runner).
+              ...(adopted ? { reboundFromResource: true } : {}),
+            },
           });
         }
         return { status: 'written' as const, change: plannedChange, canonicalValues };
@@ -2551,6 +2573,7 @@ export class AssetsService {
       fieldChecksums,
       ...(input.recordFieldDiffs ? { fieldDiffs } : {}),
       ...(claimed ? { adopted: true } : {}),
+      ...(adopted ? { reboundFromResource: true } : {}),
       ...(sameIdentityCandidates.length > 0 ? { sameIdentityCandidates } : {}),
     };
   }
@@ -3239,6 +3262,8 @@ export class AssetsService {
   ): Promise<{
     target: (Asset & { fieldValues: AssetFieldValue[] }) | null;
     ambiguous: boolean;
+    /** Adoption of the asset a disabled sibling resource bound (`adoptFromResourceIds`). */
+    adopted?: boolean;
     /** Match-first adoption of an unbound, identity-free asset. */
     claimed?: boolean;
     /** Match-first co-binding of an asset another integration owns (with `claimed`). */
@@ -3280,6 +3305,8 @@ export class AssetsService {
       if (identity) return { target: identity, ambiguous: false };
     }
 
+    const adoption = await this.resolveLegacyAdoption(input, layout, values, client);
+    if (adoption) return adoption;
     if (input.matchKeyFieldIds.length === 0) return { target: null, ambiguous: false };
     const clauses: Prisma.AssetWhereInput[] = [];
     for (const fieldId of input.matchKeyFieldIds) {
@@ -3350,6 +3377,58 @@ export class AssetsService {
     const folded = await this.caseInsensitiveMatches(input, layout, values, client);
     if (folded === 'overflow') return { target: null, ambiguous: false, overflow: true };
     return folded ? this.adoptCaseInsensitiveMatch(input, folded, client) : { target: null, ambiguous: false };
+  }
+
+  /**
+   * Adoption from disabled sibling resources (`adoptsFromResourceKeys`): the
+   * asset a record of a disabled resource of this integration bound, in the
+   * same mapping, layout and company, whose MAC address in the single match
+   * key equals this record's (normalised on both sides). Returns null when
+   * this does not apply, so the normal resolution runs. Two or more matches
+   * are ambiguous: skipped and reported, never guessed. Never taken: an
+   * archived asset, an asset another integration owns, an asset already
+   * bound under this resource.
+   */
+  private async resolveLegacyAdoption(
+    input: IntegrationAssetWriteInput,
+    layout: LayoutWithFields,
+    values: Record<string, unknown>,
+    client: Pick<Prisma.TransactionClient, 'asset'> | PrismaService,
+  ): Promise<{ target: (Asset & { fieldValues: AssetFieldValue[] }) | null; ambiguous: boolean; adopted?: boolean; overflow?: boolean } | null> {
+    const adoptFrom = input.adoptFromResourceIds ?? [];
+    if (adoptFrom.length === 0 || !input.externalSource || input.matchKeyFieldIds.length !== 1) return null;
+    const fieldId = input.matchKeyFieldIds[0];
+    if (fieldId === undefined) return null;
+    const field = layout.fields.find((candidate) => candidate.id === fieldId);
+    if (!field) return null;
+    const value = values[field.slug];
+    if (normalizeMacAddress(value) === null) return null;
+    // Candidates are the assets bound under the disabled sibling(s) of this
+    // mapping: a bounded set, compared on the normalised MAC in memory. The
+    // stored text may differ in case, separators or padding, which a value
+    // filter in SQL cannot match.
+    const rows = await client.asset.findMany({
+      where: {
+        companyId: input.companyId,
+        assetLayoutId: input.assetLayoutId,
+        archivedAt: null,
+        externalSource: input.externalSource,
+        AND: [
+          { integrationSyncRecords: { some: { integrationCompanyMappingId: input.integrationCompanyMappingId, resourceId: { in: [...adoptFrom] } } } },
+          { integrationSyncRecords: { none: { resourceId: input.resourceId } } },
+        ],
+      },
+      include: { fieldValues: { where: { assetFieldId: fieldId } } },
+      take: LEGACY_ADOPTION_CANDIDATE_LIMIT + 1,
+    });
+    if (rows.length > LEGACY_ADOPTION_CANDIDATE_LIMIT) return { target: null, ambiguous: false, overflow: true };
+    const matchIds = pickMacAdoptionMatches(
+      rows.map((row) => ({ id: row.id, value: row.fieldValues[0]?.value ?? null })),
+      value,
+    );
+    if (matchIds.length > 1) return { target: null, ambiguous: true };
+    const only = rows.find((row) => row.id === matchIds[0]);
+    return only ? { target: only, ambiguous: false, adopted: true } : null;
   }
 
   /**

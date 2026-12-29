@@ -30,6 +30,15 @@ import {
   UNIFI_DEFAULT_BASE_URL,
   UNIFI_SETUP_GUIDE,
 } from './unifi.setup-guide.js';
+import { formatSiteOrgId, parseUniFiOrgId } from './unifi.org-id.js';
+import {
+  UNIFI_DETAIL_FAILED_NOTE,
+  UNIFI_NOT_LOADED_NOTE,
+  buildUniFiSection,
+  type UniFiDetailsState,
+} from './unifi.sections.js';
+import { type Lookup } from '../section-rows.js';
+import { EgressBlockedError, safeFetch } from '../../../common/egress/safe-fetch.js';
 
 /**
  * UniFi Site Manager driver — multi-resource (devices + clients).
@@ -72,9 +81,78 @@ import {
 
 const UNIFI_PAGE_SIZE = 200;
 const UNIFI_CLIENT_PAGE_SIZE = 200;
+const UNIFI_SITE_PAGE_SIZE = 200;
+// Hard cap on sites-list pages per walk, so a misbehaving proxy cannot
+// loop forever. 50 pages x 200 = 10,000 sites per console.
+const UNIFI_SITE_MAX_PAGES = 50;
+const UNIFI_DEVICE_PAGE_SIZE = 200;
+
+/**
+ * Safety ceiling on the device reads (two calls each) of one site in one run.
+ * A run enriches every device it can: a partial read would overwrite a
+ * previously stored good section with "not loaded" rows. At 60 calls a minute
+ * the ceiling is about 20 minutes of paced reads, and a slow sync is accepted
+ * for large sites. Devices past it keep the Device and Site groups and a
+ * "not loaded" note. Counted across the pages of one run, in the cursor.
+ */
+export const UNIFI_DETAIL_DEVICE_CAP = 600;
+/** Device reads in flight at once. */
+const UNIFI_DETAIL_CONCURRENCY = 4;
+/** Spacing of proxy calls to one console: 60 a minute, under UniFi's limit of 100 a minute per console. */
+export const UNIFI_PROXY_MIN_INTERVAL_MS = 1_000;
+/** The longest wait honoured after a 429, whatever the message says. */
+const UNIFI_RATE_LIMIT_WAIT_CAP_MS = 10_000;
+/** The wait after a 429 whose message carries no retry-after. */
+const UNIFI_RATE_LIMIT_FALLBACK_MS = 5_000;
+const UNIFI_RETRY_AFTER_RE = /retry after (\d+(?:\.\d+)?)s/i;
+
+/** Next free send time per console, in epoch ms. Pacing only: it expires on its own and holds no data. */
+const proxyNextSlot = new Map<string, number>();
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+let proxySleep: (ms: number) => Promise<void> = defaultSleep;
+
+/** @internal Tests replace the wait so pacing does not slow them. */
+export function setUniFiSleepForTests(fn: ((ms: number) => Promise<void>) | null): void {
+  proxySleep = fn ?? defaultSleep;
+}
+
+/** @internal Clears the pacing state between tests. */
+export function __resetUniFiPacingForTests(): void {
+  proxyNextSlot.clear();
+}
+
+/** Reserves the next send time for this console and waits until it. Reserving first keeps concurrent callers apart. */
+async function reserveProxySlot(consoleId: string): Promise<void> {
+  const now = Date.now();
+  const slot = Math.max(now, proxyNextSlot.get(consoleId) ?? 0);
+  proxyNextSlot.set(consoleId, slot + UNIFI_PROXY_MIN_INTERVAL_MS);
+  if (slot > now) await proxySleep(slot - now);
+}
+
+/** The wait a 429 asks for, from "retry after 5.37s" in its message; capped, with a fallback when absent. */
+function rateLimitWaitMs(body: string): number {
+  const seconds = Number(UNIFI_RETRY_AFTER_RE.exec(body)?.[1]);
+  const ms = Number.isFinite(seconds) ? Math.round(seconds * 1_000) : UNIFI_RATE_LIMIT_FALLBACK_MS;
+  return Math.min(ms, UNIFI_RATE_LIMIT_WAIT_CAP_MS);
+}
 
 const UNIFI_RESOURCE_DEVICES = 'devices' as const;
 const UNIFI_RESOURCE_CLIENTS = 'clients' as const;
+const UNIFI_RESOURCE_DEVICES_SWITCHES = 'devices-switches' as const;
+const UNIFI_RESOURCE_DEVICES_ACCESS_POINTS = 'devices-access-points' as const;
+const UNIFI_RESOURCE_DEVICES_GATEWAYS = 'devices-gateways' as const;
+const UNIFI_RESOURCE_DEVICES_OTHER = 'devices-other' as const;
+
+/** Kind of a UniFi device, as seen by the per-kind resources and `deviceKind`. */
+export type UniFiDeviceKind = 'switch' | 'accessPoint' | 'gateway' | 'other';
+
+/** Each kind resource keeps only devices of its kind. `devices` keeps all of them. */
+const UNIFI_DEVICE_KIND_BY_RESOURCE = new Map<string, UniFiDeviceKind>([
+  [UNIFI_RESOURCE_DEVICES_SWITCHES, 'switch'],
+  [UNIFI_RESOURCE_DEVICES_ACCESS_POINTS, 'accessPoint'],
+  [UNIFI_RESOURCE_DEVICES_GATEWAYS, 'gateway'],
+  [UNIFI_RESOURCE_DEVICES_OTHER, 'other'],
+]);
 
 const unifiConfigSchema = z.object({
   baseUrl: httpsBaseUrlSchema.default(UNIFI_DEFAULT_BASE_URL),
@@ -87,7 +165,21 @@ const unifiSecretSchema = z.object({
 const unifiFilterSchema = z.object({
   productLines: z.array(z.string()).optional(),
   managedOnly: z.boolean().optional(),
+  // Clients resource only. Empty or absent means no filtering.
+  clientConnectionTypes: z.array(z.enum(['wired', 'wireless'])).optional(),
+  excludeGuestClients: z.boolean().optional(),
+  requireClientName: z.boolean().optional(),
 });
+
+/**
+ * API `type` values for the client connection types. Assumed from the list
+ * fixtures (`WIRED`, `WIRELESS`); other values (such as VPN) match no
+ * connection type. Compared case-insensitively.
+ */
+const UNIFI_CLIENT_TYPE_BY_CONNECTION = new Map<string, 'wired' | 'wireless'>([
+  ['WIRED', 'wired'],
+  ['WIRELESS', 'wireless'],
+]);
 
 interface UniFiPage<T> {
   data?: T[];
@@ -135,6 +227,14 @@ interface UniFiDevice {
 interface UniFiSite {
   id?: string;
   name?: string;
+  internalReference?: string;
+  [key: string]: unknown;
+}
+
+interface UniFiSiteManagerSite {
+  siteId?: string;
+  hostId?: string;
+  meta?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -159,6 +259,26 @@ interface UniFiClientCursor {
   siteNames: Record<string, string | null>;
   siteIdx: number;
   offset: number;
+}
+
+/**
+ * Opaque cursor for a site mapping's device walk. Carries the resolved
+ * Network site so later pages go straight to it without a second lookup.
+ */
+interface UniFiSiteDeviceCursor {
+  networkSiteId: string;
+  siteName: string;
+  smSiteId: string;
+  offset: number;
+  /** Devices of this run whose details were attempted, so the per-run cap holds across pages. */
+  detailsAttempted: number;
+}
+
+/** A Site Manager site resolved to its console's Network site. */
+interface UniFiResolvedSite {
+  networkSiteId: string;
+  siteName: string;
+  smSiteId: string;
 }
 
 export class UniFiSiteManagerDriver implements IntegrationDriver {
@@ -198,16 +318,69 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
       {
         key: UNIFI_RESOURCE_DEVICES,
         label: 'Devices',
+        defaultEnabled: false,
         targetKind: 'asset',
         targetConfig: {},
         dependsOnResourceKeys: [],
+        mutuallyExclusiveWith: [UNIFI_RESOURCE_DEVICES_SWITCHES, UNIFI_RESOURCE_DEVICES_ACCESS_POINTS, UNIFI_RESOURCE_DEVICES_GATEWAYS, UNIFI_RESOURCE_DEVICES_OTHER],
         description:
           'UniFi-managed network devices (switches, access points, gateways) reported by the Site Manager API.',
         defaultMatchKeyHint: 'mac',
       },
       {
+        key: UNIFI_RESOURCE_DEVICES_SWITCHES,
+        label: 'Switches',
+        adoptsFromResourceKeys: [UNIFI_RESOURCE_DEVICES],
+        targetKind: 'asset',
+        targetConfig: {},
+        dependsOnResourceKeys: [],
+        mutuallyExclusiveWith: [UNIFI_RESOURCE_DEVICES],
+        description:
+          'Only UniFi switches (USW, USL and similar models). Map either this or Devices, not both.',
+        defaultMatchKeyHint: 'mac',
+      },
+      {
+        key: UNIFI_RESOURCE_DEVICES_ACCESS_POINTS,
+        label: 'Access points',
+        adoptsFromResourceKeys: [UNIFI_RESOURCE_DEVICES],
+        targetKind: 'asset',
+        targetConfig: {},
+        dependsOnResourceKeys: [],
+        mutuallyExclusiveWith: [UNIFI_RESOURCE_DEVICES],
+        description:
+          'Only UniFi access points (U6, U7, UAP and similar models). Map either this or Devices, not both.',
+        defaultMatchKeyHint: 'mac',
+      },
+      {
+        key: UNIFI_RESOURCE_DEVICES_GATEWAYS,
+        label: 'Gateways',
+        adoptsFromResourceKeys: [UNIFI_RESOURCE_DEVICES],
+        targetKind: 'asset',
+        targetConfig: {},
+        dependsOnResourceKeys: [],
+        mutuallyExclusiveWith: [UNIFI_RESOURCE_DEVICES],
+        description:
+          'Only UniFi gateways (UDM, UXG, UCG and similar models). Map either this or Devices, not both.',
+        defaultMatchKeyHint: 'mac',
+      },
+      {
+        key: UNIFI_RESOURCE_DEVICES_OTHER,
+        label: 'Other devices',
+        adoptsFromResourceKeys: [UNIFI_RESOURCE_DEVICES],
+        defaultEnabled: false,
+        targetKind: 'asset',
+        targetConfig: {},
+        dependsOnResourceKeys: [],
+        mutuallyExclusiveWith: [UNIFI_RESOURCE_DEVICES],
+        description:
+          'Only UniFi devices that match none of the other kinds. Map either this or Devices, not both.',
+        defaultMatchKeyHint: 'mac',
+      },
+      {
         key: UNIFI_RESOURCE_CLIENTS,
         label: 'Clients',
+        // Opt-in: setup never needs Clients, and new integrations start without them.
+        defaultEnabled: false,
         targetKind: 'asset',
         targetConfig: {},
         dependsOnResourceKeys: [],
@@ -219,6 +392,7 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
     capabilities: {
       kind: 'pull',
       listSourceOrgs: true,
+      matchSuggestions: true,
       dryRun: true,
       ticketing: false,
       reconstructionCompleteness: false,
@@ -291,7 +465,49 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
         hint: hostName ? null : 'Host name not reported',
       });
     }
+    out.push(...(await this.listSiteOrgs(ctx, seen)));
     return out;
+  }
+
+  /**
+   * One row per Site Manager site, after the console rows. If the site
+   * list cannot be read (UniFiRequestError) the console rows still stand;
+   * an auth failure propagates.
+   */
+  private async listSiteOrgs(
+    ctx: IntegrationContext,
+    consoleNames: Map<string, string | null>,
+  ): Promise<SourceOrgDto[]> {
+    const { baseUrl } = parseConfig(ctx.config);
+    const out: SourceOrgDto[] = [];
+    let nextToken: string | null = null;
+    try {
+      for (let pages = 0; pages < UNIFI_SITE_MAX_PAGES; pages++) {
+        const url = new URL(`${baseUrl.replace(/\/$/, '')}/v1/sites`);
+        url.searchParams.set('pageSize', String(UNIFI_SITE_PAGE_SIZE));
+        if (nextToken) url.searchParams.set('nextToken', nextToken);
+        const body = await this.callJson<UniFiPage<UniFiSiteManagerSite>>(
+          url.toString(),
+          ctx,
+        );
+        for (const site of pageItems(body)) {
+          const row = toSiteOrgRow(site, consoleNames);
+          if (row) out.push(row);
+        }
+        nextToken = pageNextToken(body);
+        if (!nextToken) return out;
+      }
+      this.logger.warn(
+        `UniFi site listing stopped at the ${UNIFI_SITE_MAX_PAGES}-page cap; remaining sites were not listed.`,
+      );
+      return out;
+    } catch (err) {
+      if (!(err instanceof UniFiRequestError)) throw err;
+      this.logger.warn(
+        `UniFi site listing failed with HTTP ${err.status}; listing consoles only.`,
+      );
+      return [];
+    }
   }
 
   async listSourceFields(
@@ -312,7 +528,12 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
     if (resourceKey === UNIFI_RESOURCE_CLIENTS) {
       return this.fetchClientsRecords(ctx, cursor);
     }
-    return this.fetchDeviceRecords(ctx, cursor);
+    // `devices` has no kind (null); the kind resources keep one kind each.
+    return this.fetchDeviceRecords(
+      ctx,
+      cursor,
+      UNIFI_DEVICE_KIND_BY_RESOURCE.get(resourceKey) ?? null,
+    );
   }
 
   // -------------------------------------------------------------------
@@ -322,8 +543,13 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
   private async fetchDeviceRecords(
     ctx: FetchRecordsContext,
     cursor: string | null,
+    kind: UniFiDeviceKind | null,
   ): Promise<LegacyDriverFetchPage> {
     const filter = unifiFilterSchema.parse(ctx.filter ?? {});
+    const target = parseUniFiOrgId(ctx.externalOrgId);
+    if (target && target.siteId !== null) {
+      return this.fetchSiteDeviceRecords(ctx, target.hostId, target.siteId, filter, cursor, kind);
+    }
     const body = await this.fetchDevicesPage(
       ctx,
       [ctx.externalOrgId],
@@ -344,7 +570,9 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
           hostUpdatedAt: hostUpdatedAt ?? null,
         });
         if (!record) continue;
-        if (matchesFilter(record.fields, filter)) records.push(record);
+        if (matchesFilter(record.fields, filter) && matchesDeviceKind(record.fields, kind)) {
+          records.push(record);
+        }
       }
     }
 
@@ -356,10 +584,293 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
     };
   }
 
+  /**
+   * Devices of one site under a console. The first page resolves the Site
+   * Manager site to its Network site; the cursor then carries that site so
+   * later pages read it directly.
+   */
+  private async fetchSiteDeviceRecords(
+    ctx: FetchRecordsContext,
+    hostId: string,
+    smSiteId: string,
+    filter: z.infer<typeof unifiFilterSchema>,
+    cursor: string | null,
+    kind: UniFiDeviceKind | null,
+  ): Promise<LegacyDriverFetchPage> {
+    let state = decodeSiteDeviceCursor(cursor);
+    if (!state) {
+      const site = await this.resolveNetworkSite(ctx, hostId, smSiteId);
+      state = { ...site, offset: 0, detailsAttempted: 0 };
+    }
+
+    const { baseUrl } = parseConfig(ctx.config);
+    const url = new URL(
+      `${proxyBase(baseUrl, hostId)}/sites/${encodeURIComponent(state.networkSiteId)}/devices`,
+    );
+    url.searchParams.set('limit', String(UNIFI_DEVICE_PAGE_SIZE));
+    url.searchParams.set('offset', String(state.offset));
+    await reserveProxySlot(hostId);
+    const body = await this.callJson<UniFiOffsetPage<UniFiDevice>>(url.toString(), ctx);
+
+    const items = Array.isArray(body?.data) ? body.data : [];
+    const records: LegacyDriverRecord[] = [];
+    for (const device of items) {
+      const record = this.toSiteDeviceRecord(device, {
+        hostId,
+        smSiteId: state.smSiteId,
+        siteName: state.siteName,
+      });
+      if (
+        record &&
+        matchesFilter(record.fields, filter, true) &&
+        matchesDeviceKind(record.fields, kind)
+      ) {
+        records.push(record);
+      }
+    }
+
+    // Details are read only for the devices this page keeps, after the list call.
+    const budget = Math.max(0, UNIFI_DETAIL_DEVICE_CAP - state.detailsAttempted);
+    const { details, attempted } = await this.readSiteDeviceDetails(
+      ctx,
+      hostId,
+      state.networkSiteId,
+      records,
+      budget,
+    );
+    records.forEach((record, index) => {
+      record.section = buildUniFiSection({ fields: record.fields, details: details[index]! });
+    });
+    state = { ...state, detailsAttempted: state.detailsAttempted + attempted };
+
+    const newOffset = state.offset + items.length;
+    const totalCount =
+      typeof body?.totalCount === 'number' && Number.isFinite(body.totalCount)
+        ? body.totalCount
+        : null;
+    const hasMore =
+      items.length > 0 &&
+      (totalCount !== null
+        ? newOffset < totalCount
+        : items.length >= UNIFI_DEVICE_PAGE_SIZE);
+    return {
+      records,
+      hasMore,
+      cursor: hasMore
+        ? encodeSiteDeviceCursor({ ...state, offset: newOffset })
+        : null,
+    };
+  }
+
+  /**
+   * The detail and statistics of each kept device, read with a bounded number
+   * in flight. Devices past `budget` (the rest of the run's cap), or after a
+   * rate limit has stopped the reads, are not loaded. A failed read is
+   * UNKNOWN for that device only. Never throws for one device; an auth
+   * failure or an egress block ends the run.
+   */
+  private async readSiteDeviceDetails(
+    ctx: FetchRecordsContext,
+    consoleId: string,
+    networkSiteId: string,
+    records: LegacyDriverRecord[],
+    budget: number,
+  ): Promise<{ details: UniFiDetailsState[]; attempted: number }> {
+    const details: UniFiDetailsState[] = new Array<UniFiDetailsState>(records.length);
+    let next = 0;
+    let attempted = 0;
+    let stopped = false;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const index = next;
+        next += 1;
+        if (index >= records.length) return;
+        if (stopped || attempted >= budget) {
+          details[index] = { state: 'notLoaded' };
+          continue;
+        }
+        attempted += 1;
+        const outcome = await this.readOneDeviceDetails(ctx, consoleId, networkSiteId, records[index]!);
+        if (outcome.rateLimited) stopped = true;
+        details[index] = outcome.state;
+      }
+    };
+    const workers = Math.min(UNIFI_DETAIL_CONCURRENCY, records.length);
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+    return { details, attempted };
+  }
+
+  private async readOneDeviceDetails(
+    ctx: FetchRecordsContext,
+    consoleId: string,
+    networkSiteId: string,
+    record: LegacyDriverRecord,
+  ): Promise<{ state: UniFiDetailsState; rateLimited: boolean }> {
+    const deviceId = firstString(record.fields.id);
+    if (!deviceId) {
+      // Without the id there is no detail to ask for: unknown, not absent.
+      return {
+        state: { state: 'loaded', detail: failedLookup(UNIFI_DETAIL_FAILED_NOTE), statistics: failedLookup(UNIFI_DETAIL_FAILED_NOTE) },
+        rateLimited: false,
+      };
+    }
+    const { baseUrl } = parseConfig(ctx.config);
+    const deviceUrl = `${proxyBase(baseUrl, consoleId)}/sites/${encodeURIComponent(networkSiteId)}/devices/${encodeURIComponent(deviceId)}`;
+
+    const detail = await this.readProxyDevice(ctx, consoleId, deviceUrl);
+    if (detail.rateLimited) {
+      // The statistics call would only be refused too.
+      return { state: { state: 'notLoaded' }, rateLimited: true };
+    }
+    const statistics = await this.readProxyDevice(ctx, consoleId, `${deviceUrl}/statistics/latest`);
+    return {
+      state: { state: 'loaded', detail: detail.lookup, statistics: statistics.lookup },
+      rateLimited: statistics.rateLimited,
+    };
+  }
+
+  /**
+   * One GET for a device read, through the safe fetch helper with the same
+   * API key header as the list calls. A 429 waits the message's retry-after
+   * (capped) and is tried once more; a second 429 is reported as a rate limit.
+   * Only a 401/403 propagates: it is the key, not the device.
+   */
+  private async readProxyDevice(
+    ctx: FetchRecordsContext,
+    consoleId: string,
+    url: string,
+  ): Promise<{ lookup: Lookup<Record<string, unknown>>; rateLimited: boolean }> {
+    const { apiKey } = unifiSecretSchema.parse(ctx.secret);
+    for (let attempt = 0; ; attempt += 1) {
+      await reserveProxySlot(consoleId);
+      let res: Response;
+      try {
+        res = await safeFetch(url, {
+          method: 'GET',
+          headers: { 'X-API-Key': apiKey, Accept: 'application/json' },
+          redirect: 'error',
+          timeoutMs: ctx.http.timeoutMs,
+        });
+      } catch (err) {
+        if (err instanceof EgressBlockedError) throw err;
+        // A timeout or a dropped connection: this device is unknown this run.
+        return { lookup: failedLookup(UNIFI_DETAIL_FAILED_NOTE), rateLimited: false };
+      }
+      if (res.status === 401 || res.status === 403) {
+        throw new UniFiAuthError(`UniFi device read returned ${res.status}. Check the API key.`, res.status);
+      }
+      if (res.status === 429) {
+        // The body carries the retry-after; the header does not.
+        // A body that cannot be read has no retry-after, so the fallback wait applies.
+        const body = await res.text().catch(() => '');
+        if (attempt === 0) {
+          await proxySleep(rateLimitWaitMs(body));
+          continue;
+        }
+        return { lookup: failedLookup(UNIFI_NOT_LOADED_NOTE), rateLimited: true };
+      }
+      if (!res.ok) return { lookup: failedLookup(UNIFI_DETAIL_FAILED_NOTE), rateLimited: false };
+      // A body that is not JSON leaves `parsed` undefined, which is an unknown read below.
+      const parsed: unknown = await res.json().catch(() => undefined);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return { lookup: failedLookup(UNIFI_DETAIL_FAILED_NOTE), rateLimited: false };
+      }
+      return { lookup: { ok: true, value: parsed as Record<string, unknown> }, rateLimited: false };
+    }
+  }
+
+  private toSiteDeviceRecord(
+    device: UniFiDevice,
+    parent: { hostId: string; smSiteId: string; siteName: string },
+  ): LegacyDriverRecord | null {
+    const raw = flattenPrimitives(device, {});
+    const externalId = firstString(raw.id, raw.macAddress);
+    if (!externalId) {
+      this.logger.warn('UniFi device skipped because it had no stable id.');
+      return null;
+    }
+    const fields = renameSiteDeviceFields(raw);
+    fields.hostId = parent.hostId;
+    fields.siteId = parent.smSiteId;
+    fields.siteName = parent.siteName;
+    // `features` is an array, so flattenPrimitives drops it: classify from the raw device.
+    fields.deviceKind = classifyUnifiDeviceKind({ ...fields, features: device.features });
+    return {
+      externalId,
+      displayName:
+        firstString(fields.name, fields.model, fields.shortname, fields.mac) ??
+        null,
+      fields,
+      updatedAt: normalizeTimestamp(
+        fields.startupTime ?? fields.adoptionTime ?? null,
+      ),
+    };
+  }
+
+  /**
+   * Find a Site Manager site and its console's Network site. A site that is
+   * missing, or that the console cannot match, throws: the run fails and
+   * keeps the stored data. An empty result would archive every record.
+   */
+  private async resolveNetworkSite(
+    ctx: IntegrationContext,
+    hostId: string,
+    smSiteId: string,
+  ): Promise<UniFiResolvedSite> {
+    const { baseUrl } = parseConfig(ctx.config);
+    let smSite: UniFiSiteManagerSite | null = null;
+    let nextToken: string | null = null;
+    for (let pages = 0; pages < UNIFI_SITE_MAX_PAGES && !smSite; pages++) {
+      const url = new URL(`${baseUrl.replace(/\/$/, '')}/v1/sites`);
+      url.searchParams.append('hostIds[]', hostId);
+      url.searchParams.set('pageSize', String(UNIFI_SITE_PAGE_SIZE));
+      if (nextToken) url.searchParams.set('nextToken', nextToken);
+      const body = await this.callJson<UniFiPage<UniFiSiteManagerSite>>(
+        url.toString(),
+        ctx,
+      );
+      smSite =
+        pageItems(body).find(
+          (site) => readString(site, ['siteId', 'site_id']) === smSiteId,
+        ) ?? null;
+      nextToken = pageNextToken(body);
+      if (!nextToken) break;
+    }
+    if (!smSite) {
+      throw new Error(
+        `UniFi site ${smSiteId} is no longer in the Site Manager list for this console.`,
+      );
+    }
+
+    const meta = smSite.meta ?? {};
+    const internalName = readString(meta, ['name']);
+    const siteName = readString(meta, ['desc']) ?? internalName;
+    if (!internalName || !siteName) {
+      throw new Error(
+        `UniFi site ${smSiteId} has no name in the Site Manager list to match on the console.`,
+      );
+    }
+
+    const networkSites = await this.listSites(ctx, hostId);
+    const match = networkSites.find(
+      (site) => site.internalReference === internalName,
+    );
+    if (!match) {
+      throw new Error(
+        `UniFi site "${siteName}" could not be matched on the console.`,
+      );
+    }
+    return { networkSiteId: match.id, siteName, smSiteId };
+  }
+
   private async listDeviceSourceFields(
     ctx: IntegrationContext & { externalOrgId: string },
   ): Promise<SourceFieldDto[]> {
     if (!ctx.externalOrgId) {
+      return sortByLabel([...UNIFI_KNOWN_FIELDS]);
+    }
+    // A site mapping gets the curated catalogue with no API call.
+    if (parseUniFiOrgId(ctx.externalOrgId)?.siteId) {
       return sortByLabel([...UNIFI_KNOWN_FIELDS]);
     }
 
@@ -481,6 +992,7 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
       hostId: parent.hostId,
       hostName: parent.hostName,
     });
+    fields.deviceKind = classifyUnifiDeviceKind({ ...fields, features: device.features });
     const externalId = firstString(fields.id, fields.mac);
     if (!externalId) {
       this.logger.warn('UniFi device skipped because it had no stable id.');
@@ -492,6 +1004,8 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
         firstString(fields.name, fields.model, fields.shortname, fields.mac) ??
         null,
       fields,
+      // A console device takes no extra call: Device and Site only.
+      section: buildUniFiSection({ fields, details: { state: 'none' } }),
       updatedAt: normalizeTimestamp(
         fields.startupTime ?? fields.adoptionTime ?? parent.hostUpdatedAt,
       ),
@@ -522,16 +1036,38 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
     ctx: FetchRecordsContext,
     cursor: string | null,
   ): Promise<LegacyDriverFetchPage> {
-    const consoleId = ctx.externalOrgId;
+    const target = parseUniFiOrgId(ctx.externalOrgId);
+    const siteTarget =
+      target && target.siteId !== null
+        ? { hostId: target.hostId, smSiteId: target.siteId }
+        : null;
+    const consoleId = siteTarget ? siteTarget.hostId : ctx.externalOrgId;
+    // A malformed filter fails the run before any HTTP call, as for devices.
+    const filter = unifiFilterSchema.parse(ctx.filter ?? {});
     let walker = decodeClientCursor(cursor);
     if (!walker) {
-      const sites = await this.listSites(ctx, consoleId);
-      walker = {
-        siteIds: sites.map((s) => s.id),
-        siteNames: Object.fromEntries(sites.map((s) => [s.id, s.name])),
-        siteIdx: 0,
-        offset: 0,
-      };
+      if (siteTarget) {
+        // A site mapping reads only its own Network site: no site walk.
+        const site = await this.resolveNetworkSite(
+          ctx,
+          siteTarget.hostId,
+          siteTarget.smSiteId,
+        );
+        walker = {
+          siteIds: [site.networkSiteId],
+          siteNames: { [site.networkSiteId]: site.siteName },
+          siteIdx: 0,
+          offset: 0,
+        };
+      } else {
+        const sites = await this.listSites(ctx, consoleId);
+        walker = {
+          siteIds: sites.map((s) => s.id),
+          siteNames: Object.fromEntries(sites.map((s) => [s.id, s.name])),
+          siteIdx: 0,
+          offset: 0,
+        };
+      }
     }
 
     while (walker.siteIdx < walker.siteIds.length) {
@@ -552,7 +1088,7 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
           siteId,
           siteName,
         });
-        if (record) records.push(record);
+        if (record && matchesClientFilter(record.fields, filter)) records.push(record);
       }
 
       const newOffset: number = walker.offset + items.length;
@@ -596,23 +1132,49 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
   private async listSites(
     ctx: IntegrationContext,
     consoleId: string,
-  ): Promise<Array<{ id: string; name: string | null }>> {
+  ): Promise<
+    Array<{ id: string; name: string | null; internalReference: string | null }>
+  > {
     const { baseUrl } = parseConfig(ctx.config);
-    const url = `${baseUrl.replace(
-      /\/$/,
-      '',
-    )}/v1/connector/consoles/${encodeURIComponent(
-      consoleId,
-    )}/proxy/network/integration/v1/sites`;
-    const body = await this.callJson<UniFiOffsetPage<UniFiSite>>(url, ctx);
-    const items = Array.isArray(body?.data) ? body.data : [];
-    const out: Array<{ id: string; name: string | null }> = [];
-    for (const site of items) {
-      const id = readString(site, ['id', 'siteId']);
-      if (!id) continue;
-      const name = readString(site, ['name', 'displayName']);
-      out.push({ id, name });
+    const endpoint = `${proxyBase(baseUrl, consoleId)}/sites`;
+    const out: Array<{
+      id: string;
+      name: string | null;
+      internalReference: string | null;
+    }> = [];
+    let offset = 0;
+    for (let page = 0; page < UNIFI_SITE_MAX_PAGES; page++) {
+      const url = new URL(endpoint);
+      url.searchParams.set('offset', String(offset));
+      url.searchParams.set('limit', String(UNIFI_SITE_PAGE_SIZE));
+      const body = await this.callJson<UniFiOffsetPage<UniFiSite>>(
+        url.toString(),
+        ctx,
+      );
+      const items = Array.isArray(body?.data) ? body.data : [];
+      for (const site of items) {
+        const id = readString(site, ['id', 'siteId']);
+        if (!id) continue;
+        const name = readString(site, ['name', 'displayName']);
+        const internalReference = readString(site, ['internalReference']);
+        out.push({ id, name, internalReference });
+      }
+      if (items.length === 0) return out;
+      offset += items.length;
+      const rawTotal = body?.totalCount;
+      const totalCount =
+        typeof rawTotal === 'number' && Number.isFinite(rawTotal)
+          ? rawTotal
+          : null;
+      if (totalCount !== null) {
+        if (offset >= totalCount) return out;
+      } else if (items.length < UNIFI_SITE_PAGE_SIZE) {
+        return out;
+      }
     }
+    this.logger.warn(
+      `UniFi site listing stopped at the ${UNIFI_SITE_MAX_PAGES}-page cap; remaining sites were not read.`,
+    );
     return out;
   }
 
@@ -709,6 +1271,30 @@ export class UniFiSiteManagerDriver implements IntegrationDriver {
   }
 }
 
+/**
+ * A site becomes a `${hostId}|${siteId}` row. Sites with no siteId, no
+ * hostId, or a '|' in either id are skipped: the pipe would make the
+ * composite id ambiguous.
+ */
+function toSiteOrgRow(
+  site: UniFiSiteManagerSite,
+  consoleNames: Map<string, string | null>,
+): SourceOrgDto | null {
+  const siteId = readString(site, ['siteId', 'site_id']);
+  const hostId = readString(site, ['hostId', 'host_id']);
+  if (!siteId || !hostId) return null;
+  if (siteId.includes('|') || hostId.includes('|')) return null;
+  const meta = site.meta ?? {};
+  const name =
+    readString(meta, ['desc']) ?? readString(meta, ['name']) ?? siteId;
+  const hostName = consoleNames.get(hostId) ?? null;
+  return {
+    externalId: formatSiteOrgId(hostId, siteId),
+    name,
+    hint: hostName ? `on ${hostName}` : null,
+  };
+}
+
 function parseConfig(raw: Record<string, unknown>): { baseUrl: string } {
   return unifiConfigSchema.parse(raw ?? {});
 }
@@ -785,19 +1371,196 @@ function normalizeTimestamp(value: unknown): string | null {
   return null;
 }
 
-function matchesFilter(
+// Model-name heuristics. They come from UniFi model naming (UDM/UXG/UCG gateways,
+// USW/USL/US- switches, U6/U7/UAP/E7 access points) and could NOT be verified
+// against live hardware. Keep the lists short; an unlisted model is 'other'.
+const UNIFI_GATEWAY_MODEL = /^(UDM|UDR|UXG|UCG|USG|UDW|UX7)/;
+const UNIFI_SWITCH_MODEL = /^(USW|USL|US-|USMINI)|\bFLEX MINI\b|\bSWITCH\b/;
+const UNIFI_ACCESS_POINT_MODEL = /^(U6|U7|UAP|E7|UK-ULTRA)|\bAP\b/;
+
+/**
+ * Classify a UniFi device as switch, access point, gateway or other.
+ *
+ * Order: a gateway model or shortname, or a `gateway` feature, first,
+ * regardless of the other features (UDR, UDM-Pro and similar report a
+ * built-in `accessPoint` and often `switching`, so features alone would
+ * misclassify them). Then the features (`accessPoint`, then `switching`),
+ * read from the list's array or the detail's object, then model/shortname prefixes. The
+ * operator-chosen device `name` is never read. Never throws: anything that
+ * is not an object is 'other'.
+ */
+export function classifyUnifiDeviceKind(fields: unknown): UniFiDeviceKind {
+  if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) return 'other';
+  const record = fields as Record<string, unknown>;
+  const names = [record.model, record.shortname]
+    .filter((value): value is string => typeof value === 'string')
+    .map((value) => value.trim().toUpperCase());
+  const features = unifiFeatureNames(record.features);
+
+  if (names.some((name) => UNIFI_GATEWAY_MODEL.test(name)) || features.includes('gateway')) {
+    return 'gateway';
+  }
+  if (features.includes('accessPoint')) return 'accessPoint';
+  if (features.includes('switching')) return 'switch';
+  if (names.some((name) => UNIFI_SWITCH_MODEL.test(name))) return 'switch';
+  if (names.some((name) => UNIFI_ACCESS_POINT_MODEL.test(name))) return 'accessPoint';
+  return 'other';
+}
+
+/**
+ * Feature names. The device list sends `features` as an array of strings
+ * (`switching`, `accessPoint`, `gateway`); the device detail sends an object
+ * whose keys are the same names. Anything else has none.
+ */
+function unifiFeatureNames(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((feature): feature is string => typeof feature === 'string');
+  }
+  if (typeof value === 'object' && value !== null) return Object.keys(value);
+  return [];
+}
+
+/** A failed read that is unknown for this device, with the fixed note the section shows. */
+function failedLookup(reason: string): Lookup<Record<string, unknown>> {
+  return { ok: false, reason };
+}
+
+/** A kind resource keeps only its kind; `devices` (kind null) keeps every kind. */
+function matchesDeviceKind(fields: Record<string, unknown>, kind: UniFiDeviceKind | null): boolean {
+  return kind === null || fields.deviceKind === kind;
+}
+
+/**
+ * Client filters for the clients resource, applied to a built client record's
+ * fields. Each chosen filter drops the clients it does not keep; with no
+ * filter set every client is kept. Pure: no I/O.
+ */
+export function matchesClientFilter(
   fields: Record<string, unknown>,
   filter: z.infer<typeof unifiFilterSchema>,
 ): boolean {
+  if (filter.clientConnectionTypes?.length) {
+    const apiType = typeof fields.type === 'string' ? fields.type.toUpperCase() : null;
+    const connection = apiType === null ? undefined : UNIFI_CLIENT_TYPE_BY_CONNECTION.get(apiType);
+    if (connection === undefined || !filter.clientConnectionTypes.includes(connection)) {
+      return false;
+    }
+  }
+  if (
+    filter.excludeGuestClients &&
+    typeof fields.accessType === 'string' &&
+    fields.accessType.toUpperCase() === 'GUEST'
+  ) {
+    return false;
+  }
+  if (filter.requireClientName) {
+    if (typeof fields.name !== 'string' || fields.name.trim() === '') return false;
+  }
+  return true;
+}
+
+function matchesFilter(
+  fields: Record<string, unknown>,
+  filter: z.infer<typeof unifiFilterSchema>,
+  /**
+   * Site mappings read the Network API, whose devices carry neither
+   * `productLine` nor `isManaged`. There a filter only judges a device that
+   * has the field; without this every device would be dropped.
+   */
+  onlyWhereFieldPresent = false,
+): boolean {
   if (filter.productLines?.length) {
     const productLine = firstString(fields.productLine);
-    if (!productLine || !filter.productLines.includes(productLine)) return false;
+    if (productLine ? !filter.productLines.includes(productLine) : !onlyWhereFieldPresent) {
+      return false;
+    }
   }
   if (filter.managedOnly) {
     const isManaged = fields.isManaged;
-    if (!(isManaged === true || isManaged === 'true')) return false;
+    if (isManaged === undefined || isManaged === null) {
+      if (!onlyWhereFieldPresent) return false;
+    } else if (!(isManaged === true || isManaged === 'true')) {
+      return false;
+    }
   }
   return true;
+}
+
+/** Network Integration API root for one console, reached through Site Manager. */
+function proxyBase(baseUrl: string, consoleId: string): string {
+  return `${baseUrl.replace(
+    /\/$/,
+    '',
+  )}/v1/connector/consoles/${encodeURIComponent(
+    consoleId,
+  )}/proxy/network/integration/v1`;
+}
+
+/** Network device keys renamed to the Site Manager keys the layouts use. */
+const SITE_DEVICE_FIELD_RENAMES = new Map<string, string>([
+  ['macAddress', 'mac'],
+  ['ipAddress', 'ip'],
+  ['state', 'status'],
+  ['firmwareVersion', 'version'],
+  ['firmwareUpdatable', 'updateAvailable'],
+]);
+
+/**
+ * Rename Network device keys. A key whose target is already present is
+ * kept under its own name rather than overwriting the existing value.
+ */
+function renameSiteDeviceFields(
+  fields: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    const target = SITE_DEVICE_FIELD_RENAMES.get(key);
+    const renamed =
+      target !== undefined && !Object.prototype.hasOwnProperty.call(fields, target)
+        ? target
+        : key;
+    out[renamed] = value;
+  }
+  return out;
+}
+
+function encodeSiteDeviceCursor(state: UniFiSiteDeviceCursor): string {
+  return Buffer.from(JSON.stringify(state), 'utf8').toString('base64');
+}
+
+function decodeSiteDeviceCursor(
+  cursor: string | null,
+): UniFiSiteDeviceCursor | null {
+  if (!cursor) return null;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(cursor, 'base64').toString('utf8'),
+    ) as Partial<UniFiSiteDeviceCursor>;
+    if (
+      typeof parsed.networkSiteId === 'string' &&
+      typeof parsed.smSiteId === 'string' &&
+      typeof parsed.siteName === 'string' &&
+      typeof parsed.offset === 'number' &&
+      Number.isInteger(parsed.offset) &&
+      parsed.offset >= 0
+    ) {
+      return {
+        networkSiteId: parsed.networkSiteId,
+        smSiteId: parsed.smSiteId,
+        siteName: parsed.siteName,
+        offset: parsed.offset,
+        detailsAttempted:
+          typeof parsed.detailsAttempted === 'number' &&
+          Number.isInteger(parsed.detailsAttempted) &&
+          parsed.detailsAttempted >= 0
+            ? parsed.detailsAttempted
+            : 0,
+      };
+    }
+  } catch {
+    // Invalid cursor: the caller resolves the site again from the start.
+  }
+  return null;
 }
 
 function encodeClientCursor(state: UniFiClientCursor): string {
@@ -880,6 +1643,8 @@ const UNIFI_KNOWN_FIELDS: SourceFieldDto[] = [
   { key: 'note', label: 'Note', hintType: 'TEXT', alwaysPresent: false },
   { key: 'hostId', label: 'Host ID', hintType: 'TEXT', alwaysPresent: false },
   { key: 'hostName', label: 'Host name', hintType: 'TEXT', alwaysPresent: false },
+  // Always set by the driver: switch, accessPoint, gateway or other.
+  { key: 'deviceKind', label: 'Device kind', hintType: 'TEXT', alwaysPresent: true },
 ];
 
 /**

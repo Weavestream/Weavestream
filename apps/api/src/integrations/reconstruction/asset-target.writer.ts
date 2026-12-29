@@ -39,6 +39,7 @@ export interface AssetIntegrationWriteInput {
   matchKeyFieldIds: string[];
   claimUnboundMatch?: boolean;
   coBindSources?: readonly string[];
+  adoptFromResourceIds?: readonly string[];
   priority?: { driver: string; order: readonly string[]; fieldOrders?: Readonly<Record<string, readonly string[]>> };
   identityGuard?: { fieldId?: string; unverifiedFillsBlanksOnly: boolean };
   fieldValues: Array<{
@@ -159,6 +160,7 @@ export class AssetTargetWriter implements ReconstructionWriter<AssetReconstructi
         ...(ctx.recordFieldDiffs === true ? { recordFieldDiffs: true } : {}),
         ...(ctx.recordFieldDiffs === true && ctx.keptLocal ? { keptLocal: ctx.keptLocal } : {}),
         ...(ctx.claimUnboundMatches === true && ctx.coBindSources?.length ? { coBindSources: ctx.coBindSources } : {}),
+        ...(ctx.adoptFromResourceIds?.length ? { adoptFromResourceIds: ctx.adoptFromResourceIds } : {}),
         ...(ctx.integrationPriority ? { priority: ctx.integrationPriority } : {}),
         ...(ctx.identityGuard ? { identityGuard: ctx.identityGuard } : {}),
         fieldValues: input.fieldValues.map((field) => ({

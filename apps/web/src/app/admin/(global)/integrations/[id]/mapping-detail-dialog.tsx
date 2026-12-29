@@ -53,8 +53,37 @@ export function MappingDetailDialog({
   const [enabled, setEnabled] = useState(mapping.enabled);
   const [profileFill, setProfileFill] = useState(mapping.profileFillEnabled);
   const canFillProfile = canManageCompanies && driver?.capabilities.companyProfile === true;
+  // Client filters exist only for UniFi, and only where the Clients resource is set up.
+  const showClientFilters =
+    driver?.key === 'unifi' && integration.resources.some((r) => r.resourceKey === 'clients');
+  const savedTypes: unknown[] = Array.isArray(mapping.filter.clientConnectionTypes)
+    ? mapping.filter.clientConnectionTypes
+    : [];
+  const [wired, setWired] = useState(savedTypes.includes('wired'));
+  const [wireless, setWireless] = useState(savedTypes.includes('wireless'));
+  const [skipGuest, setSkipGuest] = useState(mapping.filter.excludeGuestClients === true);
+  const [namedOnly, setNamedOnly] = useState(mapping.filter.requireClientName === true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  /**
+   * The mapping's whole filter blob with only the client keys replaced. The
+   * PATCH replaces the blob, so keys this dialog does not own (productLines,
+   * managedOnly) are carried over unchanged. An empty choice drops its key.
+   */
+  function clientFilterBlob(): Record<string, unknown> {
+    const next: Record<string, unknown> = { ...mapping.filter };
+    delete next.clientConnectionTypes;
+    delete next.excludeGuestClients;
+    delete next.requireClientName;
+    const types: string[] = [];
+    if (wired) types.push('wired');
+    if (wireless) types.push('wireless');
+    if (types.length > 0) next.clientConnectionTypes = types;
+    if (skipGuest) next.excludeGuestClients = true;
+    if (namedOnly) next.requireClientName = true;
+    return next;
+  }
 
   async function save() {
     setError(null);
@@ -63,7 +92,14 @@ export function MappingDetailDialog({
     // setting never undoes a change someone else made meanwhile.
     const res = await apiFetch(
       `/admin/integrations/${integration.id}/mappings/${mapping.id}`,
-      { method: 'PATCH', body: JSON.stringify({ enabled, ...(canFillProfile && profileFill !== mapping.profileFillEnabled ? { profileFillEnabled: profileFill } : {}) }) },
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          enabled,
+          ...(canFillProfile && profileFill !== mapping.profileFillEnabled ? { profileFillEnabled: profileFill } : {}),
+          ...(showClientFilters ? { filter: clientFilterBlob() } : {}),
+        }),
+      },
     ).catch(() => null);
     setPending(false);
     if (!res) {
@@ -170,6 +206,43 @@ export function MappingDetailDialog({
             <FormattedDateTime value={mapping.updatedAt} />
           </span>
         </div>
+
+        {showClientFilters && (
+          <div role="group" aria-labelledby="client-filters-heading" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div id="client-filters-heading" style={{ fontWeight: 600 }}>Client filters</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+              Apply to UniFi Clients only. Ticking a connection type keeps only that type, so VPN and other client types are dropped. A client a filter drops is archived after two full syncs at least 12 hours apart, unless a mass-removal hold stops it.
+            </div>
+            <CheckboxOption
+              dense
+              checked={wired}
+              onChange={setWired}
+              disabled={pending}
+              label="Wired clients"
+            />
+            <CheckboxOption
+              dense
+              checked={wireless}
+              onChange={setWireless}
+              disabled={pending}
+              label="Wireless clients"
+            />
+            <CheckboxOption
+              dense
+              checked={skipGuest}
+              onChange={setSkipGuest}
+              disabled={pending}
+              label="Skip guest network clients"
+            />
+            <CheckboxOption
+              dense
+              checked={namedOnly}
+              onChange={setNamedOnly}
+              disabled={pending}
+              label="Only clients with a name"
+            />
+          </div>
+        )}
 
         <Tag tone="info">
           Field mappings, match keys, and target asset layout are

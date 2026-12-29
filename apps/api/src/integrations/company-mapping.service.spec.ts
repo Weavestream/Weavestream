@@ -62,6 +62,53 @@ describe('IntegrationCompanyMappingService', () => {
     }, meta)).rejects.toBeInstanceOf(ConflictException);
   });
 
+  describe('UniFi: a console and its sites are never mapped together', () => {
+    const HOST = 'HOST-1:99';
+    const unifi = (mappings: Array<{ externalOrgId: string; externalOrgName: string | null }>) => {
+      const ctx = setup();
+      ctx.prisma.integration.findUnique.mockResolvedValue({ id: 'integration', driver: 'unifi' });
+      ctx.prisma.integrationCompanyMapping.findMany.mockResolvedValue(mappings as never);
+      return ctx;
+    };
+    const input = (externalOrgId: string) => ({ companyId: 'company-a', externalOrgId, enabled: true, filter: {} });
+
+    it('refuses a site of a console already mapped as a whole, and names that mapping', async () => {
+      const { service, prisma } = unifi([{ externalOrgId: HOST, externalOrgName: 'Head Office UDM' }]);
+      const err = await service.create(actor, 'integration', input(`${HOST}|s1`), meta).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as Error).message).toContain('Head Office UDM');
+      expect(prisma.integrationCompanyMapping.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a whole console when one of its sites is already mapped', async () => {
+      const { service, prisma } = unifi([{ externalOrgId: `${HOST}|s1`, externalOrgName: 'Customer One' }]);
+      const err = await service.create(actor, 'integration', input(HOST), meta).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as Error).message).toContain('Customer One');
+      expect(prisma.integrationCompanyMapping.create).not.toHaveBeenCalled();
+    });
+
+    it('takes an integration-wide lock before it looks, so two creates cannot both pass', async () => {
+      const { service, prisma } = unifi([]);
+      await service.create(actor, 'integration', input(`${HOST}|s1`), meta);
+      const locks = prisma.$executeRaw.mock.calls.map((c) => JSON.stringify(c));
+      expect(locks.some((l) => l.includes('integration-mapping-overlap:integration'))).toBe(true);
+      expect(prisma.integrationCompanyMapping.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets another site of the same console through', async () => {
+      const { service, prisma } = unifi([{ externalOrgId: `${HOST}|s1`, externalOrgName: 'Customer One' }]);
+      await service.create(actor, 'integration', input(`${HOST}|s2`), meta);
+      expect(prisma.integrationCompanyMapping.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks nothing of other drivers', async () => {
+      const { service, prisma } = setup();
+      await service.create(actor, 'integration', input(`${HOST}|s1`), meta);
+      expect(prisma.integrationCompanyMapping.findMany).not.toHaveBeenCalled();
+    });
+  });
+
   it('rejects missing and archived companies before writing', async () => {
     const { service, prisma } = setup();
     prisma.company.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'archived', archivedAt: new Date() });

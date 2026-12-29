@@ -155,8 +155,8 @@ describe('HaloPSA descriptor', () => {
     expect(d.secretFields.map((f) => f.key)).toEqual(['clientId', 'clientSecret']);
     expect(d.capabilities.companyProfile).toBe(true);
     expect(d.capabilities.matchSuggestions).toBe(true);
-    // Opt-in: no other driver offers it.
-    expect(new IntegrationDriverRegistry().list().filter((x) => x.capabilities.matchSuggestions).map((x) => x.key)).toEqual(['halopsa']);
+    // Opt-in: only the drivers that declare it (HaloPSA, UniFi) offer it.
+    expect(new IntegrationDriverRegistry().list().filter((x) => x.capabilities.matchSuggestions).map((x) => x.key).sort()).toEqual(['halopsa', 'unifi']);
     expect(d.setupGuide?.map((s) => s.id)).toEqual(Object.values(HALOPSA_SETUP_STEP));
   });
 

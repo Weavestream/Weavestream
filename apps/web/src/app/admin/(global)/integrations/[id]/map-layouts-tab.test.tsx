@@ -336,3 +336,41 @@ describe('Map layouts standard fields', () => {
     expect(standardSelect('Hostname')).toHaveValue('__create_field__');
   });
 });
+
+describe('Map layouts: exclusive resources turned on together', () => {
+  const match = { sourceField: 'mac', layoutHints: [], fieldHints: [] };
+  const unifiLike = { resources: [
+    { key: 'devices', label: 'Devices', targetKind: 'asset', targetConfig: {}, dependsOnResourceKeys: [], mutuallyExclusiveWith: ['switches'], matchSuggestions: match },
+    { key: 'switches', label: 'Switches', targetKind: 'asset', targetConfig: {}, dependsOnResourceKeys: [], mutuallyExclusiveWith: ['devices'], matchSuggestions: match },
+    { key: 'clients', label: 'Clients', targetKind: 'asset', targetConfig: {}, dependsOnResourceKeys: [], matchSuggestions: match },
+  ] };
+  const WARNING = 'Devices and Switches are both turned on, so each device will be written twice. Turn one off.';
+
+  function renderWith(driver: unknown, enabled: Record<string, boolean>) {
+    apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (path === '/layouts') return { ok: true, data: { items: [] } };
+      if (path.endsWith('/field-mappings') && !init) return { ok: true, data: [] };
+      return { ok: true, data: row('devices') };
+    });
+    const resources = Object.entries(enabled).map(([key, on]) => row(key, { enabled: on }));
+    render(<MapLayoutsTab integration={{ id: 'i1', resources } as never} driver={driver as never} />);
+  }
+
+  it('shows the warning when an exclusive pair is both turned on', async () => {
+    renderWith(unifiLike, { devices: true, switches: true, clients: true });
+    expect(await screen.findByText(WARNING)).toBeInTheDocument();
+  });
+
+  it('shows no warning when only one side of the pair is on', async () => {
+    renderWith(unifiLike, { devices: true, switches: false, clients: true });
+    await screen.findByLabelText('Layout', { selector: '#map-layout-devices' });
+    expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
+  });
+
+  it('shows no warning for a driver that declares no exclusive resources', async () => {
+    const plain = { resources: unifiLike.resources.map(({ mutuallyExclusiveWith: _omit, ...r }) => r) };
+    renderWith(plain, { devices: true, switches: true, clients: true });
+    await screen.findByLabelText('Layout', { selector: '#map-layout-devices' });
+    expect(screen.queryByText(/written twice/)).not.toBeInTheDocument();
+  });
+});
