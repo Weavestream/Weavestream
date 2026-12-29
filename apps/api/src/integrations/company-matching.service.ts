@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import {
   domainOf,
   normalizeCompanyName,
+  suggestMatches,
   type BulkCreateMappingsInput,
   type BulkMappingResultDto,
   type CompanyMatchSuggestionDto,
@@ -480,6 +481,7 @@ export function buildSuggestions(
   }
   const suggestions: CompanyMatchSuggestionDto[] = [];
   const unmatched: CompanyMatchSuggestionsDto['unmatched'] = [];
+  const fuzzyCandidates = companies.map((c) => ({ id: c.id, name: c.name }));
   for (const org of orgs) {
     const push = (hits: CandidateCompany[], reason: string, review: boolean) => {
       for (const company of hits) {
@@ -514,6 +516,37 @@ export function buildSuggestions(
           tier: 'domain',
           reason: `Email domain ${overlap.get(company.id)}`,
           ambiguous: hits.length > 1,
+        });
+      }
+      continue;
+    }
+    // Last resort, only when no name, alias or domain matched: a close name.
+    // A tie is listed for the operator to pick, never picked here.
+    const fuzzy = suggestMatches(org.name, fuzzyCandidates);
+    if (fuzzy.status === 'match') {
+      suggestions.push({
+        externalOrgId: org.externalId,
+        externalOrgName: org.name,
+        companyId: fuzzy.candidate.id,
+        companyName: fuzzy.candidate.name,
+        tier: 'fuzzy',
+        reason: 'Similar name',
+        ambiguous: false,
+        score: fuzzy.score,
+      });
+      continue;
+    }
+    if (fuzzy.status === 'tie') {
+      for (const c of fuzzy.candidates) {
+        suggestions.push({
+          externalOrgId: org.externalId,
+          externalOrgName: org.name,
+          companyId: c.id,
+          companyName: c.name,
+          tier: 'fuzzy',
+          reason: 'Similar name',
+          ambiguous: true,
+          score: c.score,
         });
       }
       continue;

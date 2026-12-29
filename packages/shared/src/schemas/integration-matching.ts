@@ -15,7 +15,7 @@ import { companySlugSchema } from './company.js';
  * There is no `exact` tier: Weavestream records no external id on a
  * company today, so a recorded-id match cannot be offered.
  */
-export const companyMatchTierSchema = z.enum(['name', 'domain']);
+export const companyMatchTierSchema = z.enum(['name', 'domain', 'fuzzy']);
 export type CompanyMatchTier = z.infer<typeof companyMatchTierSchema>;
 
 export const companyMatchSuggestionSchema = z.object({
@@ -24,10 +24,12 @@ export const companyMatchSuggestionSchema = z.object({
   companyId: z.guid(),
   companyName: z.string(),
   tier: companyMatchTierSchema,
-  /** Fixed operator text naming what matched (a domain, "name", "parent name"). */
+  /** Fixed operator text naming what matched (a domain, "name", "parent name", "Similar name"). */
   reason: z.string(),
   /** Not a clean one-to-one name or domain match (several candidates, or only a parent name): the operator must pick. */
   ambiguous: z.boolean(),
+  /** Similarity 0..1 for a `fuzzy` suggestion (see `suggestMatches`). Absent for the other tiers. */
+  score: z.number().min(0).max(1).optional(),
 });
 export type CompanyMatchSuggestionDto = z.infer<typeof companyMatchSuggestionSchema>;
 
@@ -149,6 +151,110 @@ export function normalizeCompanyName(raw: string): string {
   if (tokens[0] === 'the' && tokens.length > 1) tokens.shift();
   while (tokens.length > 1 && LEGAL_SUFFIXES.has(tokens[tokens.length - 1]!)) tokens.pop();
   return tokens.join(' ');
+}
+
+/** A fuzzy name match needs at least this similarity (0..1). */
+export const COMPANY_NAME_MIN_SCORE = 0.75;
+/** Candidates whose similarity is within this of the best one are a tie: the operator must pick. */
+export const COMPANY_NAME_TIE_DELTA = 0.03;
+
+/**
+ * Jaro similarity (0..1) of two strings: matching characters within a
+ * sliding window, penalised for transpositions.
+ */
+function jaro(a: string, b: string): number {
+  if (a === b) return 1;
+  const la = a.length;
+  const lb = b.length;
+  if (la === 0 || lb === 0) return 0;
+  const window = Math.max(0, Math.floor(Math.max(la, lb) / 2) - 1);
+  const aHit = new Array<boolean>(la).fill(false);
+  const bHit = new Array<boolean>(lb).fill(false);
+  let matches = 0;
+  for (let i = 0; i < la; i++) {
+    const to = Math.min(i + window + 1, lb);
+    for (let j = Math.max(0, i - window); j < to; j++) {
+      if (!bHit[j] && a[i] === b[j]) {
+        aHit[i] = true;
+        bHit[j] = true;
+        matches++;
+        break;
+      }
+    }
+  }
+  if (matches === 0) return 0;
+  let halfTranspositions = 0;
+  let k = 0;
+  for (let i = 0; i < la; i++) {
+    if (!aHit[i]) continue;
+    while (!bHit[k]) k++;
+    if (a[i] !== b[k]) halfTranspositions++;
+    k++;
+  }
+  const t = halfTranspositions / 2;
+  return (matches / la + matches / lb + (matches - t) / matches) / 3;
+}
+
+/**
+ * Jaro-Winkler similarity (0..1). The common-prefix bonus (up to 4
+ * characters) applies only above the usual 0.7 Jaro floor, so unrelated
+ * strings that share a first letter are not lifted.
+ */
+export function jaroWinkler(a: string, b: string): number {
+  const j = jaro(a, b);
+  if (j <= 0.7) return j;
+  let prefix = 0;
+  while (prefix < 4 && prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
+  return j + prefix * 0.1 * (1 - j);
+}
+
+/**
+ * Similarity of two company names, 0..1: both are folded with
+ * `normalizeCompanyName`, then compared with Jaro-Winkler. Equal folded
+ * names score 1; an empty fold scores 0, so it never matches.
+ */
+export function companyNameSimilarity(a: string, b: string): number {
+  const x = normalizeCompanyName(a);
+  const y = normalizeCompanyName(b);
+  if (!x || !y) return 0;
+  if (x === y) return 1;
+  return jaroWinkler(x, y);
+}
+
+export interface CompanyNameCandidate {
+  id: string;
+  name: string;
+}
+
+export type CompanyNameMatch =
+  | { status: 'none' }
+  | { status: 'match'; candidate: CompanyNameCandidate; score: number }
+  | { status: 'tie'; candidates: Array<CompanyNameCandidate & { score: number }> };
+
+/**
+ * The best of `candidates` for an upstream organization name.
+ *
+ * Candidates scoring below `minScore` are dropped. When the best two are
+ * within `tieDelta` of each other, every candidate within `tieDelta` of the
+ * best is returned as a tie: nothing is picked for the operator. Ties are
+ * ordered by score, then id, so the result is deterministic.
+ */
+export function suggestMatches(
+  upstreamName: string,
+  candidates: readonly CompanyNameCandidate[],
+  options: { minScore?: number; tieDelta?: number } = {},
+): CompanyNameMatch {
+  const minScore = options.minScore ?? COMPANY_NAME_MIN_SCORE;
+  const tieDelta = options.tieDelta ?? COMPANY_NAME_TIE_DELTA;
+  const scored = candidates
+    .map((c) => ({ id: c.id, name: c.name, score: companyNameSimilarity(upstreamName, c.name) }))
+    .filter((c) => c.score >= minScore)
+    .sort((p, q) => q.score - p.score || (p.id < q.id ? -1 : p.id > q.id ? 1 : 0));
+  const best = scored[0];
+  if (!best) return { status: 'none' };
+  const close = scored.filter((c) => best.score - c.score <= tieDelta);
+  if (close.length > 1) return { status: 'tie', candidates: close };
+  return { status: 'match', candidate: { id: best.id, name: best.name }, score: best.score };
 }
 
 /**
