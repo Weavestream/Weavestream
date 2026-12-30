@@ -45,6 +45,35 @@ describe('buildSuggestions', () => {
   it('never matches empty folded names', () => {
     expect(buildSuggestions([org('1', '***')], [company('a', '***')], null).suggestions).toEqual([]);
   });
+
+  it('suggests a close name as a fuzzy match with its score, not picked for the operator', () => {
+    const r = buildSuggestions([org('1', 'Brightpath Systems')], [company('a', 'Brightpath Systems Europe')], null);
+    expect(r.suggestions).toEqual([expect.objectContaining({ externalOrgId: '1', companyId: 'a', tier: 'fuzzy', ambiguous: false, reason: 'Similar name' })]);
+    expect(r.suggestions[0]!.score).toBeGreaterThanOrEqual(0.75);
+    expect(r.unmatched).toEqual([]);
+  });
+
+  it('lists a fuzzy tie as ambiguous, one suggestion per close company', () => {
+    const r = buildSuggestions([org('1', 'Brightpath Systems')], [company('east', 'Brightpath Systems East'), company('west', 'Brightpath Systems West')], null);
+    expect(pick(r)).toEqual([['1', 'east', 'fuzzy', true], ['1', 'west', 'fuzzy', true]]);
+  });
+
+  it('leaves an organization with no close name unmatched', () => {
+    const r = buildSuggestions([org('1', 'Northwind Traders')], [company('a', 'Blue Harbour Holdings')], null);
+    expect(r.suggestions).toEqual([]);
+    expect(r.unmatched).toEqual([{ externalOrgId: '1', name: 'Northwind Traders' }]);
+  });
+
+  it('keeps an exact name match over a close one, with no fuzzy suggestion beside it', () => {
+    const r = buildSuggestions([org('1', 'Acme')], [company('a', 'Acme'), company('b', 'Acme Systems')], null);
+    expect(pick(r)).toEqual([['1', 'a', 'name', false]]);
+  });
+
+  it('flags a fuzzy match whose company is already mapped to another organization', () => {
+    const r = buildSuggestions([org('1', 'Brightpath Systems')], [company('a', 'Brightpath Systems Europe')], null, new Set(['a']));
+    expect(pick(r)).toEqual([['1', 'a', 'fuzzy', true]]);
+    expect(r.suggestions[0]!.reason).toContain('already mapped');
+  });
 });
 
 describe('IntegrationCompanyMatchingService', () => {
@@ -106,6 +135,12 @@ describe('IntegrationCompanyMatchingService', () => {
     expect((await setup().service.suggest(admin, 'int')).suggestions.map((s) => s.companyId)).toEqual(['a', 'b']);
     const full = { id: 'u', role: 'OPERATOR', globalAccess: 'FULL' } as never;
     expect((await setup().service.suggest(full, 'int')).suggestions.map((s) => s.companyId)).toEqual(['a', 'b']);
+  });
+
+  it('suggests by name for a driver that lists orgs but reports no email domains', async () => {
+    const r = await setup({ orgs: [org('1', 'Example Ltd'), org('2', 'Nowhere Co')] }).service.suggest(admin, 'int');
+    expect(pick(r)).toEqual([['1', 'a', 'name', false]]);
+    expect(r.domainTier).toBe(false);
   });
 
   it('leaves out organizations that are already mapped', async () => {

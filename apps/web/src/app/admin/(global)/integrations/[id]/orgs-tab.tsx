@@ -9,7 +9,7 @@ import type {
 } from '@weavestream/shared';
 import { Btn, Icon, Tag } from '../../../../../components/ui';
 import { credentialsReady } from '../integration-credentials';
-import { MatchSuggestions } from './match-suggestions';
+import { OrgMatching } from './org-matching';
 import { CreateMappingDialog } from './create-mapping-dialog';
 import { MappingDetailDialog } from './mapping-detail-dialog';
 
@@ -39,8 +39,6 @@ export function OrgsTab({
 }) {
   const router = useRouter();
   const [createOpen, setCreateOpen] = useState(false);
-  const [suggestOpen, setSuggestOpen] = useState(false);
-  const [suggestLoaded, setSuggestLoaded] = useState(false);
   const [editing, setEditing] = useState<IntegrationCompanyMappingDto | null>(null);
 
   // Phase 11.1 — layout / match-key / field-mappings live per resource.
@@ -52,6 +50,8 @@ export function OrgsTab({
   );
   const hasConfiguredResource = configuredResources.length > 0;
   const ready = credentialsReady(integration);
+  // The matching screen replaces the flat list for drivers that suggest matches, and only for users who may map.
+  const matchingScreen = driver !== null && driver.capabilities.matchSuggestions === true && canMapOrganizations;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -87,14 +87,6 @@ export function OrgsTab({
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {driver?.capabilities.matchSuggestions && canMapOrganizations && (
-            <Btn size="sm" onClick={() => {
-              setSuggestOpen((open) => !open);
-              setSuggestLoaded(true);
-            }} disabled={!ready}>
-              {suggestOpen ? 'Hide suggestions' : 'Suggest matches'}
-            </Btn>
-          )}
           {canMapOrganizations && (
             <Btn
               kind="primary"
@@ -124,14 +116,16 @@ export function OrgsTab({
         </Tag>
       )}
 
-      {suggestLoaded && driver && (
-        // Hidden, not unmounted: showing it again reads nothing again.
-        <div style={{ display: suggestOpen ? 'block' : 'none' }}>
-          <MatchSuggestions integrationId={integration.id} driverLabel={driver.label} canCreateCompanies={canManageCompanies} changedAction={() => router.refresh()} />
-        </div>
-      )}
-
-      {mappings.length === 0 ? (
+      {matchingScreen && driver ? (
+        <OrgMatching
+          integration={integration}
+          mappings={mappings}
+          driver={driver}
+          canManageCompanies={canManageCompanies}
+          ready={ready}
+          changedAction={() => router.refresh()}
+        />
+      ) : mappings.length === 0 ? (
         <div
           style={{
             padding: 32,

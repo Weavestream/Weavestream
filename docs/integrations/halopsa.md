@@ -39,19 +39,25 @@ Changing the base URL or the tenant asks for the credentials again, so a saved s
 
 ## Match clients to companies
 
-**Organizations > Suggest matches** compares unmapped Halo clients with your companies. Suggestions and mapping a client take full access to every company, because an unmapped client may be anyone's:
+The **Organizations** tab lists every Halo client in one place, split into **Unmatched** and **Matched**. Each unmatched client shows its best suggested company. Suggestions and mapping a client take full access to every company, because an unmapped client may be anyone's:
 
 | Match | What is compared | Accepted by **Accept all exact** |
 |---|---|---|
 | Name | The client name and company name, ignoring case, accents, punctuation, a leading "The" and endings such as Ltd, Limited or PLC | Yes, when it is one client and one company |
 | Top-level name | The client's top-level name, only when no other client shares it | No, review it |
 | Email domain | The email domains of the client's users against the company's website and monitored domains. Shared mailbox providers are ignored | No, review it |
+| Similar name | Only when nothing above matched: the company whose name is closest, shown with its match as a percentage | No, review it |
 
-For a Halo with more than 5,000 users the email domains are not compared. Halo is read at most once a minute for this list, and hiding and showing it reads nothing again.
+For a Halo with more than 5,000 users the email domains are not compared. Halo is read at most once a minute for this list. Suggestions load when the tab opens, and **Refresh** reads them again.
 
-When several companies fit one client, or several clients fit one company, the rows are marked **review**. There is no match on a recorded Halo id, because Weavestream stores none on a company.
+When several companies fit one client, or several clients fit one company, the row is marked **Review**. When two or more companies have a similarly close name, the row says **Multiple close matches** and no company is picked for you. There is no match on a recorded Halo id, because Weavestream stores none on a company.
 
-Clients that match nothing are listed under **No matching company**. Select some and press **Create companies** to create and map them. Weavestream asks you to confirm and to verify your identity, and it needs permission to manage companies. No company is ever created without that. Companies are created 25 at a time. If something fails part-way, the ones already created stay, and each of the others is listed with the reason and stays selected.
+Filter the unmatched list by **Suggested matches** or **No suggested matches**, and search by client name or id. To map clients:
+
+- **Match to a company...** in a row's menu maps that one client to the company you choose.
+- Select rows and press **Accept suggested** to map each selected client to its suggested company. Rows that need review are left out and counted.
+- **Accept all exact** maps every client with an exact one-to-one name match.
+- Select clients with no suggestion and press **Create companies** to create and map them. Weavestream asks you to confirm and to verify your identity, and it needs permission to manage companies. No company is ever created without that. Companies are created 25 at a time. If something fails part-way, the ones already created stay, and each of the others is listed with the reason and stays selected.
 
 ## People shared with Microsoft 365
 

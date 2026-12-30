@@ -2,12 +2,16 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import type {
+  CompanyMatchSuggestionDto,
+  CompanyMatchSuggestionsDto,
   DriverDescriptor,
   IntegrationCompanyMappingDto,
   SourceOrgDto,
 } from '@weavestream/shared';
 import { problemMessage } from '@weavestream/shared';
 import { apiFetch } from '../../../../../lib/api';
+import { scoreText } from './org-matching-model';
+import { sortUpstreamOrgs } from '../upstream-org-order';
 import {
   Btn,
   CompanyPicker,
@@ -55,12 +59,39 @@ export function CreateMappingDialog({
   const [company, setCompany] = useState<CompanyPickerValue | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<CompanyMatchSuggestionDto[]>([]);
 
   const supportsListOrgs = driver?.capabilities.listSourceOrgs ?? false;
   const claimedExternalIds = useMemo(
     () => new Set(existingExternalOrgIds),
     [existingExternalOrgIds],
   );
+  // Read-only hint for the selected organization; nothing is applied from it.
+  const orgSuggestions = useMemo(
+    () => (externalOrg ? suggestions.filter((s) => s.externalOrgId === externalOrg.externalId) : []),
+    [suggestions, externalOrg],
+  );
+
+  useEffect(() => {
+    if (!supportsListOrgs) return;
+    let cancelled = false;
+    (async () => {
+      // A refusal (the actor may not see every company) or a failure shows nothing: the hint is optional.
+      let next: CompanyMatchSuggestionDto[] = [];
+      try {
+        const res = await apiFetch<CompanyMatchSuggestionsDto>(
+          `/admin/integrations/${integrationId}/mapping-suggestions`,
+        );
+        if (res?.ok && res.data) next = res.data.suggestions;
+      } catch {
+        // Optional hint: the organization list and manual choice still work without it.
+      }
+      if (!cancelled) setSuggestions(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [integrationId, supportsListOrgs]);
 
   useEffect(() => {
     if (!supportsListOrgs) return;
@@ -80,7 +111,7 @@ export function CreateMappingDialog({
         );
         return;
       }
-      setOrgs(res.data.orgs);
+      setOrgs(sortUpstreamOrgs(res.data.orgs));
     })();
     return () => {
       cancelled = true;
@@ -190,6 +221,8 @@ export function CreateMappingDialog({
           </Field>
         )}
 
+        {orgSuggestions.length > 0 && <SuggestionHint rows={orgSuggestions} />}
+
         <Field
           label="Weavestream company"
           help="Synced records will be inserted into this tenant."
@@ -214,6 +247,28 @@ export function CreateMappingDialog({
         )}
       </div>
     </Dialog>
+  );
+}
+
+/** Read-only: names the suggested company and its score; choosing it stays a manual step. */
+function SuggestionHint({ rows }: { rows: CompanyMatchSuggestionDto[] }) {
+  const nowrap: React.CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' };
+  if (rows.length > 1) {
+    return (
+      <Tag tone="warn" style={blockTagStyle}>
+        <span style={nowrap}>Multiple close matches: {rows.map((r) => r.companyName).join(', ')}</span>
+      </Tag>
+    );
+  }
+  const [row] = rows;
+  return (
+    <Tag tone="info" style={blockTagStyle}>
+      <span style={nowrap}>
+        Suggested: {row!.companyName}
+        {row!.score !== undefined ? ` (${scoreText(row!.score)})` : ''}
+        {row!.ambiguous ? `, ${row!.reason}` : ''}
+      </span>
+    </Tag>
   );
 }
 

@@ -16,10 +16,18 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Added
 
 - **A demo for the browser extension.** `apps/browser-extension-demo` is a small site with fake companies and logins, for people who want to try Weavestream Autofill before they set up a server. It runs on Cloudflare and has no connection to a real Weavestream server.
+- **Company suggestions now catch close names.** When an upstream organization matches no company by its exact name, an alias or an email domain, Weavestream suggests the company with a similar name and shows its match as a percentage. When two or more companies are close, the suggestion is flagged **Multiple close matches** and nothing is picked for you. Suggestions appear on the Organizations tab and, read-only, in the **Map an organization** dialog. Nothing is mapped until you confirm it.
+
+### Changed
+
+- **One Organizations matching screen for integrations that suggest matches.** The Organizations tab of such an integration (HaloPSA today) now shows a single list, split into **Unmatched** and **Matched** with counts, in place of the **Suggest matches** button and its two tables. Unmatched organizations show their best suggested company, with its score and a flag when several companies are close. Filter by suggested or no suggested match, search by name or id, and page 25, 50 or 100 at a time. Map one organization, accept suggestions for a selection or all exact matches, or create companies only after you confirm. Suggestions load when the tab opens; **Refresh** re-reads them. Integrations without suggestions, and users without permission to map organizations, keep the plain list.
+- **Organization lists are sorted A to Z.** The organization dropdown in **Map an organization**, and the lists on the Organizations matching screen, show upstream organizations alphabetically by name, ignoring case, with numbers in order (Site 2 before Site 10). This applies to every integration.
+- **"Create companies" skips organizations with a close name.** An organization that now matches an existing company by a similar name is offered as a suggestion instead of a new company, so a near-duplicate is not created by accident.
 
 ### Fixed
 
 - **Browser extension:** a change to another server no longer shows "Could not save the connection" after it was saved, and **Remove connection** now shows the empty form after it deletes the key.
+- **An integration page says when it could not load its driver.** When the list of integration drivers could not be read, the page showed the tabs as if the integration had no driver, which hid driver features without a word. It now shows an error and asks you to reload.
 
 ## [1.21.0] - 2026-12-27
 

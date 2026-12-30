@@ -31,7 +31,7 @@ Describe each asset resource as a `StandardResourceSpec` in one `RESOURCES` reco
 
 ## Company matching and profile
 
-- Set `capabilities.matchSuggestions` to offer **Suggest matches** (name matching over `listSourceOrgs()`, bulk accept, create companies). Off by default.
+- Set `capabilities.matchSuggestions` to give the Organizations tab the matching screen (exact and close name matching over `listSourceOrgs()`, bulk accept, create companies). Off by default.
 - A page may carry `notes`: counts of records left out on purpose. They are shown on the run and change nothing else.
 - `listSourceOrgs()` may return `aliases` (other names of the organization). They are used for match suggestions only, and always need review.
 - `listSourceOrgDomains()` is optional: it adds the email-domain tier of match suggestions. Bound it, and return null past the bound.
