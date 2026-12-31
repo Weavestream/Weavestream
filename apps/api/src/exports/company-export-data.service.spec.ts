@@ -275,6 +275,68 @@ describe('CompanyExportDataService reconstruction export', () => {
       },
     );
 
+    describe.each(['markdown', 'tiptap'] as const)('images in %s articles', (editorMode) => {
+      const image = (n: number, attachedToType: string | null, attachedToId: string | null) => ({
+        id: `00000000-0000-4000-8000-0000000001${n}`,
+        filename: `${n}.png`, mimeType: 'image/png', storageKey: `key-${n}`,
+        width: 10, height: 10, sizeBytes: 1n, createdAt: NOW, attachedToType, attachedToId,
+      });
+      const own = image(10, 'article', null);
+      const unattached = image(11, null, null);
+      const granted = image(12, 'password', 'pw-granted');
+      const hidden = image(13, 'password', 'pw-hidden');
+      const rackPhoto = image(14, 'rack', 'rack-1');
+      const images = [own, unattached, granted, hidden, rackPhoto];
+
+      function articleSetup() {
+        const ctx = outsiderSetup();
+        const urls = images.map((i) => `/api/v1/companies/${ids.company}/uploads/${i.id}/image`);
+        ctx.prisma.article.findMany.mockResolvedValue([{
+          id: ids.article, title: 'Runbook', editorMode, contentPlaintext: '',
+          content: editorMode === 'tiptap'
+            ? { type: 'doc', content: urls.map((src) => ({ type: 'image', attrs: { src } })) }
+            : null,
+          markdownSource: editorMode === 'markdown' ? urls.map((u) => `![](${u})`).join('\n') : null,
+          updatedAt: NOW, archivedAt: null, folder: null,
+        }]);
+        ctx.prisma.password.findMany.mockImplementation(
+          async (args: { select?: { name?: boolean } }) =>
+            args.select?.name ? [] : [{ id: 'pw-granted' }],
+        );
+        ctx.prisma.upload.findMany.mockImplementation(async (args: { where: UploadWhere }) =>
+          images.filter((row) => matchesUpload(row, args.where)),
+        );
+        return ctx;
+      }
+
+      it.each([false, true])(
+        'omits images of password entries the requester cannot open (includePasswords=%s)',
+        async (includePasswords) => {
+          const { prisma, service } = articleSetup();
+          const result = await service.gather(ids.company, { includePasswords, requestedBy: REQUESTER });
+
+          expect(result.articles[0]?.images.map((i) => i.storageKey)).toEqual([
+            own.storageKey, unattached.storageKey, granted.storageKey,
+          ]);
+          // Files of archived entries cannot be opened in the app either.
+          for (const [args] of prisma.password.findMany.mock.calls as Array<[{ where: object }]>) {
+            expect(args.where).toMatchObject({ companyId: ids.company, archivedAt: null });
+          }
+        },
+      );
+
+      it('omits every password image when the export has no requester', async () => {
+        const { service } = articleSetup();
+        jest
+          .spyOn((service as unknown as { logger: { warn: () => void } }).logger, 'warn')
+          .mockImplementation(() => undefined);
+        const result = await service.gather(ids.company, { includePasswords: true });
+        expect(result.articles[0]?.images.map((i) => i.storageKey)).toEqual([
+          own.storageKey, unattached.storageKey,
+        ]);
+      });
+    });
+
     it('keeps the full scope for a user in the global list', async () => {
       const { prisma, service } = setup();
       prisma.systemSetting.findUnique.mockImplementation(async (args: { select?: object }) =>
@@ -902,6 +964,35 @@ describe('CompanyExportDataService reconstruction export', () => {
     expect(active.breezeIntegrationActive).toBe(true);
   });
 });
+
+type UploadCondition = null | string | { not?: string; in?: string[] };
+interface UploadWhere {
+  id?: UploadCondition;
+  attachedToType?: UploadCondition;
+  attachedToId?: UploadCondition;
+  AND?: UploadWhere[];
+  OR?: UploadWhere[];
+}
+
+/** Applies the parts of a Prisma upload filter that decide export access. */
+function matchesUpload(
+  row: { id: string; attachedToType: string | null; attachedToId: string | null },
+  where: UploadWhere,
+): boolean {
+  return (
+    (['id', 'attachedToType', 'attachedToId'] as const).every((key) => {
+      const condition = where[key];
+      const value = row[key];
+      if (condition === undefined) return true;
+      if (condition === null || typeof condition === 'string') return value === condition;
+      // SQL semantics: NULL matches neither `not` nor `in`.
+      if (value === null) return false;
+      return condition.in ? condition.in.includes(value) : value !== condition.not;
+    }) &&
+    (where.AND ?? []).every((w) => matchesUpload(row, w)) &&
+    (!where.OR || where.OR.some((w) => matchesUpload(row, w)))
+  );
+}
 
 function setup() {
   const prisma = {

@@ -26,6 +26,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 - **Browser extension:** a change to another server no longer shows "Could not save the connection" after it was saved, and **Remove connection** now shows the empty form after it deletes the key.
 
+### Security
+
+- **PDF exports no longer include images from password entries that the requester cannot open.** If an article linked to an image attached to a restricted password entry, the company export put that image in the PDF, also when passwords were left out. The export now leaves out these images. It also leaves out files of archived password entries, in articles and in the file list.
+
 ## [1.21.0] - 2026-12-27
 
 ### Added

@@ -350,7 +350,7 @@ export class CompanyExportDataService {
         this.fetchWorkspaceName(),
         this.fetchMembers(companyId),
         this.fetchAssets(companyId, bindings),
-        this.fetchArticles(companyId, bindings),
+        this.fetchArticles(companyId, bindings, passwordScope),
         this.fetchPasswords(companyId, opts.includePasswords, passwordScope),
         this.fetchDomains(companyId),
         this.fetchUploads(companyId, passwordScope),
@@ -725,6 +725,7 @@ export class CompanyExportDataService {
   private async fetchArticles(
     companyId: string,
     bindings: SafeSyncBindingIndex,
+    passwordScope: ExportPasswordScope,
   ): Promise<ExportArticle[]> {
     const staleIds = staleBoundIds(bindings, 'article');
     const rows = await this.prisma.article.findMany({
@@ -766,7 +767,9 @@ export class CompanyExportDataService {
               companyId,
               deletedAt: null,
               id: { in: Array.from(imageIds) },
-              ...excludeRackPhotos,
+              // An article body can link any upload in the company, so the
+              // link itself never proves that the requester may open it.
+              ...(await this.exportableUploadsWhere(companyId, passwordScope)),
             },
             select: {
               id: true,
@@ -941,32 +944,45 @@ export class CompanyExportDataService {
     }));
   }
 
-  private async fetchUploads(
+  /**
+   * Uploads that may appear in this requester's export, as metadata or as
+   * image bytes. Rack photos are left out, and so are files attached to a
+   * password entry the requester cannot open. The readable entries come from
+   * the same policy filter as `fetchPasswords`; archived entries are left
+   * out, as in `UploadsService.assertReadable`.
+   */
+  private async exportableUploadsWhere(
     companyId: string,
     scope: ExportPasswordScope,
-  ): Promise<ExportUpload[]> {
-    // Files attached to an entry the requester cannot open are left out, so
-    // a file name never reveals a hidden entry. The ids of readable entries
-    // come from the same policy filter as `fetchPasswords`.
+  ): Promise<Pick<Prisma.UploadWhereInput, 'AND' | 'OR'>> {
     const readablePasswordIds =
       scope === null
         ? []
         : (
             await this.prisma.password.findMany({
-              where: { companyId, AND: [scope] },
+              where: { companyId, archivedAt: null, AND: [scope] },
               select: { id: true },
             })
           ).map((p) => p.id);
+    return {
+      AND: [excludeRackPhotos],
+      OR: [
+        { attachedToType: null },
+        { attachedToType: { not: 'password' } },
+        { attachedToId: { in: readablePasswordIds } },
+      ],
+    };
+  }
+
+  private async fetchUploads(
+    companyId: string,
+    scope: ExportPasswordScope,
+  ): Promise<ExportUpload[]> {
     const rows = await this.prisma.upload.findMany({
       where: {
         companyId,
         deletedAt: null,
-        AND: [excludeRackPhotos],
-        OR: [
-          { attachedToType: null },
-          { attachedToType: { not: 'password' } },
-          { attachedToId: { in: readablePasswordIds } },
-        ],
+        ...(await this.exportableUploadsWhere(companyId, scope)),
       },
       select: {
         filename: true,
