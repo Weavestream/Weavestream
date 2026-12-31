@@ -25,7 +25,7 @@ jest.mock('../../../../../components/ui', () => ({
 const integration = { id: 'integration-1' } as never;
 const mapping = {
   id: 'mapping-1', companyId: 'company-1', companyName: 'Company One', externalOrgId: 'org-1',
-  externalOrgName: 'Acme', enabled: true, updatedAt: '2026-07-14T00:00:00.000Z',
+  externalOrgName: 'Acme', enabled: true, updatedAt: '2026-07-14T00:00:00.000Z', filter: {},
 } as never;
 
 describe('MappingDetailDialog', () => {
@@ -100,5 +100,80 @@ describe('MappingDetailDialog', () => {
     await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/admin/integrations/integration-1/mappings/mapping-1', {
       method: 'PATCH', body: JSON.stringify({ enabled: true }),
     }));
+  });
+});
+
+describe('MappingDetailDialog client filters (UniFi)', () => {
+  const unifi = { key: 'unifi', label: 'UniFi', capabilities: {} } as never;
+  const withClients = {
+    id: 'integration-1',
+    resources: [{ id: 'r-clients', resourceKey: 'clients', enabled: true }],
+  } as never;
+  const withoutClients = {
+    id: 'integration-1',
+    resources: [{ id: 'r-devices', resourceKey: 'devices', enabled: true }],
+  } as never;
+  const filtered = {
+    ...(mapping as object),
+    filter: { productLines: ['network'], managedOnly: true, clientConnectionTypes: ['wired'], excludeGuestClients: true },
+  } as never;
+
+  beforeEach(() => {
+    apiFetch.mockReset();
+    apiFetch.mockResolvedValue({ ok: true, data: {} });
+    toast.push.mockReset();
+    changedAction.mockReset();
+  });
+
+  it('shows the Client filters section only for UniFi with a Clients resource', () => {
+    const { unmount } = render(<MappingDetailDialog integration={withClients} mapping={mapping} driver={unifi} closeAction={jest.fn()} changedAction={changedAction} />);
+    expect(screen.getByText('Client filters')).toBeInTheDocument();
+    unmount();
+
+    const { unmount: unmountNoClients } = render(<MappingDetailDialog integration={withoutClients} mapping={mapping} driver={unifi} closeAction={jest.fn()} changedAction={changedAction} />);
+    expect(screen.queryByText('Client filters')).not.toBeInTheDocument();
+    unmountNoClients();
+
+    render(<MappingDetailDialog integration={withClients} mapping={mapping} driver={{ key: 'halopsa', label: 'HaloPSA', capabilities: {} } as never} closeAction={jest.fn()} changedAction={changedAction} />);
+    expect(screen.queryByText('Client filters')).not.toBeInTheDocument();
+  });
+
+  it('reflects the saved choices in the boxes', () => {
+    render(<MappingDetailDialog integration={withClients} mapping={filtered} driver={unifi} closeAction={jest.fn()} changedAction={changedAction} />);
+    expect(screen.getByRole('checkbox', { name: 'Wired clients' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Wireless clients' })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Skip guest network clients' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Only clients with a name' })).not.toBeChecked();
+  });
+
+  it('writes the client keys and keeps productLines and managedOnly', async () => {
+    render(<MappingDetailDialog integration={withClients} mapping={filtered} driver={unifi} closeAction={jest.fn()} changedAction={changedAction} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Wireless clients' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Only clients with a name' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(apiFetch).toHaveBeenCalled());
+    const [, init] = apiFetch.mock.calls[0] as [string, { body: string }];
+    expect(JSON.parse(init.body)).toEqual({
+      enabled: true,
+      filter: {
+        productLines: ['network'],
+        managedOnly: true,
+        clientConnectionTypes: ['wired', 'wireless'],
+        excludeGuestClients: true,
+        requireClientName: true,
+      },
+    });
+  });
+
+  it('drops the client keys it no longer needs and keeps the rest of the blob', async () => {
+    render(<MappingDetailDialog integration={withClients} mapping={filtered} driver={unifi} closeAction={jest.fn()} changedAction={changedAction} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Wired clients' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Skip guest network clients' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(apiFetch).toHaveBeenCalled());
+    const [, init] = apiFetch.mock.calls[0] as [string, { body: string }];
+    expect(JSON.parse(init.body).filter).toEqual({ productLines: ['network'], managedOnly: true });
   });
 });

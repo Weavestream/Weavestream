@@ -16,10 +16,23 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Added
 
 - **A demo for the browser extension.** `apps/browser-extension-demo` is a small site with fake companies and logins, for people who want to try Weavestream Autofill before they set up a server. It runs on Cloudflare and has no connection to a real Weavestream server.
+- **UniFi sites can be mapped to companies one by one.** The Organizations list shows one row per site, so a console that serves several customers can be split between them. Devices and clients are read for the mapped site only. A console and its sites cannot be mapped together; existing whole-console mappings keep working until you replace them.
+- UniFi devices can be mapped by kind (switches, access points, gateways, other) to different asset types.
+- **Turning on a UniFi device kind after Devices adopts the existing assets.** When you turn off **Devices** and turn on Switches, Access points, Gateways or Other devices, each device that already has an asset under **Devices** is taken over by its MAC address instead of getting a second asset. The asset keeps its place, its history and its links, and its name and fields follow UniFi from then on. A MAC address that matches two or more assets is skipped and reported on the sync run, and nothing is guessed. Adoption only happens while **Devices** is off, and only within the same company.
+- **UniFi devices show a UniFi section on the asset page.** Each device has Device and Site groups: model, kind, state, firmware, update available, MAC, IP, adoption and last restart, managed, and the console and site names. Devices read through a site also show Health (uptime, heartbeat, CPU, memory, load and uplink throughput), Ports (totals, ports up, PoE in use and one line per port) and Radios (channel, width, standard and retries). The section is read-only. Details are read for every device of a site, paced within UniFi's limit of 100 requests a minute per console, so a large site makes the sync slow (up to about 20 minutes a run at 600 devices). Above 600 devices per site, the rest show **Details not loaded this run**. A failed read shows **Unavailable** without dropping the rest of the section.
+- **UniFi client filters.** Each UniFi organization mapping can narrow its clients: only wired or only wireless clients, skip guest-network clients, or only clients with a name. Empty means no filtering, as before. Filters apply to Clients only. Filters by fixed IP address or by minimum time connected are not offered, because UniFi's client list does not report them reliably. Tightening a filter archives the clients it now excludes after two full syncs at least 12 hours apart, unless a mass-removal hold holds them back.
+- **UniFi Clients are off by default for new integrations.** A new UniFi integration starts with **Clients** off, and with the legacy **Devices** and **Other devices** resources off; switches, access points and gateways stay on. Setup never needs Clients. Existing integrations keep the settings they already have.
+
+### Changed
+
+- **Devices and device-kind resources can no longer be on together.** For UniFi, turning on **Devices** while **Switches**, **Access points**, **Gateways** or **Other devices** is on (or the other way round) is refused, because each device would be written twice. Turning either side off is always allowed. A new UniFi integration starts with **Devices** off.
+- **Warning for existing integrations that have both on.** If an integration already has **Devices** and a device-kind resource turned on, **Map layouts** shows a warning naming the two. Nothing is changed for you: turn one of them off.
 
 ### Fixed
 
 - **Browser extension:** a change to another server no longer shows "Could not save the connection" after it was saved, and **Remove connection** now shows the empty form after it deletes the key.
+- **UniFi consoles with many sites now list every site.** The site list was read one page only.
+- **Company name suggestions now also work for UniFi.** The Organizations tab offers **Suggest matches** for a UniFi integration, and its consoles and sites are compared by name. UniFi reports no email domains, so suggestions use names only.
 
 ## [1.21.0] - 2026-12-27
 

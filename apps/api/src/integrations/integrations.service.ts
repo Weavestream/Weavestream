@@ -29,6 +29,7 @@ import {
   integrationGapsPageSchema,
   reconstructionCompletenessCountsSchema,
   driverResourceDescriptorSchema,
+  mutuallyExclusiveResourceKeys,
   standardFieldTargetCompatible,
 } from '@weavestream/shared';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -938,6 +939,9 @@ export class IntegrationsService {
     const resourceDescriptor = driver.descriptor.resources.find(
       (resource) => resource.key === input.resourceKey,
     )!;
+    if (resourceDescriptor.defaultEnabled ?? true) {
+      await this.assertNoEnabledExclusiveResource(integrationId, driver.descriptor, input.resourceKey);
+    }
     await this.prisma.integrationResource.create({
       data: {
         integrationId,
@@ -979,6 +983,9 @@ export class IntegrationsService {
       (resource) => resource.key === resourceKey,
     )!;
     assertResourcePatchCompatible(resourceDescriptor, input, existing.targetKind);
+    if (input.enabled === true && !existing.enabled) {
+      await this.assertNoEnabledExclusiveResource(integrationId, driver.descriptor, resourceKey);
+    }
     // Validate only a supplied targetConfig. A row saved before every field
     // became descriptor-owned can still hold an operator value; it must not
     // block an unrelated patch such as `enabled`, and it is never written
@@ -1090,6 +1097,9 @@ export class IntegrationsService {
       throw new BadRequestException(
         'Remove the layout and field mappings before creating a new layout.',
       );
+    }
+    if (!existing.enabled) {
+      await this.assertNoEnabledExclusiveResource(integrationId, driver.descriptor, resourceKey);
     }
     await ensureResourceDestination(
       this.prisma,
@@ -1582,6 +1592,32 @@ export class IntegrationsService {
     });
   }
 
+  /**
+   * Refuses turning a resource on while a resource it is mutually exclusive
+   * with (per the descriptor, read in both directions) is enabled: the same
+   * upstream records would be written twice. Turning a resource off never
+   * reaches this check.
+   */
+  private async assertNoEnabledExclusiveResource(
+    integrationId: string,
+    descriptor: DriverDescriptor,
+    resourceKey: string,
+  ): Promise<void> {
+    const exclusive = mutuallyExclusiveResourceKeys(descriptor.resources, resourceKey);
+    if (exclusive.length === 0) return;
+    const blocker = await this.prisma.integrationResource.findFirst({
+      where: { integrationId, enabled: true, resourceKey: { in: exclusive } },
+      select: { resourceKey: true },
+    });
+    if (!blocker) return;
+    const label = (key: string) => descriptor.resources.find((r) => r.key === key)?.label ?? key;
+    const other = label(blocker.resourceKey);
+    const turningOn = label(resourceKey);
+    throw new ConflictException(
+      `${other} and ${turningOn} would write the same device twice. Turn off ${other} before turning on ${turningOn}.`,
+    );
+  }
+
   private assertResourceKey(descriptor: DriverDescriptor, resourceKey: string): void {
     const ok = descriptor.resources.some((r) => r.key === resourceKey);
     if (!ok) {
@@ -1894,6 +1930,22 @@ export function validateResourceRegistry(
           `Resource ${resource.key} has missing dependency ${dependency}.`,
         );
       }
+    }
+    const exclusive = resource.mutuallyExclusiveWith ?? [];
+    for (const other of exclusive) {
+      if (other === resource.key) {
+        throw new BadRequestException(`Resource ${resource.key} cannot be mutually exclusive with itself.`);
+      }
+      if (!resources.has(other)) {
+        throw new BadRequestException(
+          `Resource ${resource.key} lists unknown mutually exclusive resource ${other}.`,
+        );
+      }
+    }
+    if (new Set(exclusive).size !== exclusive.length) {
+      throw new BadRequestException(
+        `Resource ${resource.key} lists a mutually exclusive resource more than once.`,
+      );
     }
     if (resource.targetKind === 'asset' && resource.targetConfig.bindingResourceKey) {
       const binding = resources.get(resource.targetConfig.bindingResourceKey);

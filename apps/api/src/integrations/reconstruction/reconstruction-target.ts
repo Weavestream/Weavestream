@@ -216,6 +216,8 @@ export interface ReconstructionWriteContext {
   keptLocal?: Readonly<Record<string, string>>;
   /** Runner-set with match-first: asset sources this record may co-bind to (see AssetsService). */
   coBindSources?: readonly string[];
+  /** Runner-set when this resource adopts from disabled sibling resources (`adoptsFromResourceKeys`), with their ids. */
+  adoptFromResourceIds?: readonly string[];
   /** Runner-set with `recordFieldDiffs`: the integration priority order and this driver. */
   integrationPriority?: {
     driver: string;
@@ -242,6 +244,8 @@ export interface ReconstructionWriteOutcome {
   fieldDiffs?: Record<string, IntegrationFieldDiff>;
   /** The write adopted an operator-created asset (match-first). */
   adopted?: boolean;
+  /** The asset was adopted from a disabled sibling resource's binding: the runner moves that binding here. */
+  reboundFromResource?: boolean;
   /** A created asset that probably duplicates these (same identity fact): a suggestion, never a merge. */
   sameIdentityCandidates?: string[];
 }
@@ -260,6 +264,8 @@ export interface NativeIntegrationWriteResult {
   fieldChecksums?: Record<string, string>;
   fieldDiffs?: Record<string, IntegrationFieldDiff>;
   adopted?: boolean;
+  /** The write adopted the asset of a disabled sibling resource's binding (`adoptFromResourceIds`). */
+  reboundFromResource?: boolean;
   sameIdentityCandidates?: string[];
 }
 
@@ -592,6 +598,7 @@ export function completedOutcome(
     ...(result.fieldChecksums ? { fieldChecksums: result.fieldChecksums } : {}),
     ...(result.fieldDiffs ? { fieldDiffs: result.fieldDiffs } : {}),
     ...(result.adopted ? { adopted: true } : {}),
+    ...(result.reboundFromResource ? { reboundFromResource: true } : {}),
     ...(result.sameIdentityCandidates?.length ? { sameIdentityCandidates: result.sameIdentityCandidates.slice(0, 5) } : {}),
   };
 }

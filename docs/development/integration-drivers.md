@@ -28,6 +28,8 @@ Describe each asset resource as a `StandardResourceSpec` in one `RESOURCES` reco
 - **Identity guard.** `identityGuardField` names a source field that identifies the record for certain (a person's `entra_object_id`). It only detects conflicts: when the two sides hold different values, the run reports an `identity_conflict` and nothing is written. Precedence does not change. Pages of such a resource take one lock per match value and per asset, shared by all integrations, in the order described in `assets/identity-lock.ts`.
 - **Fill blanks only.** `unverifiedFillsBlanksOnly` is for a source whose records often cannot prove who they are (HaloPSA users). Unless both sides hold the same identity value, its records only fill empty fields and update their own values. Decided on every write, so no state is stored. The field mapping screen says so while the operator has not mapped the identity field; a run is not affected.
 - **Owned facts.** `preferredFields` lists the standard facts this driver should win over the operator's priority order, between verified records only (HaloPSA: a person's phone). Use it only where the source is the place people keep that fact current.
+- **Resources that overlap.** `mutuallyExclusiveWith` lists resource keys that deliver the same upstream records as this one (UniFi: `devices` and its per-kind resources). It is read in both directions, so naming the other side once is enough. Turning a resource on while an exclusive sibling is on is refused with 409; turning one off is always allowed. Map layouts warns an integration that already has both on.
+- **Taking over from another resource.** `adoptsFromResourceKeys` names resources this one replaces. While such a resource is off, a record of this resource takes over the asset that the other resource bound for the same organization mapping, instead of creating a second asset, and the sync binding moves with it. It needs the same asset layout and a single match key; MAC addresses are compared normalised. Two or more candidates are reported on the run and nothing is adopted, and nothing is adopted when a mapping holds more than 2000 candidates. Declare both fields together when a resource is split: exclusion prevents double writes, adoption prevents duplicates.
 
 ## Company matching and profile
 
@@ -61,7 +63,7 @@ Describe each asset resource as a `StandardResourceSpec` in one `RESOURCES` reco
 
 Breeze (typed reconstruction) and the earlier Action1, NinjaOne and UniFi drivers predate this pattern. They write their own fields and do not take part in shared assets. Do not copy them for a new driver.
 
-A driver outside the standard can still return a `section` on its records; the runner stores it the same way. NinjaOne (`ninjaone/ninjaone.sections.ts`) and Action1 (`action1/action1.sections.ts`) do this: operators keep their field mappings, and the section shows the live state around them.
+A driver outside the standard can still return a `section` on its records; the runner stores it the same way. NinjaOne (`ninjaone/ninjaone.sections.ts`), Action1 (`action1/action1.sections.ts`) and UniFi (`unifi/unifi.sections.ts`) do this: operators keep their field mappings, and the section shows the live state around them.
 
 ## Request pacing
 

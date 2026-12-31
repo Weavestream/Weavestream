@@ -17,6 +17,7 @@ import { AUDIT_ACTIONS } from '../audit/audit-actions.js';
 import type { AuthedUser } from '../common/current-user.decorator.js';
 import { PermissionService, allowedCompanyIds } from '../rbac/permission.service.js';
 import { assertStringIdList } from '../common/safe-id-list.js';
+import { findUniFiMappingOverlap, parseUniFiOrgId } from './drivers/unifi/unifi.org-id.js';
 
 interface AuditMeta {
   ip: string;
@@ -129,6 +130,23 @@ export class IntegrationCompanyMappingService {
         // Every create for one (integration, company) takes this lock, so the
         // exclusive check below sees every mapping committed before it.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`integration-mapping:${integrationId}:${input.companyId}`}, 0))`;
+        if (integration.driver === 'unifi') {
+          // A console and its sites clash across companies, so this lock is
+          // integration-wide: two creates cannot both pass the check below.
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`integration-mapping-overlap:${integrationId}`}, 0))`;
+          const mapped = await tx.integrationCompanyMapping.findMany({
+            where: { integrationId },
+            select: { externalOrgId: true, externalOrgName: true },
+          });
+          const clash = findUniFiMappingOverlap(mapped.map((m) => m.externalOrgId), input.externalOrgId);
+          if (clash !== null) {
+            const name = mapped.find((m) => m.externalOrgId === clash)?.externalOrgName ?? clash;
+            const newIsSite = (parseUniFiOrgId(input.externalOrgId)?.siteId ?? null) !== null;
+            throw new ConflictException(newIsSite
+              ? `The console "${name}" is already mapped as a whole. Remove that mapping before mapping its sites.`
+              : `A site of this console is already mapped ("${name}"). Remove it, or map the console's sites instead of the whole console.`);
+          }
+        }
         if (options.exclusive) {
           const taken = await tx.integrationCompanyMapping.count({ where: { integrationId, companyId: input.companyId } });
           if (taken > 0) throw new MappingNotExclusiveError();

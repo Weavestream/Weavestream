@@ -13,7 +13,7 @@ import type {
   LayoutFieldSummary,
   LayoutSummary,
 } from '@weavestream/shared';
-import { problemMessage, standardFieldTargetCompatible } from '@weavestream/shared';
+import { mutuallyExclusiveResourceKeys, problemMessage, standardFieldTargetCompatible } from '@weavestream/shared';
 import { apiFetch } from '../../../../../lib/api';
 import {
   Btn,
@@ -37,6 +37,31 @@ export function matchableResources(driver: DriverDescriptor | null): MatchableRe
     (resource): resource is MatchableResource =>
       resource.targetKind === 'asset' && resource.matchSuggestions !== undefined,
   );
+}
+
+/**
+ * Labels of each mutually exclusive pair whose two resources are both turned
+ * on, each pair once. Existing integrations are warned, never changed.
+ */
+export function exclusivePairsBothOn(
+  driver: DriverDescriptor | null,
+  rows: ReadonlyArray<{ resourceKey: string; enabled: boolean }>,
+): Array<[string, string]> {
+  const resources = driver?.resources ?? [];
+  const on = new Set(rows.filter((row) => row.enabled).map((row) => row.resourceKey));
+  const pairs: Array<[string, string]> = [];
+  const seen = new Set<string>();
+  for (const resource of resources) {
+    if (!on.has(resource.key)) continue;
+    for (const other of mutuallyExclusiveResourceKeys(resources, resource.key)) {
+      if (!on.has(other)) continue;
+      const id = [resource.key, other].sort().join('|');
+      if (seen.has(id)) continue;
+      seen.add(id);
+      pairs.push([resource.label, resources.find((r) => r.key === other)?.label ?? other]);
+    }
+  }
+  return pairs;
 }
 
 export const NEW_LAYOUT = '__new__';
@@ -449,6 +474,11 @@ export function MapLayoutsTab({
           Create new layout and Create field need permission to manage asset layouts.
         </p>
       )}
+      {exclusivePairsBothOn(driver, integration.resources).map(([first, second]) => (
+        <Tag key={`${first}|${second}`} tone="warn">
+          {`${first} and ${second} are both turned on, so each device will be written twice. Turn one off.`}
+        </Tag>
+      ))}
       {loadError && <Tag tone="danger">{loadError}</Tag>}
       {!layouts && !loadError && <Tag tone="default">Loading layouts…</Tag>}
       {layouts &&
