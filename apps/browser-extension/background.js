@@ -8,6 +8,7 @@
  */
 
 import { WeavestreamApi, ApiError, isValidUuid } from './lib/api.js';
+import { captureDecision } from './lib/capture.js';
 import { openApiKey } from './lib/key-store.js';
 import { isPrivateHost, matchUrl, parseHttpUrl, searchTextForPage } from './lib/match.js';
 
@@ -30,6 +31,7 @@ async function getSettings() {
     'companyName',
     'showButton',
     'matchSubdomains',
+    'captureLogins',
     'theme',
   ]);
   return {
@@ -39,6 +41,7 @@ async function getSettings() {
     companyName: stored.companyName || '',
     showButton: stored.showButton !== false,
     matchSubdomains: stored.matchSubdomains === true,
+    captureLogins: stored.captureLogins !== false,
     theme: stored.theme || 'system',
   };
 }
@@ -314,7 +317,11 @@ async function handle(msg, sender) {
   const settings = await getSettings();
   // Every page with a login field asks this, and it needs no key.
   if (msg && msg.type === 'getUi') {
-    return { showButton: settings.showButton, theme: settings.theme };
+    return {
+      showButton: settings.showButton,
+      theme: settings.theme,
+      captureLogins: settings.captureLogins,
+    };
   }
   const { serverUrl, sealedKey } = settings;
   const api = new WeavestreamApi(serverUrl, await openApiKey(sealedKey, serverUrl));
@@ -339,6 +346,73 @@ async function handle(msg, sender) {
       const { password } = await revealVersion(api, entry, msg.reason);
       // The username of the same version, not the one that the page still shows.
       return { username: entry.username, password };
+    }
+
+    /**
+     * From content scripts: a login form was just submitted. Decide whether to
+     * offer to save or update, without sending the page anything it did not
+     * already know: the page gets an action and, for an update, the public row.
+     */
+    case 'captureCandidate': {
+      const pageUrl = frameUrl(sender);
+      if (!pageUrl) throw new ApiError(403, 'Capture is not available in this frame.');
+      if (!settings.captureLogins) return { action: 'skip', reason: 'off' };
+      const typed = String(msg.password || '');
+      if (!typed) return { action: 'skip', reason: 'empty' };
+      const opts = { subdomains: settings.matchSubdomains };
+      const { items, truncated } = await findEntries(
+        api,
+        settings,
+        searchTextForPage(pageUrl, opts),
+        { fresh: true },
+      );
+      const found = items
+        .map((item) => ({ item, kind: matchUrl(item.url, pageUrl, opts) }))
+        .filter((m) => m.kind);
+      found.sort(
+        (a, b) =>
+          (a.kind === b.kind ? 0 : a.kind === 'exact' ? -1 : 1) ||
+          String(a.item.name).localeCompare(String(b.item.name)),
+      );
+      const matches = found.map((m) => publicItem(m.item));
+      const kinds = found.map((m) => m.kind);
+      // Compare before offering: a form that submits the same password again
+      // must not nag. Only a unique exact match is worth the reveal.
+      const storedPassword =
+        !truncated && matches.length === 1 && kinds[0] === 'exact'
+          ? (await revealVersion(api, found[0].item)).password
+          : undefined;
+      const decision = captureDecision({ matches, kinds, truncated, storedPassword, typedPassword: typed });
+      return decision.action === 'update' ? { ...decision, entry: matches[0] } : decision;
+    }
+
+    /** From content scripts: the user answered the save/update question. */
+    case 'captureCommit': {
+      const pageUrl = frameUrl(sender);
+      if (!pageUrl) throw new ApiError(403, 'Capture is not available in this frame.');
+      const password = String(msg.password || '');
+      if (!password) throw new ApiError(400, 'No password to save.');
+      if (msg.action === 'save') {
+        if (!settings.companyId) {
+          throw new ApiError(0, 'Choose a company in the extension settings to save logins.');
+        }
+        const page = parseHttpUrl(pageUrl);
+        await api.createPassword(settings.companyId, {
+          name: page.hostname.replace(/^www\./, ''),
+          username: String(msg.username || ''),
+          url: page.origin,
+          password,
+        });
+        return { saved: true };
+      }
+      if (msg.action === 'update') {
+        assertIds(msg);
+        // The entry must still match this page and be the version that was shown.
+        const entry = await entryForFrame(api, settings, msg, sender);
+        await api.updatePassword(entry.companyId, entry.id, { password });
+        return { saved: true };
+      }
+      throw new ApiError(400, 'Unknown capture action.');
     }
 
     // From the popup only.
@@ -401,13 +475,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true; // keep the message channel open for the async response
 });
 
-// Content scripts cannot read the settings, so tell them about these two.
+// Content scripts cannot read the settings, so tell them about these three.
 chrome.storage.onChanged.addListener(async (changes, area) => {
-  if (area !== 'local' || !('showButton' in changes || 'theme' in changes)) return;
-  const { showButton, theme } = await getSettings();
+  if (
+    area !== 'local' ||
+    !('showButton' in changes || 'theme' in changes || 'captureLogins' in changes)
+  ) {
+    return;
+  }
+  const { showButton, theme, captureLogins } = await getSettings();
   for (const tab of await chrome.tabs.query({})) {
     // Rejects for tabs without the content script, such as chrome:// pages.
-    chrome.tabs.sendMessage(tab.id, { type: 'uiChanged', showButton, theme }).catch(() => {});
+    chrome.tabs.sendMessage(tab.id, { type: 'uiChanged', showButton, theme, captureLogins }).catch(
+      () => {},
+    );
   }
 });
 
