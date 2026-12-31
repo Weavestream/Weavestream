@@ -17,6 +17,10 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 - **A demo for the browser extension.** `apps/browser-extension-demo` is a small site with fake companies and logins, for people who want to try Weavestream Autofill before they set up a server. It runs on Cloudflare and has no connection to a real Weavestream server.
 
+### Changed
+
+- **Columns in a layout's asset list now fit their content.** Each field column was at least 240 pixels wide, so a list with short values such as RAM or IP address needed a horizontal scrollbar. Columns now shrink to the header or the longest value, and **Name** shrinks to the longest name, up to its old width of 320 pixels. Values wider than 360 pixels are cut off with an ellipsis; the asset page shows them in full.
+
 ### Fixed
 
 - **Browser extension:** a change to another server no longer shows "Could not save the connection" after it was saved, and **Remove connection** now shows the empty form after it deletes the key.
