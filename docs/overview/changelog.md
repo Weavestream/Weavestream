@@ -19,6 +19,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Changed
 
+- **Action needed if another machine connects to port 3000: the `web` port now listens on `127.0.0.1` only.** This applies when you download the new `compose.yml`. If your reverse proxy runs on another host, or users connect directly over the LAN, set the new `WEB_BIND_ADDRESS` in `.env` to the Docker host's private IP before you upgrade. A proxy on the Docker host or on the Compose network needs no change. See [Upgrades](../deployment/upgrades.md).
 - **Columns in a layout's asset list now fit their content.** Each field column was at least 240 pixels wide, so a list with short values such as RAM or IP address needed a horizontal scrollbar. Columns now shrink to the header or the longest value, and **Name** shrinks to the longest name, up to its old width of 320 pixels. Values wider than 360 pixels are cut off with an ellipsis; the asset page shows them in full. Thanks to [@DragonRandMCG](https://github.com/DragonRandMCG) for the contribution. ([#202](https://github.com/Weavestream/Weavestream/pull/202))
 - **Weavestream Autofill** has new Chrome Web Store artwork and five screenshots showing how to choose a login, search by company, copy a one-time code, and review a different website before filling.
 
@@ -28,6 +29,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ### Security
 
+- **The default install no longer lets other machines bypass the reverse proxy.** The `web` port was open on every network interface. A client that connected to it directly could forge its IP address, and so avoid IP deny rules and per-IP login limits and put a false address in the audit log.
 - **PDF exports no longer include images from password entries that the requester cannot open.** If an article linked to an image attached to a restricted password entry, the company export put that image in the PDF, also when passwords were left out. The export now leaves out these images. It also leaves out files of archived password entries, in articles and in the file list.
 
 ## [1.21.0] - 2026-12-27

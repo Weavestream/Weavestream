@@ -30,6 +30,10 @@ The default `compose.yml` only exposes the web UI. Postgres and Redis stay inter
 |---|---|---|
 | `WEB_HOST_PORT` | `3000` | Next.js web UI |
 
+| Variable | Default | Notes |
+|---|---|---|
+| `WEB_BIND_ADDRESS` | `127.0.0.1` | Host address that the web port listens on. The default accepts connections from the Docker host only. Set the host's private IP when a reverse proxy on another host, or a trusted LAN, must connect to the port. `0.0.0.0` listens on all IPv4 interfaces. Put an IPv6 address in square brackets. A client that reaches this port without your proxy can forge its IP address: see [Choose who can reach the `web` port](/deployment/tls/#choose-who-can-reach-the-web-port). |
+
 Postgres and Redis are not published to the host by the production compose file. Inspect them with `docker compose exec postgres psql ...` and `docker compose exec redis redis-cli ...`.
 
 For local development, `compose.build.yml` publishes Postgres on `5434` and Redis on `6381`. See [Development Setup](/development/) for the contributor workflow.

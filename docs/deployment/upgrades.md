@@ -69,6 +69,18 @@ echo 'PASSWORD_ENCRYPTION_KEY_KID=2026-01' >> .env
 docker compose up -d
 ```
 
+### Upgrading to the release after 1.21.0: `web` port listens on `127.0.0.1`
+
+The new `compose.yml` publishes the `web` port on `127.0.0.1` only. Your current `compose.yml` keeps its old behavior until you replace it.
+
+Before you replace it, check how clients reach port 3000:
+
+- **Proxy on the Docker host, or in a container on the Compose network:** no change is necessary.
+- **Proxy on another host, or direct LAN access:** set `WEB_BIND_ADDRESS` in `.env` to the Docker host's private IP. Without it, connections are refused.
+- **Proxy in a container on a different Docker network:** connect it to the Weavestream network and use `http://web:3000`.
+
+See [Choose who can reach the `web` port](/deployment/tls/#choose-who-can-reach-the-web-port).
+
 ## Rolling Back
 
 If something goes wrong after an upgrade, roll back by pinning to the previous version:

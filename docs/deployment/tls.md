@@ -23,7 +23,7 @@ Internet → trusted TLS proxy (Nginx/Caddy/Traefik) → web:3000 → api:4000
                                                      postgres / redis
 ```
 
-**Direct exposure of the `web` port (default `3000`) is for local/LAN use only.** `compose.yml` publishes that port on every host interface so a fresh `docker compose up` works out of the box, but that is not a safe internet-facing posture on its own:
+**Direct exposure of the `web` port (default `3000`) is for local/LAN use only.** By default, `compose.yml` publishes that port on `127.0.0.1`, so only the Docker host can reach it. If you set `WEB_BIND_ADDRESS` to open it to other machines, these cases apply:
 
 - With a trusted proxy in front and `TRUST_PROXY_HOPS=1` (the default), `web` resolves the real client IP from the proxy's `X-Forwarded-For` and forwards a single sanitized entry to the API. IP-based controls work correctly.
 - With **no** proxy and `TRUST_PROXY_HOPS=1`, a client can send their own `X-Forwarded-For` and choose the IP that audit logs, per-IP lockout, rate limiting, and IP allow/deny rules see.
@@ -104,7 +104,7 @@ server {
     client_max_body_size 50m;
 
     location / {
-        proxy_pass         http://localhost:3000;
+        proxy_pass         http://127.0.0.1:3000;
         proxy_http_version 1.1;
         proxy_set_header   Upgrade $http_upgrade;
         proxy_set_header   Connection "upgrade";
@@ -122,7 +122,7 @@ Caddy handles certificate issuance and renewal automatically via Let's Encrypt. 
 
 ```
 your-domain.com {
-    reverse_proxy localhost:3000
+    reverse_proxy 127.0.0.1:3000
 
     # Increase upload limit
     request_body {
@@ -176,7 +176,7 @@ These are the expected values. Confirm yours with [Find the correct `TRUST_PROXY
 }
 
 your-domain.com {
-    reverse_proxy localhost:3000
+    reverse_proxy 127.0.0.1:3000
 
     request_body {
         max_size 50MB
@@ -188,7 +188,7 @@ your-domain.com {
 
 **Nginx behind Cloudflare.** The Nginx example above uses `$proxy_add_x_forwarded_for`, which appends the connecting address to any `X-Forwarded-For` the client sent. With `TRUST_PROXY_HOPS=1` that is safe, because Weavestream reads the rightmost entry, which Nginx wrote. With `TRUST_PROXY_HOPS=2`, a client that connects to Nginx directly controls the entry Weavestream reads. Accept connections to Nginx only from Cloudflare's IP ranges, or only from `cloudflared`.
 
-**`cloudflared` straight to `web`.** Point the tunnel's public hostname at `http://web:3000` when `cloudflared` joins the compose network, or at `http://localhost:3000` when it runs on the host. Keep `TRUST_PROXY_HOPS=1`. A request that reaches `web` without the tunnel can choose its own `X-Forwarded-For`, so remove the published `web` port or bind it to loopback (see the next section).
+**`cloudflared` straight to `web`.** Point the tunnel's public hostname at `http://web:3000` when `cloudflared` joins the compose network, or at `http://127.0.0.1:3000` when it runs on the host. Keep `TRUST_PROXY_HOPS=1`. A request that reaches `web` without the tunnel can choose its own `X-Forwarded-For`, so keep the default `WEB_BIND_ADDRESS=127.0.0.1` (see [Choose who can reach the `web` port](#choose-who-can-reach-the-web-port)).
 
 ## Remote MCP (AI apps)
 
@@ -242,18 +242,26 @@ curl -si -X POST https://your-domain.com/mcp -H 'content-type: application/json'
 
 The first two return JSON with `issuer` and `resource` equal to your `APP_URL` (and `APP_URL` + `/mcp`); the last returns `401` with `WWW-Authenticate: Bearer resource_metadata="…"`. The metadata lives at the root of the host, not under `/mcp`: a test of `/mcp/.well-known/…` checks an address no AI app uses, and a dot-path rule may block it.
 
-## Bind `web` to loopback (proxy on the same host)
+## Choose who can reach the `web` port
 
-If your reverse proxy runs on the **same host** as the Compose stack, there's no reason to publish `web` on every interface. Bind it to loopback so the port is reachable only by the local proxy, not by anything else on the network. In `compose.yml`, change the `web` port mapping to:
+`WEB_BIND_ADDRESS` in `.env` sets the host address that the `web` port listens on. The default is `127.0.0.1`: only the Docker host itself can connect.
 
-```yaml
-services:
-  web:
-    ports:
-      - "127.0.0.1:${WEB_HOST_PORT:-3000}:3000"
-```
+| Where the proxy runs | `WEB_BIND_ADDRESS` | Proxy target |
+|---|---|---|
+| On the Docker host | `127.0.0.1` (default) | `http://127.0.0.1:3000` |
+| In a container on the same Compose network | `127.0.0.1` (default) | `http://web:3000` |
+| On another host | The Docker host's private IP, for example `192.168.1.20` | `http://192.168.1.20:3000` |
+| No proxy, trusted LAN only | The Docker host's private IP | — |
 
-Then point the proxy at `127.0.0.1:3000` (the examples above already do). The default mapping (`"${WEB_HOST_PORT:-3000}:3000"`) binds all interfaces, which is only appropriate when the proxy lives on a different host and reaches `web` over the LAN.
+A proxy in a container that is **not** on the Compose network cannot use the host's `127.0.0.1`. Connect that container to the Weavestream network and use `http://web:3000`.
+
+`0.0.0.0` listens on all IPv4 interfaces. Use it only when a private IP is not sufficient.
+
+After you change the value, run `docker compose up -d`.
+
+!!!warning If you open the port, let only the proxy reach it
+A client that connects to the port without the proxy can choose its own IP address. This affects audit logs, per-IP lockout, rate limiting, and IP allow/deny rules. Allow only the proxy's address with a network firewall. Host firewalls such as `ufw` do not filter ports that Docker publishes by default; use Docker's `DOCKER-USER` chain or a firewall outside the host.
+!!!
 
 ## Verify forged `X-Forwarded-For` is ignored
 
@@ -323,6 +331,7 @@ For internal deployments where Let's Encrypt isn't available:
 | Login redirects to `http://` | `APP_URL` is set to `https://` but cookie was set with wrong domain |
 | 413 Request Entity Too Large | Proxy upload size limit lower than `MAX_UPLOAD_MB` |
 | 502 Bad Gateway | `web` container not running or proxy pointing at wrong port |
+| 502 Bad Gateway or connection refused after an upgrade, with the proxy on another host or in a separate container | The `web` port listens only on `127.0.0.1` by default. See [Choose who can reach the `web` port](#choose-who-can-reach-the-web-port). |
 | Audit log shows the proxy IP for every request | `TRUST_PROXY_HOPS` is too low for your edge tier, or the proxy is not setting `X-Forwarded-For` correctly |
 | **Resolved client IP** on the Connection tab is a Docker address (for example `172.18.0.4`) | Check the **Inbound chain** row. If your public IP is in it, `TRUST_PROXY_HOPS` is too low: follow [Find the correct `TRUST_PROXY_HOPS`](#find-the-correct-trust_proxy_hops). If it is not, the client entry was lost before `web`. A proxy replaced `X-Forwarded-For` with the address of the hop in front of it (Caddy with `header_up X-Forwarded-For {remote_host}`, or Caddy behind `cloudflared` without `trusted_proxies`), or nothing set the header and `web` recorded the proxy's own address (for example with Cloudflare's **Remove visitor IP headers** Managed Transform). Fix the proxy: no `TRUST_PROXY_HOPS` value can recover a lost entry. |
 | An AI app says the server is unreachable or sign-in fails at once | Run the three checks under [Remote MCP](#remote-mcp-ai-apps). A wrong `issuer` or `resource` means `APP_URL` is not the public address; a `403`/`404` on `/.well-known/` or `/mcp` means a proxy, WAF or IP rule blocks it. |

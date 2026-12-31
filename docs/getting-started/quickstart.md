@@ -80,7 +80,17 @@ docker compose ps
 docker compose logs -f api
 ```
 
-The web UI is available at [http://localhost:3000](http://localhost:3000).
+The web UI is available at [http://localhost:3000](http://localhost:3000) on the machine that runs Docker.
+
+!!!Installing on a server or NAS?
+By default, other machines cannot connect to port 3000. For production, put a [reverse proxy](/deployment/tls/) in front. To try Weavestream on a trusted LAN without a proxy, set these values in `.env` with your server's private IP, then run `docker compose up -d` again:
+
+```bash
+WEB_BIND_ADDRESS=192.168.1.20
+APP_URL=http://192.168.1.20:3000
+API_URL=http://192.168.1.20:3000/api
+```
+!!!
 
 ## Step 6 — Create the first admin
 
