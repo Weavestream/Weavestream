@@ -102,11 +102,10 @@ overrides:
   # and argon2's cross-env (^7.0.6). The 7.1 behaviour changes are
   # Windows-only. Drop once the lockfile resolves >=7.1.0 on its own.
   cross-spawn: 7.1.2
-  # GHSA-37g9-w4hg-h9qr (high): memory exhaustion via unbounded automatic
-  # pong replies. Via happy-dom (^8.21.0) under @tiptap/html in apps/web,
-  # and jsdom in tests. Drop once the lockfile resolves >=8.23.0 on its
-  # own.
-  ws: 8.23.1
+  # GHSA-37g9-w4hg-h9qr, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr,
+  # GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525: WebSocket DoS fixes. Drop
+  # once happy-dom and jsdom both resolve >=8.23.4 without the override.
+  ws: 8.23.4
   # 2026-12-02 moderate and low advisories. All four are scope limiters
   # set to a patched version on the existing minor line. Drop each one
   # once its parent resolves a patched version on its own.
@@ -157,16 +156,15 @@ overrides:
   # source imports handlebars. Drop once ts-jest's lockfile entry resolves
   # >=4.7.10 on its own. Pinned exactly, for the same reason as postcss.
   handlebars: 4.7.10
-  # GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c, GHSA-3g3m-2fjr-6pw4.
-  # Nest CLI, Jest, Workbox and test-exclude request glob 10–13. Their
-  # ranges miss the ignore-pattern fixes in 14.0.6. Drop when they all
-  # resolve >=14.0.6 without an override.
-  "glob@>=10 <14.0.6": 14.0.9
-  # GHSA-c859-jr93-m5j4, GHSA-g3hv-75wg-m249.
-  # TypeScript ESLint and test-exclude need the matching and escaping
-  # fixes in 11.0.8. Leave the older v3 and v5 APIs used by other tools
-  # alone. Drop when the affected consumers resolve >=11.0.8 themselves.
-  "minimatch@>=7.4.0 <11.0.8": 11.0.19
+  # GHSA-ph72-6qx5-m2gq and GHSA-w4g8-mp59-hhc3: glob security fixes
+  # for Nest CLI, Jest, Workbox and test-exclude. Their requested ranges
+  # exclude v15. Drop when all resolve >=15.0.14 without the override.
+  "glob@>=10 <15.0.14": 15.0.20
+  # GHSA-p9q2-3w37-w9wr and GHSA-69rp-mmxg-f33g: bound matching work in
+  # TypeScript ESLint and test-exclude. Preserve the v3 and v5 APIs.
+  # Drop when affected consumers resolve >=11.0.25 and the matcher
+  # resolves >=1.1.11 without this override.
+  "minimatch@>=7.4.0 <11.0.25": 11.0.31
 
 supportedArchitectures:
   os:
