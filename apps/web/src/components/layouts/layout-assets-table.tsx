@@ -545,6 +545,16 @@ function LayoutExportMenu({
   );
 }
 
+/**
+ * Field columns size to their content: `DataTable` treats a column's
+ * `width` as a minimum, so keep it small and let the header or the
+ * longest value set the real width. The cap stops one long note from
+ * pushing every other column off screen; the full value is on the
+ * asset page.
+ */
+const FIELD_COLUMN_MIN_WIDTH = 60;
+const FIELD_CELL_MAX_WIDTH = 360;
+
 function layoutColumns({
   layout,
   extras,
@@ -562,6 +572,7 @@ function layoutColumns({
       id: 'name',
       header: 'Name',
       width: 320,
+      fitContent: true,
       sortValue: (r) => r.name.toLowerCase(),
       render: (r) => (
         <span
@@ -593,15 +604,28 @@ function layoutColumns({
     cols.push({
       id: `field:${f.slug}`,
       header: f.name,
-      width: 240,
+      width: FIELD_COLUMN_MIN_WIDTH,
       sortValue: (r) =>
         fieldSortValue(f.fieldType, r.fieldValues[f.slug], r.references, timeZone),
       render: (r) => (
-        <FieldCell
-          fieldType={f.fieldType}
-          value={r.fieldValues[f.slug]}
-          references={r.references}
-        />
+        // `max-content` stops a crowded table from squeezing a chip list
+        // into one chip per line; `nowrap` does the same for dates and
+        // phone numbers.
+        <div
+          style={{
+            width: 'max-content',
+            maxWidth: FIELD_CELL_MAX_WIDTH,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <FieldCell
+            fieldType={f.fieldType}
+            value={r.fieldValues[f.slug]}
+            references={r.references}
+          />
+        </div>
       ),
     });
   }

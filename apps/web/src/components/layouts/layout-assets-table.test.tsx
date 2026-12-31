@@ -393,6 +393,42 @@ describe('LayoutAssetsTable DATETIME sorting', () => {
   });
 });
 
+describe('LayoutAssetsTable column widths', () => {
+  it('lets field columns size to their content, with a cap on long values', () => {
+    renderTable([makeRow('a-1', 'Alpha', 'example.com')]);
+    const header = screen.getByRole('columnheader', { name: 'Admin URL' });
+    expect(parseInt(header.style.minWidth, 10)).toBeLessThanOrEqual(60);
+    expect(header.style.width).toBe('');
+
+    const cell = screen.getByRole('link', { name: 'example.com' }).closest('td')!;
+    expect(cell.firstElementChild).toHaveStyle({
+      maxWidth: '360px',
+      overflow: 'hidden',
+      whiteSpace: 'nowrap',
+    });
+  });
+});
+
+describe('LayoutAssetsTable name column', () => {
+  it('fits the longest name, and locks to an exact width once dragged', () => {
+    renderTable([makeRow('a-1', 'Alpha', 'example.com')]);
+    const header = screen.getByRole('columnheader', { name: /Name/ });
+    const cell = screen.getByRole('link', { name: 'Alpha' }).closest('td')!;
+    expect(header.style.width).toBe('1px');
+    expect(cell.firstElementChild).toHaveStyle({ width: 'max-content', maxWidth: '296px' });
+
+    Object.defineProperty(header, 'offsetWidth', { value: 150 });
+    const handle = within(header).getByRole('separator', { name: 'Resize column' });
+    fireEvent.mouseDown(handle, { clientX: 100 });
+    fireEvent.mouseMove(document, { clientX: 140 });
+    fireEvent.mouseUp(document);
+    expect(header.style.width).toBe('190px');
+
+    fireEvent.doubleClick(handle);
+    expect(header.style.width).toBe('1px');
+  });
+});
+
 describe('LayoutAssetsTable CSV export', () => {
   const download = downloadApiFile as jest.MockedFunction<typeof downloadApiFile>;
   beforeEach(() => download.mockClear());

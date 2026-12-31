@@ -49,6 +49,14 @@ export type DataColumn<T> = {
   id: string;
   header: ReactNode;
   width?: number | string;
+  /**
+   * Shrink a pinned column to its longest value, with the numeric
+   * `width` as the most it may take. Works only when it is the one
+   * pinned column and the table uses the `auto` layout: a second pinned
+   * column needs the exact pixel width before it for its `left` offset.
+   * Dragging the resize handle still sets an exact width.
+   */
+  fitContent?: boolean;
   align?: 'left' | 'right' | 'center';
   mono?: boolean;
   render: (row: T) => ReactNode;
@@ -118,8 +126,10 @@ export function MobileCardRow({
   );
 }
 
+const CELL_PADDING_X = 12;
+
 const cellBase: CSSProperties = {
-  padding: '10px 12px',
+  padding: `10px ${CELL_PADDING_X}px`,
   fontSize: 12.5,
   color: 'var(--text-2)',
   borderBottom: '1px solid var(--line)',
@@ -433,6 +443,14 @@ export function DataTable<T extends { id: string }>({
   const firstColBaseWidth = stickyBaseWidths[0] ?? null;
   const [firstColOverride, setFirstColOverride] = useState<number | null>(null);
 
+  // Until the user drags it, a lone `fitContent` column is sized by the
+  // browser. Its `left` is always 0, so no pixel width is needed.
+  const firstColFits =
+    stickyCount === 1 &&
+    layout === 'auto' &&
+    Boolean(columns[0]?.fitContent) &&
+    firstColOverride == null;
+
   const stickyWidths = useMemo(
     () =>
       stickyBaseWidths.map((w, i) =>
@@ -475,16 +493,19 @@ export function DataTable<T extends { id: string }>({
       if (firstColBaseWidth == null) return;
       e.preventDefault();
       e.stopPropagation();
+      const measured = firstColFits
+        ? e.currentTarget.closest('th')?.offsetWidth
+        : undefined;
       resizeStateRef.current = {
         startX: e.clientX,
-        startWidth: firstColOverride ?? firstColBaseWidth,
+        startWidth: firstColOverride ?? measured ?? firstColBaseWidth,
       };
       document.body.style.cursor = 'col-resize';
       document.body.style.userSelect = 'none';
       document.addEventListener('mousemove', onResizeMove);
       document.addEventListener('mouseup', onResizeEnd);
     },
-    [firstColBaseWidth, firstColOverride, onResizeMove, onResizeEnd],
+    [firstColBaseWidth, firstColFits, firstColOverride, onResizeMove, onResizeEnd],
   );
 
   const onResizeDouble = useCallback(() => {
@@ -647,12 +668,16 @@ export function DataTable<T extends { id: string }>({
               // lock them via width+min+max. Other columns use
               // `minWidth` only — their declared `width` acts as a
               // sensible starting size that content can grow.
+              // A `fitContent` column asks for 1px, so the browser gives
+              // it exactly what its content needs and no spare width.
               const widthStyle: CSSProperties = isSticky
-                ? {
-                    width: effectiveWidth,
-                    minWidth: effectiveWidth,
-                    maxWidth: effectiveWidth,
-                  }
+                ? firstColFits
+                  ? { width: 1 }
+                  : {
+                      width: effectiveWidth,
+                      minWidth: effectiveWidth,
+                      maxWidth: effectiveWidth,
+                    }
                 : c.width !== undefined
                   ? // `fixed` sizes by the declared `width` and ignores a
                     // bare `minWidth`, so under it the width has to be
@@ -788,11 +813,13 @@ export function DataTable<T extends { id: string }>({
                       }
                     : {};
                   const widthStyle: CSSProperties = isSticky
-                    ? {
-                        width: effectiveWidth,
-                        minWidth: effectiveWidth,
-                        maxWidth: effectiveWidth,
-                      }
+                    ? firstColFits
+                      ? { width: 1 }
+                      : {
+                          width: effectiveWidth,
+                          minWidth: effectiveWidth,
+                          maxWidth: effectiveWidth,
+                        }
                     : c.width !== undefined
                       ? layout === 'fixed'
                         ? { width: c.width, minWidth: c.width }
@@ -814,7 +841,19 @@ export function DataTable<T extends { id: string }>({
                         ...stickyStyle,
                       }}
                     >
-                      {c.render(row)}
+                      {isSticky && firstColFits ? (
+                        // Longer values wrap at the column's `width`.
+                        <div
+                          style={{
+                            width: 'max-content',
+                            maxWidth: stickyWidths[idx]! - CELL_PADDING_X * 2,
+                          }}
+                        >
+                          {c.render(row)}
+                        </div>
+                      ) : (
+                        c.render(row)
+                      )}
                     </td>
                   );
                 })}
