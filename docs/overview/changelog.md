@@ -13,6 +13,8 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-12-31
+
 ### Added
 
 - **A demo for the browser extension.** `apps/browser-extension-demo` is a small site with fake companies and logins, for people who want to try Weavestream Autofill before they set up a server. It runs on Cloudflare and has no connection to a real Weavestream server.
@@ -33,6 +35,13 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 
 - **The default install no longer lets other machines bypass the reverse proxy.** The `web` port was open on every network interface. A client that connected to it directly could forge its IP address, and so avoid IP deny rules and per-IP login limits and put a false address in the audit log.
 - **PDF exports no longer include images from password entries that the requester cannot open.** If an article linked to an image attached to a restricted password entry, the company export put that image in the PDF, also when passwords were left out. The export now leaves out these images. It also leaves out files of archived password entries, in articles and in the file list.
+- **Dependency updates clear new security advisories.** `ws` 8.23.4 (in the web app's dependency tree) fixes 4 denial-of-service advisories. `glob`, `minimatch` and `js-yaml` are updated in the build and test tools. ([#203](https://github.com/Weavestream/Weavestream/pull/203))
+- Updated NestJS to 11.2.15 and `jose` to 6.3.1.
+
+### Upgrade notes
+
+- **Check how clients reach port 3000 before you replace `compose.yml`.** The new file publishes the `web` port on `127.0.0.1` only. If your reverse proxy runs on another host, or users connect directly over the LAN, set `WEB_BIND_ADDRESS` in `.env` to the Docker host's private IP first. Without it, connections are refused. If your proxy runs in a container on a different Docker network, connect it to the Weavestream network and use `http://web:3000`. See [Upgrades](../deployment/upgrades.md).
+- This release has no database migrations.
 
 ## [1.21.0] - 2026-12-27
 

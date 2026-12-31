@@ -69,7 +69,7 @@ echo 'PASSWORD_ENCRYPTION_KEY_KID=2026-01' >> .env
 docker compose up -d
 ```
 
-### Upgrading to the release after 1.21.0: `web` port listens on `127.0.0.1`
+### Upgrading to 1.22.0: `web` port listens on `127.0.0.1`
 
 The new `compose.yml` publishes the `web` port on `127.0.0.1` only. Your current `compose.yml` keeps its old behavior until you replace it.
 
