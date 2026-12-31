@@ -554,6 +554,10 @@ function LayoutExportMenu({
  */
 const FIELD_COLUMN_MIN_WIDTH = 60;
 const FIELD_CELL_MAX_WIDTH = 360;
+/** Longest chip label that still fits inside `FIELD_CELL_MAX_WIDTH`. */
+const CHIP_LABEL_MAX_CHARS = 48;
+/** Room for a link's focus outline, which `overflow: hidden` would cut. */
+const FOCUS_OUTLINE_ROOM = 3;
 
 function layoutColumns({
   layout,
@@ -613,8 +617,11 @@ function layoutColumns({
         // phone numbers.
         <div
           style={{
+            boxSizing: 'content-box',
             width: 'max-content',
             maxWidth: FIELD_CELL_MAX_WIDTH,
+            padding: FOCUS_OUTLINE_ROOM,
+            margin: -FOCUS_OUTLINE_ROOM,
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
@@ -922,7 +929,7 @@ function FieldCell({
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
           {chips.slice(0, 4).map((c) => (
             <Tag key={c.key} tone="outline">
-              {c.label}
+              {truncate(c.label, CHIP_LABEL_MAX_CHARS)}
             </Tag>
           ))}
           {chips.length > 4 && <Dim>+{chips.length - 4}</Dim>}
@@ -941,7 +948,7 @@ function FieldCell({
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
           {arr.slice(0, 4).map((v, i) => (
             <Tag key={`${v}-${i}`} tone="outline">
-              {String(v)}
+              {truncate(String(v), CHIP_LABEL_MAX_CHARS)}
             </Tag>
           ))}
           {arr.length > 4 && <Dim>+{arr.length - 4}</Dim>}

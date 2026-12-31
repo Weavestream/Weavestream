@@ -407,6 +407,36 @@ describe('LayoutAssetsTable column widths', () => {
       whiteSpace: 'nowrap',
     });
   });
+
+  it.each(['TAGS', 'MULTISELECT'] as const)(
+    'shortens a long %s chip with an ellipsis so the cell does not cut it',
+    (fieldType) => {
+      const field: LayoutFieldSummary = {
+        ...urlField,
+        id: 'f-chips',
+        name: 'Labels',
+        slug: 'labels',
+        fieldType,
+      };
+      const row = makeRow('a-1', 'Alpha', 'example.com');
+      row.fieldValues = { labels: ['x'.repeat(90), 'Prod'] };
+      render(
+        <ToastProvider>
+          <LayoutAssetsTable
+            basePath="/admin/companies/co-1"
+            layout={{ ...layout, fields: [field] }}
+            rows={[row]}
+            searchTerms={[]}
+            includeArchived={false}
+            canManage={false}
+          />
+        </ToastProvider>,
+      );
+      const table = within(screen.getByRole('table'));
+      expect(table.getByText(`${'x'.repeat(48)}…`)).toBeInTheDocument();
+      expect(table.getByText('Prod')).toBeInTheDocument();
+    },
+  );
 });
 
 describe('LayoutAssetsTable name column', () => {
