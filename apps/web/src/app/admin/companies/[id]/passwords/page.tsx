@@ -10,9 +10,9 @@ import {
 } from '../../../../../lib/server-api/passwords';
 import { canWriteCompany } from '../../../../../lib/roles';
 import { PageBody, PageHeader } from '../../../../../components/shell/page-header';
-import { LayoutSwatch, Panel, Tag } from '../../../../../components/ui';
+import { LayoutSwatch, Panel } from '../../../../../components/ui';
 import { companyCrumbs } from '../../../../../lib/company-crumbs';
-import { buildTerm, lower } from '../../../../../lib/term';
+import { buildTerm } from '../../../../../lib/term';
 import { getSettings } from '../../../../../lib/server-api/settings';
 import { PasswordsBrowser } from './passwords-browser';
 import { NewPasswordAction } from './new-password-action';
@@ -48,9 +48,7 @@ export default async function CompanyPasswordsPage({
   // user toggles "include archived" keeps the archived-only query
   // path untouched — that read is always fresh and not layout-shared.
   const [items, folders] = await Promise.all([
-    archived
-      ? listPasswords(companyId, { archived: true })
-      : getCompanyActivePasswords(companyId),
+    archived ? listPasswords(companyId, { archived: true }) : getCompanyActivePasswords(companyId),
     getCompanyPasswordFolders(companyId),
   ]);
 
@@ -69,27 +67,10 @@ export default async function CompanyPasswordsPage({
         crumbs={companyCrumbs(term, company, { label: 'Passwords' })}
         leading={<LayoutSwatch icon="lock" color="var(--accent)" size={48} />}
         title="Passwords"
-        //description={`Access and manage shared passwords and logins for this ${lower(
-        //  term.one,
-        //)}.`}
         actions={canCreate ? <NewPasswordAction /> : null}
       />
       <PageBody>
-        <Panel
-          title={
-            <span>
-              {items.filter((p) => !p.archivedAt).length} active credential
-              {items.filter((p) => !p.archivedAt).length === 1 ? '' : 's'}
-              {archived && (
-                <Tag tone="outline" style={{ marginLeft: 10 }}>
-                  incl. archived
-                </Tag>
-              )}
-            </span>
-          }
-          noPad
-          fillHeight
-        >
+        <Panel noPad fillHeight>
           <PasswordsBrowser
             companyId={companyId}
             rows={items}

@@ -2,13 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useTransition,
-} from 'react';
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import type {
   PasswordFolderSchema,
   PasswordGeneratorDefaults,
@@ -22,7 +16,6 @@ import {
   type DataColumn,
   Icon,
   MobileCardRow,
-  RAIL_WIDTH,
   RailDisclosure,
   RailDivider,
   RailEditButton,
@@ -60,19 +53,23 @@ interface BrowserProps {
 }
 
 type DialogState =
-  | { kind: 'add'; prefillAssetId?: string }
-  | { kind: 'edit'; row: PasswordSummary }
-  | null;
+  { kind: 'add'; prefillAssetId?: string } | { kind: 'edit'; row: PasswordSummary } | null;
 
 type PasswordColumnPrefs = {
+  showUsername: boolean;
   showPortalVisibility: boolean;
   showStrength: boolean;
+  showTotp: boolean;
+  showUrl: boolean;
 };
 
 const PASSWORD_COLUMN_PREFS_KEY = 'weavestream.passwords.columns.v1';
 const DEFAULT_COLUMN_PREFS: PasswordColumnPrefs = {
+  showUsername: true,
   showPortalVisibility: false,
   showStrength: true,
+  showTotp: true,
+  showUrl: false,
 };
 
 /**
@@ -82,6 +79,8 @@ const DEFAULT_COLUMN_PREFS: PasswordColumnPrefs = {
  * every user's column choices for a cosmetic feature.
  */
 const RAIL_PREF_KEY = 'weavestream.passwords.rail.v1';
+const RAIL_MIN_WIDTH = 180;
+const RAIL_MAX_WIDTH = 320;
 
 /** How many tags the rail lists before the rest go behind "+N more". */
 const TAG_PREVIEW_COUNT = 5;
@@ -113,6 +112,10 @@ export function PasswordsBrowser({
   const isMobile = useIsMobile();
   const { collapsed: railCollapsed, setCollapsed: setRailCollapsed } =
     useRailCollapse(RAIL_PREF_KEY);
+  const railRef = useRef<HTMLDivElement | null>(null);
+  const railDrag = useRef<{ x: number; width: number } | null>(null);
+  const railWidthValue = useRef<number | null>(null);
+  const [railWidth, setRailWidth] = useState<number | null>(null);
   const [isPending, startTransition] = useTransition();
   const [dialog, setDialog] = useState<DialogState>(
     openNew && canManage ? { kind: 'add', prefillAssetId } : null,
@@ -126,12 +129,8 @@ export function PasswordsBrowser({
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
   const [folderBusy, setFolderBusy] = useState(false);
-  const [mobileTab, setMobileTab] = useState<'folders' | 'passwords'>(
-    'passwords',
-  );
-  const [columnPrefs, setColumnPrefs] = useState<PasswordColumnPrefs>(
-    DEFAULT_COLUMN_PREFS,
-  );
+  const [mobileTab, setMobileTab] = useState<'folders' | 'passwords'>('passwords');
+  const [columnPrefs, setColumnPrefs] = useState<PasswordColumnPrefs>(DEFAULT_COLUMN_PREFS);
   const [columnPrefsLoaded, setColumnPrefsLoaded] = useState(false);
   const [editingFolder, setEditingFolder] = useState(false);
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>(() => {
@@ -160,15 +159,12 @@ export function PasswordsBrowser({
   const selectedFolder = useMemo(
     () =>
       typeof folderId === 'string' && folderId !== 'ALL'
-        ? folders.find((f) => f.id === folderId) ?? null
+        ? (folders.find((f) => f.id === folderId) ?? null)
         : null,
     [folderId, folders],
   );
   const selectedFolderPasswordCount = useMemo(
-    () =>
-      selectedFolder
-        ? rows.filter((r) => r.folderId === selectedFolder.id).length
-        : 0,
+    () => (selectedFolder ? rows.filter((r) => r.folderId === selectedFolder.id).length : 0),
     [rows, selectedFolder],
   );
 
@@ -180,6 +176,10 @@ export function PasswordsBrowser({
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<PasswordColumnPrefs>;
         setColumnPrefs({
+          showUsername:
+            typeof parsed.showUsername === 'boolean'
+              ? parsed.showUsername
+              : DEFAULT_COLUMN_PREFS.showUsername,
           showPortalVisibility:
             typeof parsed.showPortalVisibility === 'boolean'
               ? parsed.showPortalVisibility
@@ -188,6 +188,10 @@ export function PasswordsBrowser({
             typeof parsed.showStrength === 'boolean'
               ? parsed.showStrength
               : DEFAULT_COLUMN_PREFS.showStrength,
+          showTotp:
+            typeof parsed.showTotp === 'boolean' ? parsed.showTotp : DEFAULT_COLUMN_PREFS.showTotp,
+          showUrl:
+            typeof parsed.showUrl === 'boolean' ? parsed.showUrl : DEFAULT_COLUMN_PREFS.showUrl,
         });
       }
     } catch {
@@ -200,14 +204,33 @@ export function PasswordsBrowser({
   useEffect(() => {
     if (!columnPrefsLoaded) return;
     try {
-      window.localStorage.setItem(
-        PASSWORD_COLUMN_PREFS_KEY,
-        JSON.stringify(columnPrefs),
-      );
+      window.localStorage.setItem(PASSWORD_COLUMN_PREFS_KEY, JSON.stringify(columnPrefs));
     } catch {
       // Column preferences are nice-to-have; the table still works without storage.
     }
   }, [columnPrefs, columnPrefsLoaded]);
+
+  useEffect(() => {
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, []);
+
+  function setClampedRailWidth(width: number) {
+    const next = Math.max(RAIL_MIN_WIDTH, Math.min(RAIL_MAX_WIDTH, width));
+    railWidthValue.current = next;
+    setRailWidth(next);
+  }
+
+  function finishRailResize() {
+    if (railDrag.current && railWidthValue.current !== null) {
+      setClampedRailWidth(railWidthValue.current);
+    }
+    railDrag.current = null;
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+  }
 
   /**
    * Everything the selected folder holds, before the search box and the
@@ -241,14 +264,12 @@ export function PasswordsBrowser({
       for (const tag of row.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
     const picked = new Set(pickedTags);
-    return Array.from(counts, ([name, count]) => ({ name, count })).sort(
-      (a, b) => {
-        const byPicked = Number(picked.has(b.name)) - Number(picked.has(a.name));
-        if (byPicked !== 0) return byPicked;
-        if (b.count !== a.count) return b.count - a.count;
-        return a.name.localeCompare(b.name);
-      },
-    );
+    return Array.from(counts, ([name, count]) => ({ name, count })).sort((a, b) => {
+      const byPicked = Number(picked.has(b.name)) - Number(picked.has(a.name));
+      if (byPicked !== 0) return byPicked;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.name.localeCompare(b.name);
+    });
   }, [folderScope, pickedTags]);
 
   const visibleTags = useMemo(
@@ -280,9 +301,7 @@ export function PasswordsBrowser({
 
   function toggleTag(name: string) {
     setPickedTags((current) =>
-      current.includes(name)
-        ? current.filter((t) => t !== name)
-        : [...current, name],
+      current.includes(name) ? current.filter((t) => t !== name) : [...current, name],
     );
   }
 
@@ -322,9 +341,7 @@ export function PasswordsBrowser({
     if (parent !== null) {
       setNewFolderParent(parent);
     } else {
-      setNewFolderParent(
-        typeof folderId === 'string' && folderId !== 'ALL' ? folderId : null,
-      );
+      setNewFolderParent(typeof folderId === 'string' && folderId !== 'ALL' ? folderId : null);
     }
     setCreatingFolder(true);
   }
@@ -339,10 +356,7 @@ export function PasswordsBrowser({
     });
     setFolderBusy(false);
     if (!res.ok) {
-      setErr(
-        problemMessage(res.problem) ??
-          'Create folder failed',
-      );
+      setErr(problemMessage(res.problem) ?? 'Create folder failed');
       return;
     }
     setCreatingFolder(false);
@@ -350,12 +364,38 @@ export function PasswordsBrowser({
     startTransition(() => router.refresh());
   }
 
-  const toolbar = (
+  const resultsHeader = (
     <div
       style={{
         borderBottom: '1px solid var(--line)',
+        flexShrink: 0,
       }}
     >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'baseline',
+          gap: 10,
+          padding: '12px 14px 0',
+          minWidth: 0,
+        }}
+      >
+        <strong
+          style={{
+            fontSize: 16,
+            color: 'var(--text)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {folderId === 'ALL' ? 'All passwords' : activeFolderLabel}
+        </strong>
+        <span style={{ color: 'var(--muted)', fontSize: 12, whiteSpace: 'nowrap' }}>
+          {filtered.length} credential{filtered.length === 1 ? '' : 's'}
+        </span>
+        {includeArchived && <Tag tone="outline">incl. archived</Tag>}
+      </div>
       <div
         style={{
           display: 'flex',
@@ -458,6 +498,7 @@ export function PasswordsBrowser({
         >
           <Icon.search size={12} style={{ color: 'var(--muted)' }} />
           <input
+            aria-label="Search credentials"
             placeholder="Search name, username, URL, or tag…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -522,9 +563,7 @@ export function PasswordsBrowser({
             padding: '0 14px 10px',
           }}
         >
-          <span style={{ fontSize: 11, color: 'var(--muted)' }}>
-            Filtered by
-          </span>
+          <span style={{ fontSize: 11, color: 'var(--muted)' }}>Filtered by</span>
           {pickedTags.map((tag) => (
             <button
               key={tag}
@@ -573,7 +612,7 @@ export function PasswordsBrowser({
   const foldersPane = (
     <aside
       style={{
-        width: isMobile ? '100%' : RAIL_WIDTH,
+        width: '100%',
         borderRight: isMobile ? 'none' : '1px solid var(--line)',
         padding: 8,
         // A deep folder tree scrolls in its own pane rather than setting
@@ -757,9 +796,7 @@ export function PasswordsBrowser({
               marginTop: 2,
               // Expanded, a company with a long tag vocabulary scrolls
               // here rather than growing the rail past the fold.
-              ...(tagsExpanded
-                ? { maxHeight: 220, overflowY: 'auto' }
-                : null),
+              ...(tagsExpanded ? { maxHeight: 220, overflowY: 'auto' } : null),
             }}
           >
             {visibleTags.map((t) => (
@@ -795,9 +832,7 @@ export function PasswordsBrowser({
               }}
             >
               <span style={{ width: 12, flexShrink: 0 }} />
-              {tagsExpanded
-                ? 'Show fewer'
-                : `${tagCounts.length - TAG_PREVIEW_COUNT} more…`}
+              {tagsExpanded ? 'Show fewer' : `${tagCounts.length - TAG_PREVIEW_COUNT} more…`}
             </button>
           )}
         </>
@@ -815,6 +850,7 @@ export function PasswordsBrowser({
         minHeight: 0,
       }}
     >
+      {resultsHeader}
       {err && (
         <div
           style={{
@@ -842,14 +878,11 @@ export function PasswordsBrowser({
       ) : (
         <DataTable
           fillHeight
+          stickyTrailingColumns={1}
           columns={passwordColumns({ companyId, columnPrefs })}
           rows={filtered}
           renderMobileCard={(p) => (
-            <PasswordMobileBody
-              row={p}
-              companyId={companyId}
-              columnPrefs={columnPrefs}
-            />
+            <PasswordMobileBody row={p} companyId={companyId} columnPrefs={columnPrefs} />
           )}
         />
       )}
@@ -869,7 +902,6 @@ export function PasswordsBrowser({
         minHeight: 0,
       }}
     >
-      {toolbar}
       {isMobile ? (
         // `flex: 1; min-height: 0` for the same reason the desktop row
         // has it: the panel is height-constrained and clips its
@@ -912,9 +944,7 @@ export function PasswordsBrowser({
                     padding: '10px 12px',
                     background: 'transparent',
                     border: 'none',
-                    borderBottom: active
-                      ? '2px solid var(--accent)'
-                      : '2px solid transparent',
+                    borderBottom: active ? '2px solid var(--accent)' : '2px solid transparent',
                     color: active ? 'var(--text)' : 'var(--muted)',
                     fontSize: 12.5,
                     fontWeight: active ? 600 : 500,
@@ -935,7 +965,76 @@ export function PasswordsBrowser({
         // Was `min-height: 360` and free to grow; now it takes exactly
         // the height the toolbar leaves, and each pane scrolls inside it.
         <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-          {!railCollapsed && foldersPane}
+          {!railCollapsed && (
+            <div
+              ref={railRef}
+              style={{
+                width: railWidth ?? 'clamp(180px, 18%, 240px)',
+                flexShrink: 0,
+                minHeight: 0,
+                display: 'flex',
+                position: 'relative',
+              }}
+            >
+              {foldersPane}
+              <div
+                role="separator"
+                tabIndex={0}
+                aria-label="Resize folders"
+                aria-orientation="vertical"
+                aria-valuemin={RAIL_MIN_WIDTH}
+                aria-valuemax={RAIL_MAX_WIDTH}
+                aria-valuenow={railWidth ?? 220}
+                title="Drag to resize folders · double-click to reset"
+                className="rail-resize-handle"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  railDrag.current = {
+                    x: e.clientX,
+                    width: railRef.current?.getBoundingClientRect().width ?? 220,
+                  };
+                  document.body.style.cursor = 'col-resize';
+                  document.body.style.userSelect = 'none';
+                }}
+                onPointerMove={(e) => {
+                  if (!railDrag.current) return;
+                  const next = Math.max(
+                    RAIL_MIN_WIDTH,
+                    Math.min(
+                      RAIL_MAX_WIDTH,
+                      railDrag.current.width + e.clientX - railDrag.current.x,
+                    ),
+                  );
+                  railWidthValue.current = next;
+                  setRailWidth(next);
+                }}
+                onPointerUp={finishRailResize}
+                onPointerCancel={finishRailResize}
+                onDoubleClick={() => {
+                  railWidthValue.current = null;
+                  setRailWidth(null);
+                }}
+                onKeyDown={(e) => {
+                  const current =
+                    railWidth ?? railRef.current?.getBoundingClientRect().width ?? 220;
+                  const next =
+                    e.key === 'ArrowLeft'
+                      ? current - 12
+                      : e.key === 'ArrowRight'
+                        ? current + 12
+                        : e.key === 'Home'
+                          ? RAIL_MIN_WIDTH
+                          : e.key === 'End'
+                            ? RAIL_MAX_WIDTH
+                            : null;
+                  if (next === null) return;
+                  e.preventDefault();
+                  setClampedRailWidth(next);
+                }}
+              />
+            </div>
+          )}
           {passwordsPane}
         </div>
       )}
@@ -970,6 +1069,12 @@ export function PasswordsBrowser({
   );
 }
 
+function passwordSubtitle(p: PasswordSummary, prefs: PasswordColumnPrefs): string | null {
+  if (!prefs.showUsername) return p.username;
+  if (!prefs.showUrl) return p.url;
+  return null;
+}
+
 function passwordColumns({
   companyId,
   columnPrefs,
@@ -990,11 +1095,6 @@ function passwordColumns({
             minWidth: 0,
             display: 'flex',
             flexDirection: 'column',
-            // A row with no URL centres its name rather than shrinking.
-            // The floor is the measured height of the two-line case
-            // (18.8 + 2 gap + 16.5), so every row lands on the same
-            // height whether or not the credential has a URL — this
-            // cell is the tallest in the row, so it sets the rhythm.
             justifyContent: 'center',
             gap: 2,
             minHeight: 38,
@@ -1038,70 +1138,82 @@ function passwordColumns({
               </Tag>
             )}
           </div>
-          {p.url && (
-            // Host only: the scheme and path are noise at this width, and
-            // the full value stays one hover away.
+          {passwordSubtitle(p, columnPrefs) && (
             <div
-              title={p.url}
+              title={passwordSubtitle(p, columnPrefs) ?? undefined}
               style={{
                 marginLeft: p.color ? 14 : 0,
-                fontSize: 11,
-                color: 'var(--muted)',
+                fontFamily: columnPrefs.showUsername ? undefined : 'var(--font-mono)',
+                fontSize: 12.5,
+                color: 'var(--text-2)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
                 maxWidth: '100%',
               }}
             >
-              {displayHost(p.url)}
+              {passwordSubtitle(p, columnPrefs)}
             </div>
           )}
         </div>
       ),
     },
-    {
+  ];
+
+  if (columnPrefs.showUsername) {
+    columns.push({
       id: 'username',
       header: 'Username',
-      width: 200,
       mono: true,
       sortValue: (p) => p.username?.toLowerCase() ?? null,
       render: (p) =>
-        p.username ?? <span style={{ color: 'var(--faint)' }}>—</span>,
-    },
-    {
-      id: 'otp',
-      header: 'OTP',
-      width: 150,
-      sortValue: (p) => (p.hasTotp ? 1 : 0),
-      render: (p) =>
-        p.hasTotp && !p.archivedAt ? (
-          <TotpCode companyId={companyId} passwordId={p.id} compact />
+        p.username ? (
+          <span
+            title={p.username}
+            style={{
+              display: 'block',
+              maxWidth: 280,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {p.username}
+          </span>
         ) : (
-          <span style={{ color: 'var(--faint)', fontSize: 12 }}>—</span>
+          <span style={{ color: 'var(--faint)' }}>—</span>
         ),
-    },
-    {
-      id: 'actions',
-      header: 'Actions',
-      width: 116,
-      align: 'right',
-      sortable: false,
+    });
+  }
+
+  if (columnPrefs.showUrl) {
+    columns.push({
+      id: 'url',
+      header: 'URL',
+      width: 180,
+      sortValue: (p) => p.url?.toLowerCase() ?? null,
       render: (p) =>
-        !p.archivedAt ? (
-          <PasswordRowActions
-            companyId={companyId}
-            passwordId={p.id}
-            username={p.username}
-            url={p.url}
-            requiresReason={p.requireReasonToView}
-            recessive
-          />
-        ) : null,
-    },
-  ];
+        p.url ? (
+          <span
+            style={{
+              display: 'block',
+              maxWidth: 260,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+            title={p.url}
+          >
+            {p.url}
+          </span>
+        ) : (
+          <span style={{ color: 'var(--faint)' }}>—</span>
+        ),
+    });
+  }
 
   if (columnPrefs.showPortalVisibility) {
-    columns.splice(2, 0, {
+    columns.push({
       id: 'visibility',
       header: 'Visibility',
       width: 140,
@@ -1111,7 +1223,7 @@ function passwordColumns({
   }
 
   if (columnPrefs.showStrength) {
-    columns.splice(columnPrefs.showPortalVisibility ? 3 : 2, 0, {
+    columns.push({
       id: 'strength',
       // "Health", not "Strength": the cell now carries the breach count
       // beside the score, and the two are one judgement about a
@@ -1132,22 +1244,43 @@ function passwordColumns({
     });
   }
 
-  return columns;
-}
-
-/**
- * Strips the scheme, `www.`, and any path from a stored URL so the list
- * shows the host and nothing else. Anything that does not parse is
- * returned untouched — plenty of vault entries hold a bare hostname or
- * an IP, and mangling those would be worse than leaving them alone.
- */
-function displayHost(raw: string): string {
-  try {
-    const parsed = new URL(raw);
-    return parsed.host.replace(/^www\./, '');
-  } catch {
-    return raw;
+  if (columnPrefs.showTotp) {
+    columns.push({
+      id: 'otp',
+      header: 'OTP',
+      width: 140,
+      sortValue: (p) => (p.hasTotp ? 1 : 0),
+      render: (p) =>
+        p.hasTotp && !p.archivedAt ? (
+          <TotpCode companyId={companyId} passwordId={p.id} compact showCopyButton={false} />
+        ) : (
+          <span style={{ color: 'var(--faint)', fontSize: 12 }}>—</span>
+        ),
+    });
   }
+
+  columns.push({
+    id: 'actions',
+    header: 'Actions',
+    width: 152,
+    align: 'right',
+    sortable: false,
+    render: (p) =>
+      !p.archivedAt ? (
+        <PasswordRowActions
+          companyId={companyId}
+          passwordId={p.id}
+          username={p.username}
+          url={p.url}
+          hasTotp={p.hasTotp}
+          requiresReason={p.requireReasonToView}
+          fixedSlots
+          recessive
+        />
+      ) : null,
+  });
+
+  return columns;
 }
 
 /**
@@ -1261,17 +1394,18 @@ function PasswordMobileBody({
           >
             {row.name}
           </div>
-          {row.url && (
+          {passwordSubtitle(row, columnPrefs) && (
             <div
               style={{
-                fontSize: 11.5,
-                color: 'var(--muted)',
+                fontFamily: columnPrefs.showUsername ? undefined : 'var(--font-mono)',
+                fontSize: 12.5,
+                color: 'var(--text-2)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
               }}
             >
-              {row.url}
+              {passwordSubtitle(row, columnPrefs)}
             </div>
           )}
         </div>
@@ -1291,9 +1425,24 @@ function PasswordMobileBody({
         </div>
       )}
 
-      {row.username && (
+      {columnPrefs.showUsername && row.username && (
         <MobileCardRow label="Username" mono>
           {row.username}
+        </MobileCardRow>
+      )}
+      {columnPrefs.showUrl && row.url && (
+        <MobileCardRow label="URL">
+          <span
+            style={{
+              display: 'block',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+            title={row.url}
+          >
+            {row.url}
+          </span>
         </MobileCardRow>
       )}
       {columnPrefs.showPortalVisibility && (
@@ -1309,9 +1458,9 @@ function PasswordMobileBody({
           />
         </MobileCardRow>
       )}
-      {row.hasTotp && !row.archivedAt && (
+      {columnPrefs.showTotp && row.hasTotp && !row.archivedAt && (
         <MobileCardRow label="OTP">
-          <TotpCode companyId={companyId} passwordId={row.id} compact />
+          <TotpCode companyId={companyId} passwordId={row.id} compact showCopyButton={false} />
         </MobileCardRow>
       )}
 
@@ -1329,6 +1478,7 @@ function PasswordMobileBody({
             passwordId={row.id}
             username={row.username}
             url={row.url}
+            hasTotp={row.hasTotp}
             requiresReason={row.requireReasonToView}
           />
         </div>
@@ -1338,11 +1488,7 @@ function PasswordMobileBody({
 }
 
 function PortalVisibilityTag({ visible }: { visible: boolean }) {
-  return visible ? (
-    <Tag tone="accent">client-visible</Tag>
-  ) : (
-    <Tag tone="outline">internal</Tag>
-  );
+  return visible ? <Tag tone="accent">client-visible</Tag> : <Tag tone="outline">internal</Tag>;
 }
 
 function PasswordColumnsMenu({
@@ -1355,8 +1501,11 @@ function PasswordColumnsMenu({
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const customized =
+    value.showUsername !== DEFAULT_COLUMN_PREFS.showUsername ||
     value.showPortalVisibility !== DEFAULT_COLUMN_PREFS.showPortalVisibility ||
-    value.showStrength !== DEFAULT_COLUMN_PREFS.showStrength;
+    value.showStrength !== DEFAULT_COLUMN_PREFS.showStrength ||
+    value.showTotp !== DEFAULT_COLUMN_PREFS.showTotp ||
+    value.showUrl !== DEFAULT_COLUMN_PREFS.showUrl;
 
   useEffect(() => {
     if (!open) return;
@@ -1426,6 +1575,12 @@ function PasswordColumnsMenu({
           }}
         >
           <ColumnMenuItem
+            checked={value.showUsername}
+            label="Username"
+            onClick={() => toggle('showUsername')}
+          />
+          <ColumnMenuItem checked={value.showUrl} label="URL" onClick={() => toggle('showUrl')} />
+          <ColumnMenuItem
             checked={value.showPortalVisibility}
             label="Portal visibility"
             onClick={() => toggle('showPortalVisibility')}
@@ -1434,6 +1589,11 @@ function PasswordColumnsMenu({
             checked={value.showStrength}
             label="Health"
             onClick={() => toggle('showStrength')}
+          />
+          <ColumnMenuItem
+            checked={value.showTotp}
+            label="OTP code"
+            onClick={() => toggle('showTotp')}
           />
         </div>
       )}
@@ -1526,9 +1686,7 @@ function FolderSubtree({
         active={isActive}
         onClick={() => setActive(folder.id)}
         action={
-          isActive && canEdit ? (
-            <RailEditButton label={folder.name} onClick={onEdit} />
-          ) : undefined
+          isActive && canEdit ? <RailEditButton label={folder.name} onClick={onEdit} /> : undefined
         }
         disclosure={
           hasChildren ? (
@@ -1539,12 +1697,7 @@ function FolderSubtree({
             />
           ) : undefined
         }
-        icon={
-          <Icon.folder
-            size={12}
-            style={folder.color ? { color: folder.color } : undefined}
-          />
-        }
+        icon={<Icon.folder size={12} style={folder.color ? { color: folder.color } : undefined} />}
         label={folder.name}
         count={count}
         showCount={showCount}

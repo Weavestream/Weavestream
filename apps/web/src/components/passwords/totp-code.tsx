@@ -13,6 +13,7 @@ export interface TotpCodeProps {
   digits?: number;
   /** Compact inline layout for tables (no ring, tight padding). */
   compact?: boolean;
+  showCopyButton?: boolean;
   /** Changing this forces a fresh code fetch (e.g. after restore). */
   resetKey?: string | number;
 }
@@ -31,6 +32,7 @@ export function TotpCode({
   companyId,
   passwordId,
   compact,
+  showCopyButton = true,
   resetKey,
 }: TotpCodeProps) {
   const [code, setCode] = useState<string | null>(null);
@@ -54,10 +56,7 @@ export function TotpCode({
     });
     setBusy(false);
     if (!res.ok || !res.data) {
-      setErr(
-        problemMessage(res.problem) ??
-          'Failed to generate TOTP',
-      );
+      setErr(problemMessage(res.problem) ?? 'Failed to generate TOTP');
       return;
     }
     setCode(res.data.code);
@@ -89,8 +88,7 @@ export function TotpCode({
   // sees the dependency via the `setTick` call above.
   void tick;
 
-  const remainingMs =
-    validUntil !== null ? Math.max(0, validUntil - Date.now()) : 0;
+  const remainingMs = validUntil !== null ? Math.max(0, validUntil - Date.now()) : 0;
   const progress = period > 0 ? 1 - remainingMs / (period * 1000) : 1;
   const remainingS = Math.ceil(remainingMs / 1000);
 
@@ -139,15 +137,17 @@ export function TotpCode({
         >
           {remainingS}s
         </span>
-        <Btn
-          size="sm"
-          onClick={() => void handleCopy()}
-          disabled={!code || busy}
-          title="Copy TOTP"
-          iconOnly
-        >
-          {copied ? <Icon.check size={12} /> : <Icon.copy size={12} />}
-        </Btn>
+        {showCopyButton && (
+          <Btn
+            size="sm"
+            onClick={() => void handleCopy()}
+            disabled={!code || busy}
+            title="Copy TOTP"
+            iconOnly
+          >
+            {copied ? <Icon.check size={12} /> : <Icon.copy size={12} />}
+          </Btn>
+        )}
         {err && <span style={{ fontSize: 10, color: 'var(--danger)' }}>{err}</span>}
       </div>
     );
@@ -206,8 +206,7 @@ export function TotpCode({
       </div>
       <div
         style={{
-          fontFamily:
-            'ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace',
+          fontFamily: 'ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace',
           fontSize: 22,
           letterSpacing: 4,
           color: 'var(--text)',
@@ -216,18 +215,11 @@ export function TotpCode({
       >
         {code ? formatCode(code) : '— — — — — —'}
       </div>
-      <Btn
-        size="sm"
-        onClick={() => void handleCopy()}
-        disabled={!code || busy}
-        title="Copy"
-      >
+      <Btn size="sm" onClick={() => void handleCopy()} disabled={!code || busy} title="Copy">
         <Icon.copy size={14} />
         {copied ? ' copied' : ''}
       </Btn>
-      {err && (
-        <div style={{ fontSize: 11, color: 'var(--danger)' }}>{err}</div>
-      )}
+      {err && <div style={{ fontSize: 11, color: 'var(--danger)' }}>{err}</div>}
     </div>
   );
 }

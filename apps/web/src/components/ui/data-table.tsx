@@ -262,6 +262,7 @@ export function DataTable<T extends { id: string }>({
   defaultSort,
   disableSort = false,
   stickyColumns = 1,
+  stickyTrailingColumns = 0,
   layout = 'auto',
   fillHeight = false,
 }: {
@@ -306,6 +307,7 @@ export function DataTable<T extends { id: string }>({
    * Only the first pinned column carries the drag-to-resize handle.
    */
   stickyColumns?: number;
+  stickyTrailingColumns?: number;
   /**
    * Stretch the table wrapper to fill the available height of a flex
    * parent and scroll the body internally. Combined with the existing
@@ -412,10 +414,14 @@ export function DataTable<T extends { id: string }>({
 
   // Leading columns pinned during horizontal scroll. Clamped so a
   // caller can't pin more columns than exist.
-  const stickyCount = Math.max(
+  const stickyCount = Math.max(0, Math.min(Math.trunc(stickyColumns) || 0, columns.length));
+  const trailingCount = Math.max(
     0,
-    Math.min(Math.trunc(stickyColumns) || 0, columns.length),
+    Math.min(Math.trunc(stickyTrailingColumns) || 0, columns.length - stickyCount),
   );
+  const trailingWidths = columns
+    .slice(columns.length - trailingCount)
+    .map((c) => (typeof c.width === 'number' ? c.width : STICKY_FALLBACK_WIDTH));
 
   // Each pinned column is laid out at an exact pixel width so the next
   // one's `left` can be the running sum of the widths before it.
@@ -453,24 +459,17 @@ export function DataTable<T extends { id: string }>({
 
   const stickyWidths = useMemo(
     () =>
-      stickyBaseWidths.map((w, i) =>
-        i === 0 && firstColOverride != null ? firstColOverride : w,
-      ),
+      stickyBaseWidths.map((w, i) => (i === 0 && firstColOverride != null ? firstColOverride : w)),
     [stickyBaseWidths, firstColOverride],
   );
 
   // `left` for each pinned column is the running sum of the widths
   // before it. Quadratic, but there are only ever a couple of them.
   const stickyLefts = useMemo(
-    () =>
-      stickyWidths.map((_, i) =>
-        stickyWidths.slice(0, i).reduce((sum, w) => sum + w, 0),
-      ),
+    () => stickyWidths.map((_, i) => stickyWidths.slice(0, i).reduce((sum, w) => sum + w, 0)),
     [stickyWidths],
   );
-  const resizeStateRef = useRef<{ startX: number; startWidth: number } | null>(
-    null,
-  );
+  const resizeStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   const onResizeMove = useCallback((e: MouseEvent) => {
     const s = resizeStateRef.current;
@@ -493,9 +492,7 @@ export function DataTable<T extends { id: string }>({
       if (firstColBaseWidth == null) return;
       e.preventDefault();
       e.stopPropagation();
-      const measured = firstColFits
-        ? e.currentTarget.closest('th')?.offsetWidth
-        : undefined;
+      const measured = firstColFits ? e.currentTarget.closest('th')?.offsetWidth : undefined;
       resizeStateRef.current = {
         startX: e.clientX,
         startWidth: firstColOverride ?? measured ?? firstColBaseWidth,
@@ -549,11 +546,7 @@ export function DataTable<T extends { id: string }>({
         }
       >
         {sortableColumns.length > 0 ? (
-          <MobileSortBar
-            columns={sortableColumns}
-            value={sortState}
-            onChange={setSortState}
-          />
+          <MobileSortBar columns={sortableColumns} value={sortState} onChange={setSortState} />
         ) : null}
         <ul
           style={{
@@ -563,9 +556,7 @@ export function DataTable<T extends { id: string }>({
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
-            ...(fillHeight
-              ? { flex: 1, minHeight: 0, overflowY: 'auto' }
-              : null),
+            ...(fillHeight ? { flex: 1, minHeight: 0, overflowY: 'auto' } : null),
           }}
         >
           {sortedRows.map((row) => {
@@ -636,6 +627,8 @@ export function DataTable<T extends { id: string }>({
             {columns.map((c, idx) => {
               const sortable = isColumnSortable(c);
               const isSticky = idx < stickyCount;
+              const trailingIndex = idx - (columns.length - trailingCount);
+              const isTrailing = trailingIndex >= 0;
               const isLastSticky = idx === stickyCount - 1;
               const isSorted = sortState?.columnId === c.id;
               const ariaSort: 'none' | 'ascending' | 'descending' = isSorted
@@ -643,7 +636,11 @@ export function DataTable<T extends { id: string }>({
                   ? 'ascending'
                   : 'descending'
                 : 'none';
-              const effectiveWidth = isSticky ? stickyWidths[idx] : c.width;
+              const effectiveWidth = isSticky
+                ? stickyWidths[idx]
+                : isTrailing
+                  ? trailingWidths[trailingIndex]
+                  : c.width;
               const stickyStyle: CSSProperties = isSticky
                 ? {
                     position: 'sticky',
@@ -658,9 +655,16 @@ export function DataTable<T extends { id: string }>({
                     zIndex: 2 + (stickyCount - 1 - idx),
                     background: 'var(--panel)',
                   }
-                : {};
-              const showResizeHandle =
-                idx === 0 && isSticky && firstColBaseWidth != null;
+                : isTrailing
+                  ? {
+                      position: 'sticky',
+                      right: trailingWidths.slice(trailingIndex + 1).reduce((sum, w) => sum + w, 0),
+                      zIndex: 2,
+                      background: 'var(--panel)',
+                      boxShadow: '-1px 0 0 var(--line)',
+                    }
+                  : {};
+              const showResizeHandle = idx === 0 && isSticky && firstColBaseWidth != null;
               // Sizing strategy: with `tableLayout: 'auto'`, columns grow
               // to fit content. Pinned columns must remain a fixed width
               // (so the resize handle, shadow, and the left offsets of
@@ -670,23 +674,24 @@ export function DataTable<T extends { id: string }>({
               // sensible starting size that content can grow.
               // A `fitContent` column asks for 1px, so the browser gives
               // it exactly what its content needs and no spare width.
-              const widthStyle: CSSProperties = isSticky
-                ? firstColFits
-                  ? { width: 1 }
-                  : {
-                      width: effectiveWidth,
-                      minWidth: effectiveWidth,
-                      maxWidth: effectiveWidth,
-                    }
-                : c.width !== undefined
-                  ? // `fixed` sizes by the declared `width` and ignores a
-                    // bare `minWidth`, so under it the width has to be
-                    // real or every column falls back to an equal share.
-                    // `auto` keeps taking it as a floor, unchanged.
-                    layout === 'fixed'
-                    ? { width: c.width, minWidth: c.width }
-                    : { minWidth: c.width }
-                  : {};
+              const widthStyle: CSSProperties =
+                isSticky || isTrailing
+                  ? firstColFits && isSticky
+                    ? { width: 1 }
+                    : {
+                        width: effectiveWidth,
+                        minWidth: effectiveWidth,
+                        maxWidth: effectiveWidth,
+                      }
+                  : c.width !== undefined
+                    ? // `fixed` sizes by the declared `width` and ignores a
+                      // bare `minWidth`, so under it the width has to be
+                      // real or every column falls back to an equal share.
+                      // `auto` keeps taking it as a floor, unchanged.
+                      layout === 'fixed'
+                      ? { width: c.width, minWidth: c.width }
+                      : { minWidth: c.width }
+                    : {};
               return (
                 <th
                   key={c.id}
@@ -742,9 +747,7 @@ export function DataTable<T extends { id: string }>({
                       }}
                     >
                       <span>{c.header}</span>
-                      <SortIndicator
-                        direction={isSorted ? sortState!.direction : null}
-                      />
+                      <SortIndicator direction={isSorted ? sortState!.direction : null} />
                     </button>
                   ) : (
                     c.header
@@ -791,8 +794,14 @@ export function DataTable<T extends { id: string }>({
               >
                 {columns.map((c, idx) => {
                   const isSticky = idx < stickyCount;
+                  const trailingIndex = idx - (columns.length - trailingCount);
+                  const isTrailing = trailingIndex >= 0;
                   const isLastSticky = idx === stickyCount - 1;
-                  const effectiveWidth = isSticky ? stickyWidths[idx] : c.width;
+                  const effectiveWidth = isSticky
+                    ? stickyWidths[idx]
+                    : isTrailing
+                      ? trailingWidths[trailingIndex]
+                      : c.width;
                   const stickyStyle: CSSProperties = isSticky
                     ? {
                         position: 'sticky',
@@ -811,27 +820,36 @@ export function DataTable<T extends { id: string }>({
                         // unaffected because they never soft-wrap.
                         overflowWrap: 'anywhere',
                       }
-                    : {};
-                  const widthStyle: CSSProperties = isSticky
-                    ? firstColFits
-                      ? { width: 1 }
-                      : {
-                          width: effectiveWidth,
-                          minWidth: effectiveWidth,
-                          maxWidth: effectiveWidth,
+                    : isTrailing
+                      ? {
+                          position: 'sticky',
+                          right: trailingWidths
+                            .slice(trailingIndex + 1)
+                            .reduce((sum, w) => sum + w, 0),
+                          zIndex: 1,
+                          background: 'var(--panel)',
+                          boxShadow: '-1px 0 0 var(--line)',
                         }
-                    : c.width !== undefined
-                      ? layout === 'fixed'
-                        ? { width: c.width, minWidth: c.width }
-                        : { minWidth: c.width }
                       : {};
+                  const widthStyle: CSSProperties =
+                    isSticky || isTrailing
+                      ? firstColFits && isSticky
+                        ? { width: 1 }
+                        : {
+                            width: effectiveWidth,
+                            minWidth: effectiveWidth,
+                            maxWidth: effectiveWidth,
+                          }
+                      : c.width !== undefined
+                        ? layout === 'fixed'
+                          ? { width: c.width, minWidth: c.width }
+                          : { minWidth: c.width }
+                        : {};
                   return (
                     <td
                       key={c.id}
                       className={
-                        isSticky
-                          ? `dt-sticky${isLastSticky ? ' dt-sticky-last' : ''}`
-                          : undefined
+                        isSticky ? `dt-sticky${isLastSticky ? ' dt-sticky-last' : ''}` : undefined
                       }
                       style={{
                         ...cellBase,

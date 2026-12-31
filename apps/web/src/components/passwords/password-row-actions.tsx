@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { apiFetch } from '../../lib/api';
 import { copyToClipboard, copyWithPromise } from '@weavestream/shared/browser';
 import { problemMessage } from '@weavestream/shared';
@@ -12,6 +12,8 @@ export interface PasswordRowActionsProps {
   username: string | null;
   url: string | null;
   requiresReason?: boolean;
+  hasTotp?: boolean;
+  fixedSlots?: boolean;
   /**
    * Opt-in table treatment: the icons rest at `--faint` and lift as the
    * pointer enters the row, so three glyphs per row stop competing with
@@ -24,32 +26,14 @@ export interface PasswordRowActionsProps {
   recessive?: boolean;
 }
 
-/**
- * Plain icon-only copy buttons for the passwords table row:
- * link (copy URL), user (copy username), password (copy password).
- *
- * Styling deliberately matches the sidebar `PasswordInlineActions` —
- * no tints, no borders — so the same three actions read identically
- * in both surfaces. The OTP column already renders its own copy-TOTP
- * button, so we intentionally skip it here to avoid duplicating the
- * same action in two adjacent cells.
- *
- * - Username and URL copies run synchronously against
- *   `copyToClipboard` — both values already live on the summary row,
- *   no network call needed.
- * - Password copy calls `POST /reveal`, writes plaintext to the
- *   clipboard via `copyWithPromise`, and discards it. Using
- *   `copyWithPromise` keeps the clipboard write tied to the click's
- *   user-gesture token so Safari/Chromium don't reject it after the
- *   awaited fetch. Honours `requireReasonToView` by opening an inline
- *   reason prompt.
- */
 export function PasswordRowActions({
   companyId,
   passwordId,
   username,
   url,
   requiresReason,
+  hasTotp = false,
+  fixedSlots = false,
   recessive,
 }: PasswordRowActionsProps) {
   const toast = useToast();
@@ -69,6 +53,30 @@ export function PasswordRowActions({
     toast.push(ok ? 'URL copied' : 'Clipboard unavailable', ok ? 'ok' : 'danger');
   }
 
+  function copyTotp() {
+    setBusy(true);
+    let codePromise: Promise<string> | null = null;
+    void copyWithPromise(() => {
+      codePromise ??= (async () => {
+        const res = await apiFetch<{ code: string }>(
+          `/companies/${companyId}/passwords/${passwordId}/totp`,
+          { method: 'POST' },
+        );
+        if (!res.ok || !res.data) {
+          throw new Error(problemMessage(res.problem) ?? 'Failed to generate TOTP');
+        }
+        return res.data.code;
+      })();
+      return codePromise;
+    }).then((ok) => {
+      setBusy(false);
+      toast.push(
+        ok ? 'One-time code copied' : 'Could not copy one-time code',
+        ok ? 'ok' : 'danger',
+      );
+    });
+  }
+
   function copyPassword(withReason?: string) {
     // MUST stay synchronous up to the `copyWithPromise` call: the
     // browser binds the clipboard write to *this* click's gesture
@@ -85,9 +93,7 @@ export function PasswordRowActions({
         { method: 'POST', body: JSON.stringify(body) },
       );
       if (!res.ok || !res.data) {
-        const problem = res.problem as
-          | { error?: string }
-          | undefined;
+        const problem = res.problem as { error?: string } | undefined;
         if (problem?.error === 'ReasonRequired') needsReason = true;
         throw new Error(problemMessage(problem) ?? 'Failed to reveal password');
       }
@@ -168,50 +174,90 @@ export function PasswordRowActions({
   // from a custom property instead and `.row-actions` in globals.css
   // moves that property per state — the one hook a parent row's `:hover`
   // can actually reach.
-  const ink = recessive
-    ? { color: 'var(--row-action-ink, var(--text-2))' }
-    : undefined;
+  const ink = recessive ? { color: 'var(--row-action-ink, var(--text-2))' } : undefined;
+
+  const slot = (button: ReactNode, key: string) =>
+    fixedSlots ? (
+      <span key={key} style={{ width: 26, height: 26, display: 'inline-flex' }}>
+        {button}
+      </span>
+    ) : (
+      button
+    );
 
   return (
     <div
       className={recessive ? 'row-actions' : undefined}
       style={{
-        display: 'inline-flex',
+        display: fixedSlots ? 'inline-grid' : 'inline-flex',
+        gridTemplateColumns: fixedSlots ? 'repeat(4, 26px)' : undefined,
         alignItems: 'center',
         gap: 4,
         flexWrap: 'nowrap',
       }}
     >
-      <Btn
-        size="sm"
-        disabled={busy || !url}
-        onClick={() => void copyUrl()}
-        title={url ? 'Copy URL' : 'No URL'}
-        style={ink}
-        iconOnly
-      >
-        <Icon.link size={12} />
-      </Btn>
-      <Btn
-        size="sm"
-        disabled={busy || !username}
-        onClick={() => void copyUsername()}
-        title={username ? 'Copy username' : 'No username'}
-        style={ink}
-        iconOnly
-      >
-        <Icon.person size={12} />
-      </Btn>
-      <Btn
-        size="sm"
-        disabled={busy}
-        onClick={handleCopyPassword}
-        title="Copy password"
-        style={ink}
-        iconOnly
-      >
-        <Icon.copy size={12} />
-      </Btn>
+      {slot(
+        hasTotp ? (
+          <Btn
+            size="sm"
+            disabled={busy}
+            onClick={copyTotp}
+            title="Copy one-time code"
+            aria-label="Copy one-time code"
+            style={ink}
+            iconOnly
+          >
+            <Icon.clock size={12} stroke={2} />
+          </Btn>
+        ) : null,
+        'totp',
+      )}
+      {slot(
+        url ? (
+          <Btn
+            size="sm"
+            disabled={busy}
+            onClick={() => void copyUrl()}
+            title="Copy URL"
+            aria-label="Copy URL"
+            style={ink}
+            iconOnly
+          >
+            <Icon.link size={12} stroke={2} />
+          </Btn>
+        ) : null,
+        'url',
+      )}
+      {slot(
+        username ? (
+          <Btn
+            size="sm"
+            disabled={busy}
+            onClick={() => void copyUsername()}
+            title="Copy username"
+            aria-label="Copy username"
+            style={ink}
+            iconOnly
+          >
+            <Icon.person size={12} stroke={2} />
+          </Btn>
+        ) : null,
+        'username',
+      )}
+      {slot(
+        <Btn
+          size="sm"
+          disabled={busy}
+          onClick={handleCopyPassword}
+          title="Copy password"
+          aria-label="Copy password"
+          style={ink}
+          iconOnly
+        >
+          <Icon.copy size={12} stroke={2} />
+        </Btn>,
+        'password',
+      )}
     </div>
   );
 }

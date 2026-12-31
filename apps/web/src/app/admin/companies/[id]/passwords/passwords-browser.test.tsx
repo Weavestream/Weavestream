@@ -98,11 +98,11 @@ const row = (id: string, name: string, folderId: string | null): PasswordSummary
   updatedAt: '2026-01-01T00:00:00.000Z',
 });
 
-function renderBrowser() {
+function renderBrowser(rows = [row('p1', 'One', 'f1'), row('p2', 'Two', 'f3')]) {
   return render(
     <PasswordsBrowser
       companyId="c1"
-      rows={[row('p1', 'One', 'f1'), row('p2', 'Two', 'f3')]}
+      rows={rows}
       folders={[
         folder('f1', 'Common'),
         folder('f2', 'Microsoft 365', 'f1'),
@@ -179,5 +179,67 @@ describe('passwords folder rail — nested control activation', () => {
 
     fireEvent.click(screen.getByLabelText('Edit folder Common'));
     expect(screen.getByTestId('folder-settings')).toHaveTextContent('Common');
+  });
+});
+
+describe('password table columns', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it('lists optional columns in the same order as the table', () => {
+    renderBrowser([row('p1', 'One', 'f1')]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show or hide columns' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'URL' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Portal visibility' }));
+
+    expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
+      'Name', 'Username', 'URL', 'Visibility', 'Health', 'OTP', 'Actions',
+    ]);
+    expect(screen.getAllByRole('menuitemcheckbox').map((item) => item.textContent)).toEqual([
+      'Username', 'URL', 'Portal visibility', 'Health', 'OTP code',
+    ]);
+  });
+
+  it('keeps the column menu in table order and moves the secondary line as columns change', () => {
+    renderBrowser([{ ...row('p1', 'One', 'f1'), username: 'admin', url: 'https://portal.example.test/login' }]);
+
+    const nameCell = screen.getByRole('link', { name: 'One' }).closest('td');
+    expect(nameCell).toHaveTextContent('https://portal.example.test/login');
+    expect(screen.getByRole('columnheader', { name: /Username/ })).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: 'URL' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show or hide columns' }));
+    expect(screen.getAllByRole('menuitemcheckbox').map((item) => item.textContent)).toEqual([
+      'Username', 'URL', 'Portal visibility', 'Health', 'OTP code',
+    ]);
+
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Username' }));
+    expect(screen.queryByRole('columnheader', { name: /Username/ })).toBeNull();
+    expect(nameCell).toHaveTextContent('admin');
+    expect(nameCell).not.toHaveTextContent('portal.example.test');
+
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'URL' }));
+    expect(screen.getByRole('columnheader', { name: 'URL' })).toBeInTheDocument();
+    expect(nameCell).toHaveTextContent('admin');
+
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Username' }));
+    expect(nameCell).toHaveTextContent('One');
+    expect(nameCell).not.toHaveTextContent('admin');
+    expect(nameCell).not.toHaveTextContent('portal.example.test');
+  });
+
+  it('hides OTP display without hiding the actions column and resizes the folder rail', () => {
+    renderBrowser([{ ...row('p1', 'One', 'f1'), hasTotp: true }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Show or hide columns' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'OTP code' }));
+    expect(screen.queryByRole('columnheader', { name: 'OTP' })).toBeNull();
+    const actionsHeader = screen.getByRole('columnheader', { name: 'Actions' });
+    expect(actionsHeader).toHaveStyle({ position: 'sticky', right: '0px' });
+
+    const resize = screen.getByRole('separator', { name: 'Resize folders' });
+    fireEvent.keyDown(resize, { key: 'End' });
+    expect(resize).toHaveAttribute('aria-valuenow', '320');
+    fireEvent.keyDown(resize, { key: 'Home' });
+    expect(resize).toHaveAttribute('aria-valuenow', '180');
   });
 });

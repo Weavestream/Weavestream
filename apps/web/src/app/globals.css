@@ -389,7 +389,10 @@ button.sidebar-switcher-entry {
 .sidebar-toolbar-icon {
   color: var(--muted);
   background: transparent;
-  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  transition:
+    background 120ms ease,
+    color 120ms ease,
+    box-shadow 120ms ease;
 }
 .sidebar-toolbar-icon:hover {
   background: color-mix(in oklab, var(--text) 8%, transparent);
@@ -423,7 +426,9 @@ button.sidebar-switcher-entry {
   background: linear-gradient(135deg, var(--line-3), var(--panel-2));
   border: 1px solid var(--line);
   color: var(--text-2);
-  transition: border-color 120ms ease, color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    color 120ms ease;
 }
 .profile-avatar-button:hover {
   border-color: var(--line-3);
@@ -626,6 +631,21 @@ tr:hover .row-actions,
 }
 .rail-disclosure:hover {
   background: var(--line);
+}
+.rail-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -4px;
+  width: 8px;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+}
+.rail-resize-handle:hover,
+.rail-resize-handle:focus-visible {
+  background: var(--accent-soft);
+  outline: 1px solid var(--accent);
 }
 
 .dt-sort-btn:focus-visible {
