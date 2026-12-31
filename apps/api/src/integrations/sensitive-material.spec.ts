@@ -90,6 +90,28 @@ describe('scanSensitiveMaterial', () => {
     const secret = 'Kf9mZ2pQ7rL4wXbn6vT8cH3dSjY0aGeU4iO1kPqRtWc';
     expect(scanSensitiveMaterial(`${uuid}-${secret}`)).toBe('sensitive');
   });
+
+  describe('Microsoft Defender alert links', () => {
+    const base = 'https://security.microsoft.com/alerts/';
+    const alertId = 'da3f1c9b27-6e4d-4a58-9b0c-7d2e8f15a6c4_1';
+    const tid = '?tid=11111111-2222-4333-8444-555555555555';
+
+    it.each([alertId, 'da637551227677560813_-961444813'])('accepts the alert id %s', (id) => {
+      expect(scanSensitiveMaterial(`${base}${id}${tid}`)).toBe('safe');
+      expect(scanSensitiveMaterial(`${base}${id}`)).toBe('safe');
+      expect(redactSensitiveText(`${base}${id}${tid}`)).toEqual({ text: `${base}${id}${tid}`, redacted: false });
+    });
+
+    it('still flags a secret in the link, and the same id on another host', () => {
+      const secret = token(48, 11);
+      expect(scanSensitiveMaterial(`${base}${secret}${tid}`)).toBe('sensitive');
+      expect(scanSensitiveMaterial(`${base}${alertId}${secret}`)).toBe('sensitive');
+      expect(scanSensitiveMaterial(`${base}${alertId}/${secret}`)).toBe('sensitive');
+      expect(scanSensitiveMaterial(`${base}${alertId}${tid}&x=${secret}`)).toBe('sensitive');
+      expect(scanSensitiveMaterial(`${base}${alertId}?access_token=short`)).toBe('sensitive');
+      expect(scanSensitiveMaterial(`https://security.microsoft.com.example.com/alerts/${alertId}`)).toBe('sensitive');
+    });
+  });
 });
 
 describe('redactSensitiveText', () => {

@@ -855,6 +855,41 @@ describe('IntegrationSyncRunnerService writer dispatch', () => {
       expect(upsertData(tx).update.sectionData).toBe(Prisma.DbNull);
     });
 
+    it('drops only the rows that fail the secret check and names their group, never the value', async () => {
+      const bad = { label: 'x', kind: 'text', value: 'Bearer abcdefghijklmnop' };
+      const good = { label: 'y', kind: 'text', value: 'ok' };
+      const { service, tx } = arrange({
+        ...validSection,
+        groups: [
+          ...validSection.groups,
+          { key: 'alerts', title: 'Alerts', rows: [good, bad] },
+          { key: 'notes', title: 'Notes', rows: [bad, bad] },
+        ],
+      });
+      const outcome = await run(service);
+      expect(outcome.status).toBe('succeeded');
+      expect(outcome.conflicts.map((conflict) => conflict.message)).toEqual([
+        'Integration section group "alerts": 1 row failed the secret check and was dropped.',
+        'Integration section group "notes": 2 rows failed the secret check and were dropped.',
+      ]);
+      expect(upsertData(tx).update.sectionData).toEqual({
+        ...validSection,
+        groups: [...validSection.groups, { key: 'alerts', title: 'Alerts', rows: [good] }],
+      });
+    });
+
+    it('drops the whole section when a group heading fails the secret check', async () => {
+      const { service, tx } = arrange({
+        ...validSection,
+        groups: [...validSection.groups, { key: 'a', title: 'Bearer abcdefghijklmnop', rows: [] }],
+      });
+      const outcome = await run(service);
+      expect(outcome.conflicts).toEqual([expect.objectContaining({
+        message: 'Integration section failed validation and was dropped.',
+      })]);
+      expect(upsertData(tx).update.sectionData).toBe(Prisma.DbNull);
+    });
+
     it('stores a short source kind on the binding (create and replace on update)', async () => {
       const { service, tx } = arrange(validSection, false, false, { sourceKind: 'HYPERV_VMM_GUEST' });
       await run(service);

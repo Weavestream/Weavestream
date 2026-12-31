@@ -767,10 +767,17 @@ export class IntegrationSyncRunnerService {
               ? safeRecord.externalId
               : null;
             // Typed inputs carry no section; legacy records replace theirs on
-            // every sync (absent clears it). An invalid section is dropped
-            // with a run warning and never fails the record.
+            // every sync (absent clears it). An invalid section, or a row
+            // that fails the secret check, is dropped with a run warning and
+            // never fails the record.
             const section = safeRecord.reconstructionInput === undefined
-              ? parseRecordSection(safeRecord.section)
+              ? parseRecordSection(safeRecord.section, (groupKey, count) => {
+                  pageConflicts.push({
+                    kind: 'validation_error',
+                    externalId: reconstruction.externalId,
+                    message: `Integration section group "${groupKey}": ${count} ${count === 1 ? 'row' : 'rows'} failed the secret check and ${count === 1 ? 'was' : 'were'} dropped.`,
+                  });
+                })
               : undefined;
             const sourceKind = safeRecord.reconstructionInput === undefined
               ? parseSourceKind(safeRecord.sourceKind)
@@ -1668,18 +1675,34 @@ function bindingData(
 
 /**
  * Validate a legacy record's optional `section`. Returns null when absent,
- * 'invalid' when it fails the shared schema or carries credential-shaped
- * material (scanned per row so a full-size section stays within the
- * scanner's entry budget).
+ * 'invalid' when it fails the shared schema, has credential-shaped material
+ * in a section or group heading, or has no group left. A credential-shaped
+ * row is left out, and `onDroppedRows` gets its group key and the row count,
+ * never the value. Rows are scanned one by one, so a full-size section stays
+ * within the scanner's entry budget.
  */
-export function parseRecordSection(raw: unknown): IntegrationSection | 'invalid' | null {
+export function parseRecordSection(
+  raw: unknown,
+  onDroppedRows?: (groupKey: string, count: number) => void,
+): IntegrationSection | 'invalid' | null {
   if (raw === undefined || raw === null) return null;
   const parsed = integrationSectionSchema.safeParse(raw);
   if (!parsed.success) return 'invalid';
   const { groups, ...head } = parsed.data;
-  const parts: unknown[] = [head];
-  for (const { rows, ...group } of groups) parts.push(group, ...rows);
-  return parts.every((part) => scanSensitiveMaterial(part) === 'safe') ? parsed.data : 'invalid';
+  const isSafe = (part: unknown) => scanSensitiveMaterial(part) === 'safe';
+  if (![head, ...groups.map(({ rows: _rows, ...group }) => group)].every(isSafe)) return 'invalid';
+
+  const scanned = groups.map((group) => {
+    const rows = group.rows.filter(isSafe);
+    return { group: { ...group, rows }, dropped: group.rows.length - rows.length };
+  });
+  // A group that lost all its rows goes too: an empty group would look like "no data".
+  const kept = scanned.filter(({ group, dropped }) => dropped === 0 || group.rows.length > 0);
+  if (kept.length === 0) return 'invalid';
+  for (const { group, dropped } of scanned) {
+    if (dropped > 0) onDroppedRows?.(group.key, dropped);
+  }
+  return { ...head, groups: kept.map(({ group }) => group) };
 }
 
 /** A source kind is a short token; the `source_kind` column checks the same pattern. */

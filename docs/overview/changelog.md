@@ -26,6 +26,7 @@ All notable changes to Weavestream are documented here. The format follows [Keep
 ### Fixed
 
 - **Browser extension:** a change to another server no longer shows "Could not save the connection" after it was saved, and **Remove connection** now shows the empty form after it deletes the key.
+- **Microsoft 365:** a link to a Defender alert no longer removes the whole Microsoft 365 section from the tenant asset. The secret check mistook the alert ID for a secret. For every integration, a row that fails this check is now left out by itself, and the run history names its group. The section returns at the next sync. ([#201](https://github.com/Weavestream/Weavestream/issues/201))
 
 ### Security
 

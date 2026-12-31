@@ -40,7 +40,7 @@ Describe each asset resource as a `StandardResourceSpec` in one `RESOURCES` reco
 ## Records
 
 - `fields` holds the name, the match key and the standard facts. Nothing else is written into the operator's layout fields.
-- Everything else goes into `section`: plain data validated against `integrationSectionSchema`, never HTML. The runner drops an invalid or credential-shaped section with a run warning.
+- Everything else goes into `section`: plain data validated against `integrationSectionSchema`, never HTML. The runner drops an invalid section, or a single credential-shaped row, with a run warning.
 - Leave the match key empty when the source has none (for example, a VM without a serial). The asset is then created and bound by its source id.
 
 ## Setup and errors

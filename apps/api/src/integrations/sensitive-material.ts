@@ -88,6 +88,20 @@ export function containsSensitiveMaterial(value: unknown): boolean {
 const UUID_SUBSTRING_PATTERN =
   /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/giu;
 
+// The alert id in a Microsoft Defender portal link is an identifier too:
+// `da<uuid>_1` or `da637551227677560813_-961444813`. The letters and digits
+// joined to the UUID keep it out of UUID_SUBSTRING_PATTERN. Only the id is
+// exempt, only in a link to that host, and only when it is the last path
+// segment. The rest of the link is still scanned.
+const DEFENDER_ALERT_ID_PATTERN =
+  /(?<=^https:\/\/security\.microsoft\.com\/alerts\/)[a-z]{0,2}(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{1,20})(?:_-?\d{1,10})?(?=[?#]|$)/iu;
+
+/** Blank known identifiers with spaces of the same length, so positions do not move. */
+function blankIdentifiers(text: string): string {
+  const blank = (id: string) => ' '.repeat(id.length);
+  return text.replace(DEFENDER_ALERT_ID_PATTERN, blank).replace(UUID_SUBSTRING_PATTERN, blank);
+}
+
 /** What a redacted value or span is replaced with. */
 export const WITHHELD_PLACEHOLDER = '[withheld]';
 
@@ -311,9 +325,8 @@ export function redactSensitiveText(text: string): { text: string; redacted: boo
   for (const [pattern, replacement] of redactionRules) {
     output = output.replace(pattern, replacement);
   }
-  // UUIDs are blanked with spaces of the same length, so the positions of
-  // the runs found in `blanked` are the same in `output`.
-  const blanked = output.replace(UUID_SUBSTRING_PATTERN, (uuid) => ' '.repeat(uuid.length));
+  // The positions of the runs found in `blanked` are the same in `output`.
+  const blanked = blankIdentifiers(output);
   const spans: Array<[number, number]> = [];
   for (const match of blanked.matchAll(/[A-Za-z0-9+/_=-]+/g)) {
     if (isHighEntropyToken(match[0])) spans.push([match.index, match.index + match[0].length]);
@@ -337,7 +350,7 @@ function looksHighEntropy(value: string): boolean {
   // whitespace or punctuation that breaks the run apart. Runs outside the
   // 40–4096 length window are ignored, so large legitimate base64 payloads and
   // short identifiers stay safe exactly as before.
-  const runs = value.replace(UUID_SUBSTRING_PATTERN, ' ').match(/[A-Za-z0-9+/_=-]+/g);
+  const runs = blankIdentifiers(value).match(/[A-Za-z0-9+/_=-]+/g);
   return runs !== null && runs.some(isHighEntropyToken);
 }
 

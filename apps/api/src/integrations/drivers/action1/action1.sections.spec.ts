@@ -232,7 +232,7 @@ describe('buildEndpointSection', () => {
   it('cleans markup and control characters out of upstream text', () => {
     const section = build({ video: '<script>alert(1)</script>\u0007GPU', user: 'CORP\\<b>x</b>' });
     expect(integrationSectionSchema.safeParse(section).success).toBe(true);
-    expect(parseRecordSection(section)).not.toBe('invalid');
+    expect(parseRecordSection(section)).toEqual(section);
     expect(row(section, 'hardware', 'Video card')).toEqual({ kind: 'text', label: 'Video card', value: '< script>alert(1)< /script>GPU' });
   });
 });
